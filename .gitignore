@@ -1,4 +1,5 @@
 deps/
 build/
+rel/
 .zig-cache/
 zig-out/

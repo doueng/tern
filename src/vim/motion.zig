@@ -292,11 +292,15 @@ pub fn word(b: *const Buffer, pos: u64, count_: u64, around: bool, big: bool) ?O
         if (after > end and text.class(b, end, big) == 0) {
             end = after;
         } else {
-            while (start > ls) {
-                const pp = text.prevChar(b, start);
+            // As Vim's current_word: not the white space that is the
+            // line's indent.
+            var s = start;
+            while (s > ls) {
+                const pp = text.prevChar(b, s);
                 if (text.class(b, pp, big) != 0) break;
-                start = pp;
+                s = pp;
             }
+            if (s > ls) start = s;
         }
     }
     if (end == start) return null;

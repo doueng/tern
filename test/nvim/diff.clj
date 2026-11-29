@@ -55,7 +55,7 @@
     7 (str (count-prefix r) (pick r ["x" "X" "D" "J" "gJ" "~" "p" "P" "Y" "u" "<C-r>" "." "<C-a>" "<C-x>"]))
     8 (str (count-prefix r) (pick r ["i" "a" "I" "A" "o" "O" "s" "S" "C"]) (insert-text r) "<Esc>")
     9 (str "r" (pick r chars))
-    10 (str "v" (motion r) (pick r ["d" "y" "c" "~" "u" "U" ">" "J" "x" "p"]) )
+    10 (str "v" (motion r) (pick r ["d" "y" "c" "~" "u" "U" ">" "J" "x" "p"]))
     11 (str "V" (motion r) (pick r ["d" "y" ">" "<" "J" "~" "p"]))
     12 (str "\"" (pick r ["a" "b"]) (pick r ["yy" "dd" "yw" "p" "P" "diw"]))
     13 (str "qa" (motion r) (pick r ["x" "ix<Esc>" "dw"]) "q" (pick r ["@a" "2@a" "@@" ""]))

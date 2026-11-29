@@ -1,18 +1,51 @@
-# editor
+# Tern
 
-Investigation of Tern, a Doom-style editor written in Zig and configured in
-fastbb (T252). Nothing here is the editor yet.
+A Doom-style modal editor: a Zig core (persistent piece tree, a Vim engine
+checked against headless Neovim, parinfer, line lexers, a damage-tracked
+terminal renderer) with fastbb embedded in the same process, so keymaps,
+commands, modules and your config are Clojure (T252).
 
-    docs/design.html          the design: data structures, the benchmark,
-                              the zero-copy architecture, Doom mapping, plan
-    spikes/buffers/bench.zig  gap buffer, persistent piece tree, persistent rope
-    spikes/buffers/results.edn  medians of 3 runs, 28 November 2026
+    docs/design.html       the design: why a piece tree, zero copy, the plan
+    docs/decisions.html    every decision taken while building it, and when to revisit it
+    docs/explained.html    how Tern works, from the ground up
 
-## The spike
+## Build and run
 
-    cd spikes/buffers
-    guix shell zig@0.15 -- zig build-exe -OReleaseFast bench.zig
-    guix shell zig@0.15 -- zig build-exe -OReleaseSafe bench.zig -femit-bin=bench-safe
-    ./bench gen /tmp/editor-spike
-    ./bench-safe piece /tmp/editor-spike/1mb.txt verify   # check against a plain array
-    taskset -c 6 ./bench piece /tmp/editor-spike/100mb.txt
+    ln -s ~/path/to/fastbb deps/fastbb      # the checkout with the embed hook
+    guix shell zig@0.15 -- zig build -p build --release -Dstrip=true
+    build/tern FILE...
+    guix build -f guix.scm                  # the package, bin/tern
+
+`zig build test` runs the unit, model and parinfer tests (parinfer.js's
+154 cases). `bb test/nvim/diff.clj 2000 7` is the Neovim differential
+gate; `build/tern --eval '(load-file "test/bench.clj")'` measures the
+other gates (TERN_BENCH_TTY=1 in a terminal includes drawing).
+`TERN_AS_FBB=1 build/tern` is fastbb's command line, so fastbb's corpus
+runs against Tern's binary.
+
+## Using it
+
+Vim keys everywhere. SPC opens the leader (read from
+~/guix/desktop/configs/keybindings/leader.edn, else Doom's defaults);
+pause and which-key shows what follows. M-x or SPC : runs any command;
+SPC h k, SPC h f, SPC h v and SPC h m describe keys, commands, options and
+modules. C-h C-j C-k C-l move between windows and on into Rex panes and
+Hyprland windows at the edge.
+
+    SPC SPC / SPC p f   find a file in the project (fd)     SPC f r  recent files
+    SPC ,  / SPC b b    switch buffer                       SPC s b  jump to a line
+    SPC /  / SPC s p    search the project (rg)             SPC p p  switch project
+    SPC g g             jj status (r d n c s u D RET q)     SPC g d/l/b  diff, log, annotate
+    SPC c d/D/r/a/f/x   LSP definition, references, rename, code action, format, diagnostics
+    K, gd, C-SPC        hover, definition, completion
+    SPC o t / SPC o g   a shell or jjui in a Rex pane       SPC i  bbh Inbox
+    > ) < ) > ( < (     slurp and barf in Lisp buffers; M-r raise, M-s splice, M-h M-l drag
+
+Parinfer runs after every edit in Clojure, Scheme and Emacs Lisp buffers
+(SPC t p toggles it). Changed files are saved after 5 s (Doom's
+auto-save-visited) and the cursor's place in each file is remembered.
+
+## Config
+
+~/.config/tern/init.clj is loaded at start and again whenever it changes.
+See docs/init.example.clj.
