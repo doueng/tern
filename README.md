@@ -21,7 +21,11 @@ commands, modules and your config are Clojure (T252).
 gate; `build/tern --eval '(load-file "test/bench.clj")'` measures the
 other gates (TERN_BENCH_TTY=1 in a terminal includes drawing).
 `TERN_AS_FBB=1 build/tern` is fastbb's command line, so fastbb's corpus
-runs against Tern's binary.
+runs against Tern's binary. specs/quint holds Quint specs of the modes
+and the undo tree; `test/bombadil/run.sh 60` sends Bombadil's random keys
+at rel/tern; `python3 -I test/compare.py FILE rel/tern` times Tern
+against Neovim and Doom Emacs. `./check.sh` runs all of these but the
+comparison, which `COMPARE=1 ./check.sh` adds.
 
 ## Using it
 

@@ -3,7 +3,10 @@
 #   1. unit, model and parinfer tests (zig build test)
 #   2. the release build, and the gates measured inside it (test/bench.clj)
 #   3. the Neovim differential gate on 300 seeded cases (FULL=1: 2,000)
-#   4. Lisp files stay parinfer-stable
+#   4. the Quint specs for modes and undo: tests, a seeded run, TLC
+#   5. Bombadil's random keys against rel/tern for 60 s (test/bombadil)
+#   6. Lisp files stay parinfer-stable
+# COMPARE=1 also times Tern against Neovim and Doom Emacs (test/compare.py).
 # Gate 3 wants 99%; it stands at 96.9% on 2,000 (docs/decisions.html, 9),
 # so this holds it at 95% until the residuals are fixed.
 set -euo pipefail
@@ -36,6 +39,20 @@ TERN=rel/tern bb test/nvim/diff.clj "$n" "$seed" || true
 bb -e '(let [{:keys [agree total]} (clojure.edn/read-string (slurp "test/nvim/out/summary.edn"))]
          (println (format "agree %d of %d (%.1f%%)" agree total (* 100.0 (/ agree total))))
          (System/exit (if (>= (/ agree total) 0.95) 0 1)))'
+
+echo '== quint'
+bb -cp /home/engstrand/guix/desktop/build/quint/src -e '(require (quote quint.checks)) (quint.checks/-main "specs/quint")'
+
+echo '== bombadil'
+test/bombadil/run.sh "${BOMBADIL_SECS:-60}"
+
+if [ "${COMPARE:-}" = 1 ]; then
+  echo '== against neovim and doom emacs'
+  f=$(mktemp /tmp/tern-compare.XXXXXX.clj)
+  { echo ';; MARKER-LINE'; for i in $(seq 40); do cat src/clj/tern/default.clj; done; } > "$f"
+  python3 -I test/compare.py "$f" rel/tern
+  rm -f "$f"
+fi
 
 echo '== parinfer-stable'
 bb /home/engstrand/guix/desktop/build/checks/parinfer.bb --root .
