@@ -1,0 +1,236 @@
+//! The terminal: raw mode, the alternate screen, size, and input bytes
+//! decoded into keys (CSI and SS3 sequences, Alt as an ESC prefix,
+//! bracketed paste). Output goes through one buffer written once a frame.
+const std = @import("std");
+const posix = std.posix;
+const keys = @import("../keys.zig");
+const Key = keys.Key;
+
+pub const out_max = 1 << 20;
+pub var out: [out_max]u8 = undefined;
+pub var out_len: usize = 0;
+
+var orig: ?posix.termios = null;
+pub var resized = std.atomic.Value(bool).init(false);
+
+/// Bytes read and not yet decoded.
+var in_buf: [64 * 1024]u8 = undefined;
+var in_len: usize = 0;
+/// The text of the last bracketed paste.
+pub var paste: std.ArrayList(u8) = .empty;
+
+const gpa = std.heap.page_allocator;
+
+fn onWinch(_: c_int) callconv(.c) void {
+    resized.store(true, .release);
+}
+
+pub fn enter() !void {
+    const t = try posix.tcgetattr(posix.STDIN_FILENO);
+    orig = t;
+    var raw = t;
+    raw.iflag.BRKINT = false;
+    raw.iflag.ICRNL = false;
+    raw.iflag.INPCK = false;
+    raw.iflag.ISTRIP = false;
+    raw.iflag.IXON = false;
+    raw.oflag.OPOST = false;
+    raw.cflag.CSIZE = .CS8;
+    raw.lflag.ECHO = false;
+    raw.lflag.ICANON = false;
+    raw.lflag.IEXTEN = false;
+    raw.lflag.ISIG = false;
+    raw.cc[@intFromEnum(posix.V.MIN)] = 0;
+    raw.cc[@intFromEnum(posix.V.TIME)] = 0;
+    try posix.tcsetattr(posix.STDIN_FILENO, .FLUSH, raw);
+    const act = posix.Sigaction{ .handler = .{ .handler = onWinch }, .mask = posix.sigemptyset(), .flags = 0 };
+    posix.sigaction(posix.SIG.WINCH, &act, null);
+    // Alternate screen, bracketed paste, keypad off, clear.
+    write("\x1b[?1049h\x1b[?2004h\x1b[H\x1b[2J");
+    flush();
+}
+
+pub fn leave() void {
+    write("\x1b[0m\x1b[?2004l\x1b[?25h\x1b[2 q\x1b[?1049l");
+    flush();
+    if (orig) |t| posix.tcsetattr(posix.STDIN_FILENO, .FLUSH, t) catch {};
+    orig = null;
+}
+
+pub fn size() struct { rows: u16, cols: u16 } {
+    var ws: posix.winsize = undefined;
+    const rc = posix.system.ioctl(posix.STDOUT_FILENO, posix.T.IOCGWINSZ, @intFromPtr(&ws));
+    if (rc != 0 or ws.row == 0 or ws.col == 0) return .{ .rows = 24, .cols = 80 };
+    return .{ .rows = ws.row, .cols = ws.col };
+}
+
+pub fn write(s: []const u8) void {
+    if (out_len + s.len > out.len) flush();
+    const n = @min(s.len, out.len);
+    @memcpy(out[out_len..][0..n], s[0..n]);
+    out_len += n;
+}
+
+pub fn print(comptime fmt: []const u8, args: anytype) void {
+    var b: [256]u8 = undefined;
+    write(std.fmt.bufPrint(&b, fmt, args) catch return);
+}
+
+pub fn flush() void {
+    var at: usize = 0;
+    while (at < out_len) {
+        const n = posix.write(posix.STDOUT_FILENO, out[at..out_len]) catch break;
+        at += n;
+    }
+    out_len = 0;
+}
+
+/// Reads what stdin has without waiting; true when bytes came.
+pub fn fill() bool {
+    if (in_len >= in_buf.len) return true;
+    const n = posix.read(posix.STDIN_FILENO, in_buf[in_len..]) catch return false;
+    in_len += n;
+    return n > 0;
+}
+
+pub fn pending() bool {
+    return in_len > 0;
+}
+
+fn consume(n: usize) void {
+    std.mem.copyForwards(u8, in_buf[0 .. in_len - n], in_buf[n..in_len]);
+    in_len -= n;
+}
+
+fn csiMods(param: u32) u32 {
+    // xterm: 1 + (shift 1, alt 2, ctrl 4).
+    if (param < 2) return 0;
+    const m = param - 1;
+    var r: u32 = 0;
+    if (m & 1 != 0) r |= keys.shift;
+    if (m & 2 != 0) r |= keys.alt;
+    if (m & 4 != 0) r |= keys.ctrl;
+    return r;
+}
+
+fn tildeKey(n: u32) ?Key {
+    return switch (n) {
+        1, 7 => keys.home,
+        2 => keys.insert,
+        3 => keys.delete,
+        4, 8 => keys.end,
+        5 => keys.page_up,
+        6 => keys.page_down,
+        11...15 => keys.f1 + (n - 11),
+        17...21 => keys.f1 + 5 + (n - 17),
+        23, 24 => keys.f1 + 10 + (n - 23),
+        else => null,
+    };
+}
+
+/// The next key from the bytes read so far, or none. A lone ESC is the
+/// Escape key only when nothing follows it in the same read (fill reads
+/// what the terminal sent together).
+pub fn next() Key {
+    if (in_len == 0) return keys.none;
+    const b = in_buf[0..in_len];
+    if (b[0] != 0x1b) {
+        var list: std.ArrayList(Key) = .empty;
+        defer list.deinit(gpa);
+        const n = if (b[0] < 0x80) 1 else @min(std.unicode.utf8ByteSequenceLength(b[0]) catch 1, b.len);
+        keys.decode(b[0..n], &list, gpa) catch {};
+        consume(n);
+        if (list.items.len == 0) return keys.none;
+        const k = list.items[0];
+        // C-SPC arrives as NUL.
+        if (b[0] == 0) return keys.ctrlKey(' ');
+        return k;
+    }
+    if (b.len == 1) {
+        consume(1);
+        return keys.esc;
+    }
+    if (b[1] == '[') return csi(b);
+    if (b[1] == 'O' and b.len >= 3) {
+        consume(3);
+        return switch (b[2]) {
+            'A' => keys.up,
+            'B' => keys.down,
+            'C' => keys.right,
+            'D' => keys.left,
+            'H' => keys.home,
+            'F' => keys.end,
+            'P'...'S' => keys.f1 + (b[2] - 'P'),
+            else => keys.none,
+        };
+    }
+    // Alt: ESC then the key.
+    consume(1);
+    const k = next();
+    if (k == keys.none or k == keys.esc) return keys.esc;
+    return k | keys.alt;
+}
+
+fn csi(b: []const u8) Key {
+    var i: usize = 2;
+    var params: [4]u32 = .{ 0, 0, 0, 0 };
+    var np: usize = 0;
+    while (i < b.len and ((b[i] >= '0' and b[i] <= '9') or b[i] == ';')) : (i += 1) {
+        if (b[i] == ';') {
+            np = @min(np + 1, 3);
+        } else {
+            params[np] = params[np] *| 10 +| (b[i] - '0');
+        }
+    }
+    if (i >= b.len) {
+        consume(b.len);
+        return keys.esc;
+    }
+    const fin = b[i];
+    consume(i + 1);
+    const m = csiMods(params[1]);
+    const base: ?Key = switch (fin) {
+        'A' => keys.up,
+        'B' => keys.down,
+        'C' => keys.right,
+        'D' => keys.left,
+        'H' => keys.home,
+        'F' => keys.end,
+        'Z' => keys.tab | keys.shift,
+        '~' => blk: {
+            if (params[0] == 200) {
+                readPaste();
+                break :blk keys.paste;
+            }
+            break :blk tildeKey(params[0]);
+        },
+        'u' => blk: {
+            // CSI code ; mods u (fixterms).
+            break :blk @as(Key, params[0]);
+        },
+        else => null,
+    };
+    const k = base orelse return keys.none;
+    if (k == keys.paste) return k;
+    return k | m;
+}
+
+fn readPaste() void {
+    paste.clearRetainingCapacity();
+    const end_seq = "\x1b[201~";
+    var guard: usize = 0;
+    while (guard < 1 << 20) : (guard += 1) {
+        if (std.mem.indexOf(u8, in_buf[0..in_len], end_seq)) |e| {
+            paste.appendSlice(gpa, in_buf[0..e]) catch {};
+            consume(e + end_seq.len);
+            return;
+        }
+        // Keep all but a possible partial end marker, then read more.
+        const keep = @min(in_len, end_seq.len - 1);
+        paste.appendSlice(gpa, in_buf[0 .. in_len - keep]) catch {};
+        consume(in_len - keep);
+        var fds = [_]posix.pollfd{.{ .fd = posix.STDIN_FILENO, .events = posix.POLL.IN, .revents = 0 }};
+        _ = posix.poll(&fds, 100) catch return;
+        if (!fill()) return;
+    }
+}

@@ -1,0 +1,250 @@
+(ns tern.api
+  "What config and modules use: commands, keymaps, hooks, modules, the
+  minibuffer and which-key. Everything here is plain data in atoms, so
+  describe-* can show it and a reload replaces it."
+  (:require [clojure.string :as str]))
+
+;; Commands: a name, a doc string, a function of no arguments.
+
+(defonce commands (atom (sorted-map)))
+
+(defn command!
+  "Defines the command name (a string) as f with doc."
+  [name doc f & {:keys [module]}]
+  (swap! commands assoc name {:fn f :doc doc :module module})
+  name)
+
+(defmacro defcommand
+  "(defcommand save-all \"Save every buffer.\" [] body...)"
+  [sym doc args & body]
+  `(command! ~(str sym) ~doc (fn ~args ~@body) :module ~(str *ns*)))
+
+(declare message error-message)
+
+(def ^:dynamic *args*
+  "The rest of an ex command line that ran a command (:Grep foo), or nil."
+  nil)
+
+(defn run-command
+  "Runs the command named name; a message, not an exception, when it
+  fails, so one bad command cannot stop the editor."
+  [name]
+  (if-let [{f :fn} (get @commands name)]
+    (try (f)
+         (catch Throwable e
+           (tern.core/deadline! 0)
+           (error-message (str name ": " (or (ex-message e) (str e))))))
+    (error-message (str "no command " name))))
+
+;; Keys: Doom notation ("SPC f s", "C-x C-s", "M-x", "<left>").
+
+(defn parse-keys [s]
+  (if (vector? s)
+    s
+    (mapv (fn [tok]
+            (or (tern.core/parse-key tok)
+                (throw (ex-info (str "bad key " tok " in " s) {}))))
+          (remove str/blank? (str/split s #" ")))))
+
+(defn key-names [ks] (str/join " " (map tern.core/key-name ks)))
+
+;; Keymaps: {mode {[k1 k2 ...] target}}. A mode is :normal, :visual,
+;; :insert, :motion (normal and visual), or [:lang :clojure],
+;; [:buffer "*jj*"] for the keys of one language or buffer, which come
+;; first; {:lang :clojure :mode :normal} is one language's keys in one
+;; mode. A target is a command name, a function, or a key string for the
+;; Vim engine ("keys:dd").
+
+(defonce keymaps (atom {}))
+(defonce labels (atom {}))
+
+(defn bind!
+  ([modes ks target] (bind! modes ks target nil))
+  ([modes ks target label]
+   (let [modes (cond (keyword? modes) [modes]
+                     (map? modes) (mapv (fn [m] [:lang-mode (:lang modes) m])
+                                        (let [m (:mode modes)] (if (keyword? m) [m] m)))
+                     (#{:lang :buffer} (first modes)) [modes]
+                     :else modes)
+         ks (parse-keys ks)]
+     (doseq [m modes]
+       (swap! keymaps assoc-in [m ks] target)
+       (when label (swap! labels assoc [m ks] label))))))
+
+(defn unbind! [modes ks]
+  (let [modes (if (keyword? modes) [modes] modes)]
+    (doseq [m modes] (swap! keymaps update m dissoc (parse-keys ks)))))
+
+(defn group!
+  "Names a prefix for which-key: (group! \"SPC f\" \"Files\")."
+  [ks label]
+  (swap! labels assoc [:group (parse-keys ks)] label))
+
+;; Hooks: {hook [f ...]}. A hook runs with a 50 ms deadline (TIGER_STYLE:
+;; a limit on everything), so a runaway hook is stopped, not the editor.
+
+(defonce hooks (atom {}))
+(def hook-ms 50)
+
+(defn add-hook! [hook id f] (swap! hooks assoc-in [hook id] f))
+(defn remove-hook! [hook id] (swap! hooks update hook dissoc id))
+
+(defn run-hook [hook & args]
+  (doseq [[id f] (get @hooks hook)]
+    (try (tern.core/deadline! hook-ms)
+         (apply f args)
+         (catch Throwable e
+           (error-message (str "hook " hook " " id ": " (or (ex-message e) (str e)))))
+         (finally (tern.core/deadline! 0)))))
+
+;; Timers: run f every ms, on the main loop (never on another fiber, so
+;; the editor has one writer).
+
+(defonce timers (atom {}))
+(defn every! [id ms f] (swap! timers assoc id {:ms ms :f f :next 0}))
+(defn cancel! [id] (swap! timers dissoc id))
+
+;; Work from other fibers (a process's output, a language server) waits
+;; here for the main loop.
+
+(defonce inbox (atom clojure.lang.PersistentQueue/EMPTY))
+(defn post! [f] (swap! inbox conj f))
+
+;; Modules: Doom's idea, a name with an init function; config picks the
+;; ones it wants with (modules! ...).
+
+(defonce module-table (atom (sorted-map)))
+(defonce enabled (atom #{}))
+
+(defn module! [kw doc init] (swap! module-table assoc kw {:doc doc :init init}))
+
+(defn modules!
+  "Turns on modules by keyword, each once."
+  [& kws]
+  (doseq [k kws]
+    (when-let [{:keys [init]} (get @module-table k)]
+      (when-not (@enabled k)
+        (swap! enabled conj k)
+        (try (init)
+             (catch Throwable e (error-message (str "module " k ": " (ex-message e)))))))))
+
+;; Messages.
+
+(defn message [& xs] (tern.core/message (str/join " " xs)))
+(defn error-message [& xs] (tern.core/error-message (str/join " " xs)))
+
+;; Buffers.
+
+(defn buffer [] (tern.core/current-buffer))
+(defn buffer-path [] (:path (buffer)))
+(defn lang [] (:lang (buffer)))
+(defn ex! [s] (tern.core/ex s))
+(defn keys! [s] (tern.core/feed-keys s))
+
+(defn project-root
+  "The nearest directory at or above dir with .jj or .git."
+  ([] (project-root (or (some-> (buffer-path) java.io.File. .getParent) (tern.core/cwd))))
+  ([dir]
+   (loop [d (java.io.File. (str dir))]
+     (cond (nil? d) (tern.core/cwd)
+           (or (.exists (java.io.File. d ".jj")) (.exists (java.io.File. d ".git"))) (.getPath d)
+           :else (recur (.getParentFile d))))))
+
+;; The minibuffer: one loop that reads keys until a choice, drawing the
+;; candidates in the popup. Matching is orderless: every word of the
+;; query must appear, in any order; !word excludes.
+
+(defn matches? [words s]
+  (let [s (str/lower-case s)]
+    (every? (fn [w] (if (str/starts-with? w "!")
+                      (or (= w "!") (not (str/includes? s (subs w 1))))
+                      (str/includes? s w)))
+            words)))
+
+(defn- filter-cands [query cands display]
+  (let [words (remove str/blank? (str/split (str/lower-case query) #" +"))]
+    (if (empty? words) cands (filterv #(matches? words (display %)) cands))))
+
+(def ^:private k-enter (tern.core/parse-key "RET"))
+(def ^:private k-esc (tern.core/parse-key "ESC"))
+(def ^:private k-del (tern.core/parse-key "DEL"))
+(def ^:private k-tab (tern.core/parse-key "TAB"))
+(def ^:private nav-keys
+  {(tern.core/parse-key "C-n") 1 (tern.core/parse-key "<down>") 1 (tern.core/parse-key "C-j") 1
+   (tern.core/parse-key "C-p") -1 (tern.core/parse-key "<up>") -1 (tern.core/parse-key "C-k") -1
+   (tern.core/parse-key "<next>") 10 (tern.core/parse-key "<prior>") -10})
+(def ^:private k-cg (tern.core/parse-key "C-g"))
+(def ^:private k-cw (tern.core/parse-key "C-w"))
+(def ^:private k-cu (tern.core/parse-key "C-u"))
+
+(defn- char-key? [k] (and (>= k 32) (< k 0x110000) (not= k 127)))
+
+(defn- key-char [k] (String. (Character/toChars k)))
+
+(defn select
+  "Asks to pick one of cands; the chosen one, or nil. display turns a
+  candidate into its line; preview, when given, runs on the selected one
+  as it changes. :initial is the starting query."
+  [prompt cands & {:keys [display preview initial] :or {display str initial ""}}]
+  (let [cands (vec cands)]
+    (loop [query initial sel 0 last-sel nil]
+      (let [shown (filter-cands query cands display)
+            n (count shown)
+            sel (if (zero? n) 0 (max 0 (min sel (dec n))))]
+        (when (and preview (pos? n) (not= last-sel (nth shown sel)))
+          (try (preview (nth shown sel)) (catch Throwable _ nil)))
+        (tern.core/popup! (str prompt query "_   " n "/" (count cands))
+                          (mapv display (take 1000 shown)) (if (pos? n) sel nil) false)
+        (tern.core/redraw)
+        (let [k (tern.core/read-key -1)
+              cur (when (pos? n) (nth shown sel))]
+          (cond
+            (nil? k) (recur query sel cur)
+            (= k k-enter) (do (tern.core/popup! nil [] nil false) cur)
+            (or (= k k-esc) (= k k-cg)) (do (tern.core/popup! nil [] nil false) nil)
+            (= k k-tab) (recur (if cur (display cur) query) 0 cur)
+            (contains? nav-keys k) (recur query (+ sel (nav-keys k)) cur)
+            (= k k-del) (recur (if (seq query) (subs query 0 (dec (count query))) query) 0 cur)
+            (= k k-cw) (recur (str/replace query #"\S*\s*$" "") 0 cur)
+            (= k k-cu) (recur "" 0 cur)
+            (char-key? k) (recur (str query (key-char k)) 0 cur)
+            :else (recur query sel cur)))))))
+
+(defn read-line*
+  "Reads a line of text in the popup; nil when cancelled."
+  ([prompt] (read-line* prompt ""))
+  ([prompt initial]
+   (loop [s initial]
+     (tern.core/popup! (str prompt s "_") [] nil false)
+     (tern.core/redraw)
+     (let [k (tern.core/read-key -1)]
+       (cond
+         (nil? k) (recur s)
+         (= k k-enter) (do (tern.core/popup! nil [] nil false) s)
+         (or (= k k-esc) (= k k-cg)) (do (tern.core/popup! nil [] nil false) nil)
+         (= k k-del) (recur (if (seq s) (subs s 0 (dec (count s))) s))
+         (= k k-cw) (recur (str/replace s #"\S*\s*$" ""))
+         (= k k-cu) (recur "")
+         (= k (tern.core/parse-key "C-v")) (recur (str s (tern.core/register "+")))
+         (char-key? k) (recur (str s (key-char k)))
+         :else (recur s))))))
+
+(defn yes? [prompt]
+  (= "yes" (select (str prompt " ") ["yes" "no"])))
+
+;; Showing text: a read-only scratch buffer, as Emacs's *Help*.
+
+(defn show-text!
+  "Shows s in the scratch buffer name, read-only; its handle."
+  [name s]
+  (let [h (tern.core/scratch! name s)]
+    (tern.core/readonly! true)
+    h))
+
+(defn sh
+  "Runs argv (strings) in dir; {:exit :out :err}. Waits on this fiber
+  only, so the screen stays live."
+  [dir & argv]
+  (let [p (apply (requiring-resolve 'babashka.process/process)
+                 {:dir dir :out :string :err :string :in ""} argv)]
+    @p))

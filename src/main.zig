@@ -1,25 +1,81 @@
 //! tern: the editor. fastbb boots in this process (its embed hook), the
 //! core's natives and Tern's Clojure go into the image, and the main
-//! loop runs in Clojure (clj/tern/main.clj) on fastbb's evaluator thread.
+//! loop runs in Clojure (src/clj/tern/main.clj) on fastbb's evaluator
+//! thread.
 //!
 //!   tern [FILE...]                 edit
 //!   tern --batch [EX]              headless: cases on stdin (headless.zig)
+//!   tern --eval EXPR               evaluate Clojure inside Tern, print it
 const std = @import("std");
 const fastbb = @import("fastbb");
+const api = fastbb.api;
 const headless = @import("headless.zig");
+const natives = @import("natives.zig");
+const lisp = @import("lisp/lisp.zig");
 
 pub const tern_init = init;
 
-fn init() anyerror!void {}
+const libs = [_]fastbb.Lib{
+    .{ .name = "tern.core", .src = @embedFile("clj/tern/core.clj") },
+    .{ .name = "tern.api", .src = @embedFile("clj/tern/api.clj") },
+    .{ .name = "tern.main", .src = @embedFile("clj/tern/main.clj") },
+    .{ .name = "tern.default", .src = @embedFile("clj/tern/default.clj") },
+    .{ .name = "tern.mod.lisp", .src = @embedFile("clj/tern/mod/lisp.clj") },
+    .{ .name = "tern.mod.jj", .src = @embedFile("clj/tern/mod/jj.clj") },
+    .{ .name = "tern.mod.lsp", .src = @embedFile("clj/tern/mod/lsp.clj") },
+    .{ .name = "tern.mod.rex", .src = @embedFile("clj/tern/mod/rex.clj") },
+    .{ .name = "tern.mod.bbh", .src = @embedFile("clj/tern/mod/bbh.clj") },
+};
+
+/// At the end of a boot from source: the natives, so the image has them.
+fn init() anyerror!void {
+    try natives.define();
+}
+
+fn eval(src: []const u8) !api.value.Value {
+    return api.rt.loadString(src, .nil);
+}
+
+fn setupEditor() !void {
+    const ed = &natives.ed;
+    ed.* = .{};
+    try ed.init();
+    natives.vim = .{ .ed = ed };
+    lisp.install(&natives.vim);
+}
 
 fn entry(args: []const [:0]const u8) anyerror!void {
     if (args.len >= 1 and std.mem.eql(u8, args[0], "--batch")) {
         return headless.batch(if (args.len >= 2) args[1] else "");
     }
-    std.debug.print("tern: the terminal front end is stage 2\n", .{});
+    try setupEditor();
+    if (args.len >= 2 and std.mem.eql(u8, args[0], "--eval")) {
+        const v = eval(args[1]) catch |e| {
+            std.debug.print("tern --eval: {s}\n", .{@errorName(e)});
+            return e;
+        };
+        _ = v;
+        return;
+    }
+    // The files go to Clojure as a vector of strings.
+    var vs: [256]api.value.Value = undefined;
+    var n: usize = 0;
+    for (args) |a| {
+        if (n >= vs.len) break;
+        vs[n] = try api.str.fromBytes(a);
+        n += 1;
+    }
+    const files = try api.coll.vectorFrom(vs[0..n]);
+    _ = try eval("(require 'tern.main)");
+    const run = try eval("tern.main/main");
+    _ = api.eval.call(run, &.{files}) catch |e| {
+        @import("ui/term.zig").leave();
+        std.debug.print("tern: {s}\n", .{@errorName(e)});
+        return e;
+    };
 }
 
 pub fn main() !void {
-    fastbb.embed = .{ .init = init, .main = entry };
+    fastbb.embed = .{ .init = init, .main = entry, .libs = &libs };
     return fastbb.main();
 }

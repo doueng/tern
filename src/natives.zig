@@ -1,0 +1,679 @@
+//! tern.core: the natives Clojure config and modules call. They take and
+//! return numbers, strings, keywords, vectors and nil; a buffer or window
+//! crosses as an integer handle, never a pointer (docs/design.html step
+//! 12). The editor is one static value, so the collector, which scans the
+//! binary's writable segments, needs no roots declared for it.
+const std = @import("std");
+const fastbb = @import("fastbb");
+const api = fastbb.api;
+const Value = api.value.Value;
+const E = api.err.Error;
+const keys = @import("keys.zig");
+const text = @import("core/text.zig");
+const ed_mod = @import("editor.zig");
+const Editor = ed_mod.Editor;
+const engine = @import("vim/engine.zig");
+const ex = @import("vim/ex.zig");
+const lisp = @import("lisp/lisp.zig");
+const term = @import("ui/term.zig");
+const draw = @import("ui/draw.zig");
+
+const gpa = std.heap.page_allocator;
+
+pub var ed: Editor = .{};
+pub var vim: engine.Vim = .{ .ed = &ed };
+pub var in_terminal = false;
+
+fn fail(comptime fmt: []const u8, args: anytype) E {
+    return api.err.throwf(.IllegalArgumentException, fmt, args);
+}
+
+fn int(v: Value, name: []const u8) E!i64 {
+    if (!v.isFix()) return fail("tern.core/{s}: expected an integer", .{name});
+    return v.fix();
+}
+
+fn uint(v: Value, name: []const u8) E!u64 {
+    const i = try int(v, name);
+    if (i < 0) return fail("tern.core/{s}: expected a non-negative integer", .{name});
+    return @intCast(i);
+}
+
+fn bytes(v: Value, name: []const u8) E![]u8 {
+    if (!v.is(.string)) return fail("tern.core/{s}: expected a string", .{name});
+    return v.as(api.value.Str).bytes();
+}
+
+fn strV(s: []const u8) E!Value {
+    return api.str.fromBytes(s);
+}
+
+fn fixV(i: u64) Value {
+    return Value.makeFix(@intCast(i));
+}
+
+fn arity(args: []Value, n: usize, name: []const u8) E!void {
+    if (args.len != n) return api.err.throwf(.ArityException, "Wrong number of args ({d}) passed to: tern.core/{s}", .{ args.len, name });
+}
+
+fn engineError(e: anyerror) void {
+    ed.errorMsg("error: {s}", .{@errorName(e)});
+}
+
+/// Runs what a macro or . queued, after a typed key.
+fn drain() void {
+    var guard: usize = 0;
+    while (ed.nextQueued()) |q| : (guard += 1) {
+        if (guard > 10_000_000 or ed.quit) break;
+        vim.feed(q.key, false, q.dot) catch |e| return engineError(e);
+    }
+}
+
+fn pasteText(s: []const u8) void {
+    if (vim.mode == .insert or vim.mode == .replace) {
+        const w = ed.win();
+        ed.curBuf().insert(w.cursor, s) catch |e| return engineError(e);
+        w.cursor += s.len;
+        return;
+    }
+    if (vim.mode == .cmdline) {
+        vim.cmd.insertSlice(gpa, vim.cmd_at, s) catch return;
+        vim.cmd_at += s.len;
+        return;
+    }
+    // Normal: put after the cursor, as p from a register would.
+    const w = ed.win();
+    const b = ed.curBuf();
+    const at = if (b.len() == 0) 0 else text.nextChar(b, w.cursor);
+    b.insert(at, s) catch |e| return engineError(e);
+    b.commit() catch {};
+    w.cursor = at;
+}
+
+// Keys and the loop.
+
+/// (read-key ms): the next key, or nil after ms (negative: wait). Waits
+/// by parking this fiber on stdin, so other fibers (LSP, processes) run.
+fn readKey(args: []Value) E!Value {
+    try arity(args, 1, "read-key");
+    const ms = try int(args[0], "read-key");
+    if (term.resized.swap(false, .acq_rel)) return fixV(keys.resize);
+    if (!term.pending()) {
+        const w = try api.fiber.park(0, std.posix.STDIN_FILENO, std.posix.POLL.IN, ms);
+        _ = w;
+        if (term.resized.swap(false, .acq_rel)) return fixV(keys.resize);
+        if (!term.fill()) return .nil;
+    }
+    const k = term.next();
+    if (k == keys.none) return .nil;
+    return fixV(k);
+}
+
+/// (feed k): one key to the Vim engine, then whatever it queued.
+fn feed(args: []Value) E!Value {
+    try arity(args, 1, "feed");
+    const k: keys.Key = @intCast(try uint(args[0], "feed"));
+    if (k == keys.paste) {
+        pasteText(term.paste.items);
+        return .nil;
+    }
+    if (k == keys.resize) {
+        draw.invalidate();
+        return .nil;
+    }
+    vim.feed(k, true, false) catch |e| engineError(e);
+    drain();
+    return .nil;
+}
+
+/// (feed-keys "ihello<Esc>"): keys in Vim notation, as typed.
+fn feedKeys(args: []Value) E!Value {
+    try arity(args, 1, "feed-keys");
+    var ks: std.ArrayList(keys.Key) = .empty;
+    defer ks.deinit(gpa);
+    keys.parseVim(try bytes(args[0], "feed-keys"), &ks, gpa) catch return .nil;
+    for (ks.items) |k| {
+        vim.feed(k, true, false) catch |e| engineError(e);
+        drain();
+    }
+    return .nil;
+}
+
+fn redraw(args: []Value) E!Value {
+    try arity(args, 0, "redraw");
+    if (in_terminal) draw.frame(&ed, &vim);
+    return .nil;
+}
+
+fn invalidate(args: []Value) E!Value {
+    try arity(args, 0, "invalidate");
+    draw.invalidate();
+    return .nil;
+}
+
+fn mode(args: []Value) E!Value {
+    try arity(args, 0, "mode");
+    return api.ns.kw(@tagName(vim.mode));
+}
+
+/// (state): what the engine waits for, for keymaps: :idle when a key
+/// starts a new command, :pending inside one (an operator, a count, a
+/// register), so config keymaps apply only at :idle.
+fn state(args: []Value) E!Value {
+    try arity(args, 0, "state");
+    return api.ns.kw(if (vim.idle()) "idle" else "pending");
+}
+
+fn keyName(args: []Value) E!Value {
+    try arity(args, 1, "key-name");
+    var buf: [32]u8 = undefined;
+    return strV(keys.name(@intCast(try uint(args[0], "key-name")), &buf));
+}
+
+fn parseKey(args: []Value) E!Value {
+    try arity(args, 1, "parse-key");
+    const k = keys.parse(try bytes(args[0], "parse-key")) orelse return .nil;
+    return fixV(k);
+}
+
+fn message(args: []Value) E!Value {
+    try arity(args, 1, "message");
+    ed.message("{s}", .{try bytes(args[0], "message")});
+    return .nil;
+}
+
+fn errorMessage(args: []Value) E!Value {
+    try arity(args, 1, "error-message");
+    ed.errorMsg("{s}", .{try bytes(args[0], "error-message")});
+    return .nil;
+}
+
+fn takeRequest(args: []Value) E!Value {
+    try arity(args, 0, "take-request");
+    if (!ed.has_request) return .nil;
+    ed.has_request = false;
+    return strV(ed.request.items);
+}
+
+fn exCmd(args: []Value) E!Value {
+    try arity(args, 1, "ex");
+    ex.run(&vim, try bytes(args[0], "ex")) catch |e| engineError(e);
+    drain();
+    return .nil;
+}
+
+fn quitP(args: []Value) E!Value {
+    try arity(args, 0, "quit?");
+    return Value.bool_(ed.quit);
+}
+
+fn lispCmd(args: []Value) E!Value {
+    try arity(args, 1, "sexp");
+    const c = lisp.byName(try bytes(args[0], "sexp")) orelse return fail("no structural command {s}", .{args[0].as(api.value.Str).bytes()});
+    lisp.run(&vim, c) catch |e| engineError(e);
+    if (vim.mode == .normal) vim.buf().commit() catch {};
+    return .nil;
+}
+
+fn sexpCommands(args: []Value) E!Value {
+    try arity(args, 0, "sexp-commands");
+    var vs: [lisp.commands.len * 2]Value = undefined;
+    for (lisp.commands, 0..) |c, i| {
+        vs[i * 2] = try strV(c.name);
+        vs[i * 2 + 1] = try strV(c.doc);
+    }
+    return api.coll.vectorFrom(&vs);
+}
+
+// The buffer.
+
+fn cursor(args: []Value) E!Value {
+    try arity(args, 0, "cursor");
+    return fixV(ed.win().cursor);
+}
+
+fn setCursor(args: []Value) E!Value {
+    try arity(args, 1, "set-cursor!");
+    const b = ed.curBuf();
+    ed.win().cursor = @min(try uint(args[0], "set-cursor!"), b.len());
+    return .nil;
+}
+
+fn lineCol(args: []Value) E!Value {
+    try arity(args, 0, "line-col");
+    const b = ed.curBuf();
+    const c = @min(ed.win().cursor, b.len());
+    const l = text.lineOf(b, c);
+    return api.coll.vectorFrom(&.{ fixV(l), fixV(c - text.start(b, l)) });
+}
+
+fn posOf(args: []Value) E!Value {
+    try arity(args, 2, "pos");
+    const b = ed.curBuf();
+    const l = @min(try uint(args[0], "pos"), text.lastLine(b));
+    return fixV(@min(text.start(b, l) + try uint(args[1], "pos"), text.nul(b, l)));
+}
+
+fn textRange(args: []Value) E!Value {
+    try arity(args, 2, "text");
+    const b = ed.curBuf();
+    const to = @min(try uint(args[1], "text"), b.len());
+    const from = @min(try uint(args[0], "text"), to);
+    if (to - from > 64 << 20) return fail("text: over 64 MB", .{});
+    const s = text.dupe(gpa, b, from, to) catch return api.err.outOfMemory();
+    defer gpa.free(s);
+    return strV(s);
+}
+
+fn bufLen(args: []Value) E!Value {
+    try arity(args, 0, "buf-len");
+    return fixV(ed.curBuf().len());
+}
+
+fn lineCount(args: []Value) E!Value {
+    try arity(args, 0, "line-count");
+    return fixV(text.lines(ed.curBuf()));
+}
+
+fn lineText(args: []Value) E!Value {
+    try arity(args, 1, "line-text");
+    const b = ed.curBuf();
+    const l = try uint(args[0], "line-text");
+    if (l > text.lastLine(b)) return .nil;
+    const s = text.dupe(gpa, b, text.start(b, l), text.nul(b, l)) catch return api.err.outOfMemory();
+    defer gpa.free(s);
+    return strV(s);
+}
+
+fn insertText(args: []Value) E!Value {
+    try arity(args, 2, "insert!");
+    const b = ed.curBuf();
+    if (b.readonly) return .nil;
+    const pos = @min(try uint(args[0], "insert!"), b.len());
+    b.insert(pos, try bytes(args[1], "insert!")) catch |e| engineError(e);
+    return .nil;
+}
+
+fn deleteText(args: []Value) E!Value {
+    try arity(args, 2, "delete!");
+    const b = ed.curBuf();
+    if (b.readonly) return .nil;
+    const pos = @min(try uint(args[0], "delete!"), b.len());
+    const n = @min(try uint(args[1], "delete!"), b.len() - pos);
+    b.delete(pos, n) catch |e| engineError(e);
+    return .nil;
+}
+
+fn commit(args: []Value) E!Value {
+    try arity(args, 0, "commit!");
+    ed.curBuf().commit() catch |e| engineError(e);
+    return .nil;
+}
+
+fn bufInfo(h: ed_mod.Handle) E!Value {
+    const s = ed.slot(h) orelse return .nil;
+    const b = s.buf orelse return .nil;
+    return api.coll.mapFromKvs(&.{
+        try api.ns.kw("handle"), fixV(h.int()),
+        try api.ns.kw("name"),   try strV(ed.bufName(h)),
+        try api.ns.kw("path"),   if (b.path) |p| try strV(p) else .nil,
+        try api.ns.kw("lang"),   try api.ns.kw(@tagName(s.lang)),
+        try api.ns.kw("dirty"),  Value.bool_(b.dirty()),
+        try api.ns.kw("scratch"), Value.bool_(s.scratch),
+    }, false);
+}
+
+fn currentBuffer(args: []Value) E!Value {
+    try arity(args, 0, "current-buffer");
+    return bufInfo(ed.win().buf);
+}
+
+fn buffers(args: []Value) E!Value {
+    try arity(args, 0, "buffers");
+    var hs: [ed_mod.bufs_max]ed_mod.Handle = undefined;
+    const list = ed.bufferList(&hs);
+    var vs: [ed_mod.bufs_max]Value = undefined;
+    for (list, 0..) |h, i| vs[i] = try bufInfo(h);
+    return api.coll.vectorFrom(vs[0..list.len]);
+}
+
+fn handleArg(v: Value, name: []const u8) E!ed_mod.Handle {
+    const h = ed_mod.Handle.of(@intCast(try uint(v, name)));
+    if (ed.slot(h) == null) return fail("tern.core/{s}: no such buffer", .{name});
+    return h;
+}
+
+fn showBuffer(args: []Value) E!Value {
+    try arity(args, 1, "show-buffer!");
+    ed.show(try handleArg(args[0], "show-buffer!"));
+    return .nil;
+}
+
+fn openFile(args: []Value) E!Value {
+    try arity(args, 1, "open!");
+    const h = ed.visit(try bytes(args[0], "open!")) catch |e| {
+        ed.errorMsg("can't open: {s}", .{@errorName(e)});
+        return .nil;
+    };
+    ed.show(h);
+    return fixV(h.int());
+}
+
+/// (scratch! name contents): a buffer with no file, shown; or, when one
+/// with that name exists, its text replaced. Its handle.
+fn scratchBuf(args: []Value) E!Value {
+    try arity(args, 2, "scratch!");
+    const name = try bytes(args[0], "scratch!");
+    const contents = try bytes(args[1], "scratch!");
+    var hs: [ed_mod.bufs_max]ed_mod.Handle = undefined;
+    for (ed.bufferList(&hs)) |h| {
+        if (std.mem.eql(u8, ed.bufName(h), name)) {
+            const b = ed.buffer(h).?;
+            b.readonly = false;
+            b.delete(0, b.len()) catch {};
+            b.insert(0, contents) catch {};
+            b.commit() catch {};
+            b.saved_root = b.root;
+            ed.show(h);
+            ed.win().cursor = @min(ed.win().cursor, b.len());
+            return fixV(h.int());
+        }
+    }
+    const h = ed.scratch(name, contents) catch return api.err.outOfMemory();
+    ed.show(h);
+    ed.win().cursor = 0;
+    return fixV(h.int());
+}
+
+fn setReadonly(args: []Value) E!Value {
+    try arity(args, 1, "readonly!");
+    ed.curBuf().readonly = args[0].truthy();
+    return .nil;
+}
+
+fn killBuffer(args: []Value) E!Value {
+    try arity(args, 1, "kill-buffer!");
+    ed.closeBuffer(try handleArg(args[0], "kill-buffer!")) catch |e| engineError(e);
+    return .nil;
+}
+
+fn window(args: []Value) E!Value {
+    try arity(args, 0, "window");
+    return fixV(ed.cur);
+}
+
+fn cwd(args: []Value) E!Value {
+    try arity(args, 0, "cwd");
+    return strV(ed.cwd[0..ed.cwd_len]);
+}
+
+// Views.
+
+/// (popup! title lines selected at-cursor?): which-key, the minibuffer,
+/// completion. lines is a vector of strings; nil title hides it.
+fn popup(args: []Value) E!Value {
+    try arity(args, 4, "popup!");
+    const p = &ed.popup;
+    for (p.lines.items) |l| gpa.free(l);
+    p.lines.clearRetainingCapacity();
+    gpa.free(p.title);
+    p.title = &.{};
+    if (args[0].isNil()) {
+        p.visible = false;
+        return .nil;
+    }
+    p.title = gpa.dupe(u8, try bytes(args[0], "popup!")) catch return api.err.outOfMemory();
+    const lines = args[1];
+    if (!lines.is(.vector)) return fail("popup!: lines must be a vector", .{});
+    const n = api.coll.vecCount(lines);
+    var i: u32 = 0;
+    while (i < n and i < 2000) : (i += 1) {
+        const l = api.coll.vecNth(lines, i);
+        const s = if (l.is(.string)) l.as(api.value.Str).bytes() else "";
+        p.lines.append(gpa, gpa.dupe(u8, s) catch return api.err.outOfMemory()) catch return api.err.outOfMemory();
+    }
+    p.selected = if (args[2].isFix()) @intCast(args[2].fix()) else -1;
+    p.at_cursor = args[3].truthy();
+    // Keep the selection in view.
+    const room: u32 = @max(1, ed.rows -| 6);
+    if (p.selected >= 0) {
+        const s: u32 = @intCast(p.selected);
+        if (s < p.top) p.top = s;
+        if (s >= p.top + room) p.top = s + 1 - room;
+    } else p.top = 0;
+    p.visible = true;
+    return .nil;
+}
+
+fn statusExtra(args: []Value) E!Value {
+    try arity(args, 1, "status!");
+    const s = try bytes(args[0], "status!");
+    const n = @min(s.len, ed.status_extra.len);
+    @memcpy(ed.status_extra[0..n], s[0..n]);
+    ed.status_extra_len = n;
+    return .nil;
+}
+
+fn setFace(args: []Value) E!Value {
+    try arity(args, 2, "set-face!");
+    const f = draw.faceByName(try bytes(args[0], "set-face!")) orelse return fail("no face {s}", .{args[0].as(api.value.Str).bytes()});
+    draw.faces[@intFromEnum(f)] = @intCast(try uint(args[1], "set-face!") & 0xffffff);
+    draw.invalidate();
+    return .nil;
+}
+
+fn termSize(args: []Value) E!Value {
+    try arity(args, 0, "size");
+    return api.coll.vectorFrom(&.{ fixV(ed.rows), fixV(ed.cols) });
+}
+
+/// (set-diags! handle [[line col end-line end-col severity msg] ...])
+fn setDiags(args: []Value) E!Value {
+    try arity(args, 2, "set-diags!");
+    const s = ed.slot(try handleArg(args[0], "set-diags!")).?;
+    for (s.diags.items) |d| gpa.free(d.msg);
+    s.diags.clearRetainingCapacity();
+    const n = api.coll.vecCount(args[1]);
+    var i: u32 = 0;
+    while (i < n and i < 10_000) : (i += 1) {
+        const d = api.coll.vecNth(args[1], i);
+        if (!d.is(.vector) or api.coll.vecCount(d) < 6) continue;
+        const f = struct {
+            fn get(x: Value) u32 {
+                return if (x.isFix() and x.fix() >= 0) @intCast(@min(x.fix(), std.math.maxInt(u32))) else 0;
+            }
+        }.get;
+        const msg = api.coll.vecNth(d, 5);
+        s.diags.append(gpa, .{
+            .line = f(api.coll.vecNth(d, 0)),
+            .col = f(api.coll.vecNth(d, 1)),
+            .end_line = f(api.coll.vecNth(d, 2)),
+            .end_col = f(api.coll.vecNth(d, 3)),
+            .severity = @intCast(@min(f(api.coll.vecNth(d, 4)), 4)),
+            .msg = gpa.dupe(u8, if (msg.is(.string)) msg.as(api.value.Str).bytes() else "") catch return api.err.outOfMemory(),
+        }) catch return api.err.outOfMemory();
+    }
+    return .nil;
+}
+
+/// (set-gutter! handle [[line kind] ...]), kind \+ \~ or \-.
+fn setGutter(args: []Value) E!Value {
+    try arity(args, 2, "set-gutter!");
+    const s = ed.slot(try handleArg(args[0], "set-gutter!")).?;
+    s.gutter.clearRetainingCapacity();
+    const n = api.coll.vecCount(args[1]);
+    var i: u32 = 0;
+    while (i < n and i < 100_000) : (i += 1) {
+        const g = api.coll.vecNth(args[1], i);
+        if (!g.is(.vector) or api.coll.vecCount(g) < 2) continue;
+        const l = api.coll.vecNth(g, 0);
+        const k = api.coll.vecNth(g, 1);
+        if (!l.isFix() or !k.isChar()) continue;
+        s.gutter.append(gpa, .{ .line = @intCast(@max(l.fix(), 0)), .kind = @intCast(k.char() & 0x7f) }) catch return api.err.outOfMemory();
+    }
+    return .nil;
+}
+
+fn diagsAt(args: []Value) E!Value {
+    try arity(args, 0, "diags-here");
+    const s = ed.curSlot();
+    const b = ed.curBuf();
+    const l = text.lineOf(b, @min(ed.win().cursor, b.len()));
+    var vs: [32]Value = undefined;
+    var n: usize = 0;
+    for (s.diags.items) |d| if (d.line == l and n < vs.len) {
+        vs[n] = try strV(d.msg);
+        n += 1;
+    };
+    return api.coll.vectorFrom(vs[0..n]);
+}
+
+/// (deadline! ms): the running code is stopped ms from now (0: no limit).
+fn deadline(args: []Value) E!Value {
+    try arity(args, 1, "deadline!");
+    const ms = try int(args[0], "deadline!");
+    api.fiber.deadline_ms = if (ms <= 0) 0 else std.time.milliTimestamp() + ms;
+    return .nil;
+}
+
+fn leaveTerminal(args: []Value) E!Value {
+    try arity(args, 0, "leave-terminal!");
+    if (in_terminal) term.leave();
+    in_terminal = false;
+    return .nil;
+}
+
+fn enterTerminal(args: []Value) E!Value {
+    try arity(args, 0, "enter-terminal!");
+    if (!in_terminal) term.enter() catch return fail("not a terminal", .{});
+    in_terminal = true;
+    draw.invalidate();
+    return .nil;
+}
+
+fn register(args: []Value) E!Value {
+    try arity(args, 1, "register");
+    const c = try bytes(args[0], "register");
+    if (c.len == 0) return .nil;
+    const i = Editor.regIndex(c[0]) orelse return .nil;
+    return strV(ed.reg(i).text);
+}
+
+fn setRegister(args: []Value) E!Value {
+    try arity(args, 2, "set-register!");
+    const c = try bytes(args[0], "set-register!");
+    if (c.len == 0) return .nil;
+    const i = Editor.regIndex(c[0]) orelse return .nil;
+    const s = try bytes(args[1], "set-register!");
+    ed.setReg(i, if (std.mem.endsWith(u8, s, "\n")) .line else .char, s, 0, false) catch return api.err.outOfMemory();
+    return .nil;
+}
+
+fn option(args: []Value) E!Value {
+    try arity(args, 1, "option");
+    const name = try bytes(args[0], "option");
+    inline for (@typeInfo(ed_mod.Options).@"struct".fields) |f| {
+        if (std.mem.eql(u8, f.name, name)) {
+            const x = @field(ed.opts, f.name);
+            return if (f.type == bool) Value.bool_(x) else fixV(x);
+        }
+    }
+    return .nil;
+}
+
+fn lsp(args: []Value) E!Value {
+    // (utf16-col line byte-col): a byte column as UTF-16 units, for LSP.
+    try arity(args, 2, "utf16-col");
+    const b = ed.curBuf();
+    const l = @min(try uint(args[0], "utf16-col"), text.lastLine(b));
+    const s = text.start(b, l);
+    const end = @min(s + try uint(args[1], "utf16-col"), text.nul(b, l));
+    var units: u64 = 0;
+    var p = s;
+    while (p < end) {
+        const c = text.charAt(b, p);
+        units += if (c.cp >= 0x10000) 2 else 1;
+        p += c.len;
+    }
+    return fixV(units);
+}
+
+fn byteCol(args: []Value) E!Value {
+    // (byte-col line utf16-col): the inverse of utf16-col.
+    try arity(args, 2, "byte-col");
+    const b = ed.curBuf();
+    const l = @min(try uint(args[0], "byte-col"), text.lastLine(b));
+    const want = try uint(args[1], "byte-col");
+    const s = text.start(b, l);
+    const n = text.nul(b, l);
+    var units: u64 = 0;
+    var p = s;
+    while (p < n and units < want) {
+        const c = text.charAt(b, p);
+        units += if (c.cp >= 0x10000) 2 else 1;
+        p += c.len;
+    }
+    return fixV(p - s);
+}
+
+const Entry = struct { name: []const u8, f: *const api.value.NativeFn };
+const entries = [_]Entry{
+    .{ .name = "read-key", .f = readKey },
+    .{ .name = "feed", .f = feed },
+    .{ .name = "feed-keys", .f = feedKeys },
+    .{ .name = "redraw", .f = redraw },
+    .{ .name = "invalidate", .f = invalidate },
+    .{ .name = "mode", .f = mode },
+    .{ .name = "state", .f = state },
+    .{ .name = "key-name", .f = keyName },
+    .{ .name = "parse-key", .f = parseKey },
+    .{ .name = "message", .f = message },
+    .{ .name = "error-message", .f = errorMessage },
+    .{ .name = "take-request", .f = takeRequest },
+    .{ .name = "ex", .f = exCmd },
+    .{ .name = "quit?", .f = quitP },
+    .{ .name = "sexp", .f = lispCmd },
+    .{ .name = "sexp-commands", .f = sexpCommands },
+    .{ .name = "cursor", .f = cursor },
+    .{ .name = "set-cursor!", .f = setCursor },
+    .{ .name = "line-col", .f = lineCol },
+    .{ .name = "pos", .f = posOf },
+    .{ .name = "text", .f = textRange },
+    .{ .name = "buf-len", .f = bufLen },
+    .{ .name = "line-count", .f = lineCount },
+    .{ .name = "line-text", .f = lineText },
+    .{ .name = "insert!", .f = insertText },
+    .{ .name = "delete!", .f = deleteText },
+    .{ .name = "commit!", .f = commit },
+    .{ .name = "current-buffer", .f = currentBuffer },
+    .{ .name = "buffers", .f = buffers },
+    .{ .name = "show-buffer!", .f = showBuffer },
+    .{ .name = "open!", .f = openFile },
+    .{ .name = "scratch!", .f = scratchBuf },
+    .{ .name = "readonly!", .f = setReadonly },
+    .{ .name = "kill-buffer!", .f = killBuffer },
+    .{ .name = "cwd", .f = cwd },
+    .{ .name = "window", .f = window },
+    .{ .name = "popup!", .f = popup },
+    .{ .name = "status!", .f = statusExtra },
+    .{ .name = "set-face!", .f = setFace },
+    .{ .name = "size", .f = termSize },
+    .{ .name = "set-diags!", .f = setDiags },
+    .{ .name = "set-gutter!", .f = setGutter },
+    .{ .name = "diags-here", .f = diagsAt },
+    .{ .name = "deadline!", .f = deadline },
+    .{ .name = "leave-terminal!", .f = leaveTerminal },
+    .{ .name = "enter-terminal!", .f = enterTerminal },
+    .{ .name = "register", .f = register },
+    .{ .name = "set-register!", .f = setRegister },
+    .{ .name = "option", .f = option },
+    .{ .name = "utf16-col", .f = lsp },
+    .{ .name = "byte-col", .f = byteCol },
+};
+
+pub fn define() !void {
+    const n = try api.ns.findOrCreateNs(try api.ns.intern(null, "tern.core"));
+    for (entries) |e| {
+        _ = try api.ns.defNative(n, e.name, try api.builtins.makeNative(e.name, e.f));
+    }
+}

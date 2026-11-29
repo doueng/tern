@@ -1,0 +1,493 @@
+//! Drawing: the editor into a cell grid, then only the cells that differ
+//! from the last frame out to the terminal (design step 10: damage
+//! tracking; a typed letter rewrites one row). Text is read from the
+//! piece tree a visible line at a time; a line longer than the screen is
+//! read only as far as it shows (long lines, step 7).
+const std = @import("std");
+const term = @import("term.zig");
+const text = @import("../core/text.zig");
+const Buffer = @import("../core/buffer.zig").Buffer;
+const ed_mod = @import("../editor.zig");
+const Editor = ed_mod.Editor;
+const engine = @import("../vim/engine.zig");
+const Vim = engine.Vim;
+const search = @import("../vim/search.zig");
+const lex = @import("../syntax/lex.zig");
+
+const gpa = std.heap.page_allocator;
+
+pub const rows_max = 300;
+pub const cols_max = 600;
+
+pub const Rgb = u24;
+pub const Cell = struct {
+    cp: u21 = ' ',
+    fg: Rgb = 0xbbc2cf,
+    bg: Rgb = 0x282c34,
+    bold: bool = false,
+    under: bool = false,
+    /// The right half of a wide character: not drawn.
+    cont: bool = false,
+};
+
+/// Faces, as Doom One. Config sets them with (tern.core/set-face! ...).
+pub const Face = enum(u8) { text, comment, string, number, keyword, constant, def, type_, builtin, punct, paren1, paren2, paren3, heading, link, code, bg, cursorline, linenr, linenr_cur, status, status_inactive, status_mode, visual, search, popup, popup_sel, err, warn, info, added, changed, removed, message, which_key, nontext };
+pub var faces = [_]Rgb{
+    0xbbc2cf, 0x5b6268, 0x98be65, 0xda8548, 0x51afef, 0xa9a1e1, 0xc678dd, 0xecbe7b, 0x46d9ff, 0x9ca0a4, 0x51afef, 0xc678dd, 0x98be65, 0x51afef, 0x46d9ff, 0x98be65,
+    0x282c34, 0x2c323c, 0x3f444a, 0xbbc2cf, 0x1c1f24, 0x21242b, 0x51afef, 0x3e4451, 0x387aa7, 0x21242b, 0x3e4451, 0xff6c6b, 0xecbe7b, 0x46d9ff, 0x98be65, 0xda8548, 0xff6c6b, 0xbbc2cf, 0xc678dd, 0x5b6268,
+};
+pub fn face(f: Face) Rgb {
+    return faces[@intFromEnum(f)];
+}
+pub fn faceByName(name: []const u8) ?Face {
+    inline for (@typeInfo(Face).@"enum".fields) |f| {
+        if (std.mem.eql(u8, f.name, name)) return @enumFromInt(f.value);
+    }
+    return null;
+}
+
+var grid: [rows_max][cols_max]Cell = undefined;
+var prev: [rows_max][cols_max]Cell = undefined;
+var prev_valid = false;
+var rows: u16 = 0;
+var cols: u16 = 0;
+
+pub fn invalidate() void {
+    prev_valid = false;
+}
+
+fn put(r: u16, c: u16, cell: Cell) void {
+    if (r >= rows or c >= cols) return;
+    grid[r][c] = cell;
+}
+
+fn fill(r: u16, c0: u16, c1: u16, bg: Rgb) void {
+    var c = c0;
+    while (c < c1 and c < cols) : (c += 1) put(r, c, .{ .bg = bg });
+}
+
+/// Writes s at (r, c) until max columns; returns the column after it.
+fn str(r: u16, c0: u16, max: u16, s: []const u8, fg: Rgb, bg: Rgb, bold: bool) u16 {
+    var c = c0;
+    var it = std.unicode.Utf8View.initUnchecked(s).iterator();
+    while (it.nextCodepoint()) |cp| {
+        const w = text.width(cp);
+        if (c + w > max) break;
+        put(r, c, .{ .cp = cp, .fg = fg, .bg = bg, .bold = bold });
+        if (w == 2) put(r, c + 1, .{ .cont = true, .fg = fg, .bg = bg });
+        c += @max(w, 1);
+    }
+    return c;
+}
+
+fn classFace(c: lex.Class) Face {
+    return @enumFromInt(@intFromEnum(c));
+}
+
+/// Keeps the cursor on screen, scrolloff lines from the edges.
+fn scroll(ed: *Editor, w: *ed_mod.Window, text_w: u16) void {
+    const b = ed.buffer(w.buf) orelse return;
+    const h: u64 = w.h -| 1;
+    if (h == 0) return;
+    const line = text.lineOf(b, @min(w.cursor, b.len()));
+    const so: u64 = @min(ed.opts.scrolloff, (h -| 1) / 2);
+    if (line < w.top + so) w.top = line -| so;
+    if (line + so >= w.top + h) w.top = line + so + 1 -| h;
+    const last = text.lastLine(b);
+    if (w.top > last) w.top = last;
+    const col = if (text.lineLen(b, line) > text.long_line_bytes) w.cursor - text.start(b, line) else text.column(b, @min(w.cursor, b.len()), ed.opts.tabstop);
+    if (col < w.left) w.left = col;
+    if (col >= w.left + text_w) w.left = col + 1 - text_w;
+}
+
+fn digits(n: u64) u16 {
+    var d: u16 = 1;
+    var x = n;
+    while (x >= 10) : (x /= 10) d += 1;
+    return d;
+}
+
+var line_buf: std.ArrayList(u8) = .empty;
+var cls_buf: std.ArrayList(lex.Class) = .empty;
+var hl_buf: std.ArrayList(u8) = .empty;
+/// The lexer cache's own buffers: it runs while line_buf holds the line
+/// being drawn.
+var lex_line: std.ArrayList(u8) = .empty;
+var lex_cls: std.ArrayList(lex.Class) = .empty;
+
+/// The lexer state at line l's start, from the buffer's cache.
+fn lexState(slot: *ed_mod.BufSlot, b: *const Buffer, l: u64) lex.State {
+    if (slot.lex_edits != b.edits) {
+        slot.lex_valid = @min(slot.lex_valid, b.dirty_line);
+        slot.lex_edits = b.edits;
+    }
+    if (slot.lang == .text) return 0;
+    // Far below what is known: start fresh rather than lex a whole file.
+    if (l > slot.lex_valid + 20_000) return 0;
+    if (slot.lex.items.len < slot.lex_valid + 1) slot.lex_valid = slot.lex.items.len -| 1;
+    if (slot.lex.items.len == 0) {
+        slot.lex.append(gpa, 0) catch return 0;
+        slot.lex_valid = 0;
+    }
+    var k = slot.lex_valid;
+    while (k < l) : (k += 1) {
+        const ls = text.start(b, k);
+        const n = @min(text.lineLen(b, k), 4096);
+        lex_line.resize(gpa, n) catch return 0;
+        const s = b.read(ls, lex_line.items[0..n]);
+        lex_cls.resize(gpa, s.len) catch return 0;
+        const st = lex.line(slot.lang, s, slot.lex.items[k], lex_cls.items);
+        if (slot.lex.items.len <= k + 1) slot.lex.append(gpa, st) catch return 0 else slot.lex.items[k + 1] = st;
+    }
+    slot.lex_valid = @max(slot.lex_valid, l);
+    return slot.lex.items[l];
+}
+
+
+const Sel = struct { on: bool = false, r: engine.Region = undefined };
+
+fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
+    const w = &ed.wins[wi];
+    const slot = ed.slot(w.buf) orelse return;
+    const b = slot.buf orelse return;
+    const ts = ed.opts.tabstop;
+    const nlines = text.lines(b);
+    const num_w: u16 = if (ed.opts.number or ed.opts.relativenumber) @max(3, digits(nlines)) + 1 else 0;
+    const sign_w: u16 = if (ed.opts.signcolumn) 2 else 0;
+    const gut = num_w + sign_w;
+    const text_w = w.w -| gut;
+    if (active) scroll(ed, w, text_w);
+    const h = w.h -| 1;
+    const cur_line = text.lineOf(b, @min(w.cursor, b.len()));
+    const sel: Sel = if (active and v.isVisual()) .{ .on = true, .r = v.selection() } else .{};
+    var re: ?search.Regex = null;
+    defer if (re) |*r| r.deinit();
+    if (ed.opts.hlsearch and !ed.hl_off and ed.search_len > 0) {
+        re = search.compile(ed.search[0..ed.search_len], ed.opts.ignorecase, ed.opts.smartcase) catch null;
+    }
+    var row: u16 = 0;
+    while (row < h) : (row += 1) {
+        const y = w.y + row;
+        const l = w.top + row;
+        const bg = face(.bg);
+        if (l >= nlines) {
+            fill(y, w.x, w.x + w.w, bg);
+            put(y, w.x + gut, .{ .cp = '~', .fg = face(.nontext), .bg = bg });
+            continue;
+        }
+        const on_cur = l == cur_line and active and ed.opts.cursorline;
+        const line_bg = if (on_cur) face(.cursorline) else bg;
+        fill(y, w.x, w.x + w.w, line_bg);
+        // Signs: diagnostics first, then the jj gutter.
+        if (sign_w > 0) {
+            var sign: ?struct { cp: u21, f: Face } = null;
+            for (slot.gutter.items) |g| if (g.line == l) {
+                sign = .{ .cp = if (g.kind == '-') '_' else '│', .f = switch (g.kind) {
+                    '+' => .added,
+                    '-' => .removed,
+                    else => .changed,
+                } };
+            };
+            for (slot.diags.items) |d| if (d.line == l) {
+                sign = .{ .cp = if (d.severity <= 1) '●' else '◦', .f = if (d.severity <= 1) .err else if (d.severity == 2) .warn else .info };
+            };
+            if (sign) |s| put(y, w.x, .{ .cp = s.cp, .fg = face(s.f), .bg = line_bg });
+        }
+        if (num_w > 0) {
+            var nb: [24]u8 = undefined;
+            const n = if (ed.opts.relativenumber and l != cur_line) (if (l > cur_line) l - cur_line else cur_line - l) else l + 1;
+            const s = std.fmt.bufPrint(&nb, "{d}", .{n}) catch "";
+            const x0 = w.x + sign_w + (num_w - 1) -| @as(u16, @intCast(s.len));
+            _ = str(y, x0, w.x + gut, s, face(if (l == cur_line) .linenr_cur else .linenr), line_bg, false);
+        }
+        // The text: from column w.left, as far as the window shows.
+        const ls = text.start(b, l);
+        const llen = text.lineLen(b, l);
+        const long = llen > text.long_line_bytes;
+        // A long line is read from the byte the view starts at.
+        const from: u64 = if (long) @min(w.left, llen) else 0;
+        const want: u64 = if (long) @as(u64, text_w) * 4 + 8 else llen;
+        const n = @min(llen - from, want);
+        line_buf.resize(gpa, n) catch return;
+        const s = b.read(ls + from, line_buf.items[0..n]);
+        const st: lex.State = if (!long and slot.lang != .text) lexState(slot, b, l) else 0;
+        cls_buf.resize(gpa, s.len) catch return;
+        if (!long and slot.lang != .text) {
+            const next = lex.line(slot.lang, s, st, cls_buf.items);
+            if (slot.lex.items.len > l + 1) {
+                if (slot.lex.items[l + 1] != next and slot.lex_valid > l) slot.lex_valid = l + 1;
+                slot.lex.items[l + 1] = next;
+            }
+        } else @memset(cls_buf.items, .text);
+        // Search matches on this line.
+        hl_buf.resize(gpa, s.len) catch return;
+        @memset(hl_buf.items, 0);
+        if (re) |*r| {
+            var at: usize = 0;
+            var guard: usize = 0;
+            while (r.find(s, at)) |m| : (guard += 1) {
+                if (guard > 1000) break;
+                @memset(hl_buf.items[m[0]..m[1]], 1);
+                at = if (m[1] > m[0]) m[1] else m[1] + 1;
+                if (at > s.len) break;
+            }
+        }
+        for (slot.diags.items) |d| if (d.line <= l and l <= d.end_line) {
+            const a = if (d.line == l) @min(d.col, s.len) else 0;
+            const z = if (d.end_line == l) @min(@max(d.end_col, a + 1), s.len) else s.len;
+            for (hl_buf.items[a..z]) |*x| x.* |= 2;
+        };
+        var col: u64 = if (long) w.left else 0;
+        var i: usize = 0;
+        while (i < s.len) {
+            const ch = std.unicode.utf8Decode(s[i..@min(i + text.seqLen(s[i]), s.len)]) catch s[i];
+            const blen: usize = @min(text.seqLen(s[i]), s.len - i);
+            const cw: u64 = if (ch == '\t') ts - (col % ts) else text.width(ch);
+            if (col >= w.left + text_w) break;
+            const pos = ls + from + i;
+            var fg = face(classFace(cls_buf.items[i]));
+            var cbg = line_bg;
+            if (hl_buf.items[i] & 1 != 0) cbg = face(.search);
+            if (sel.on and inSel(sel.r, b, pos, l, col, ts)) cbg = face(.visual);
+            const under = hl_buf.items[i] & 2 != 0;
+            if (ch == '\t' or ch < 0x20) fg = face(.nontext);
+            var k: u64 = 0;
+            while (k < @max(cw, 1)) : (k += 1) {
+                const cc = col + k;
+                if (cc < w.left or cc >= w.left + text_w) continue;
+                const x: u16 = w.x + gut + @as(u16, @intCast(cc - w.left));
+                const glyph: u21 = if (ch == '\t') (if (ed.opts.list and k == 0) '›' else ' ') else if (ch < 0x20) '?' else if (k == 0) ch else ' ';
+                put(y, x, .{ .cp = glyph, .fg = fg, .bg = cbg, .under = under, .cont = k > 0 and cw == 2 and ch != '\t' });
+            }
+            col += @max(cw, 1);
+            i += @max(blen, 1);
+        }
+        // A selection that includes the newline shows one cell past it.
+        if (sel.on and sel.r.kind != .block and !long) {
+            const nulpos = ls + llen;
+            if (nulpos >= sel.r.from and nulpos < sel.r.to and col >= w.left and col < w.left + text_w) {
+                put(y, w.x + gut + @as(u16, @intCast(col - w.left)), .{ .bg = face(.visual) });
+            }
+        }
+    }
+    drawStatus(ed, v, wi, active);
+}
+
+fn inSel(r: engine.Region, b: *const Buffer, pos: u64, l: u64, col: u64, ts: u64) bool {
+    _ = b;
+    _ = ts;
+    return switch (r.kind) {
+        .line => l >= r.l1 and l <= r.l2,
+        .char => pos >= r.from and pos < r.to,
+        .block => l >= r.l1 and l <= r.l2 and col >= r.c1 and col < r.c2,
+    };
+}
+
+fn modeName(v: *Vim) []const u8 {
+    return switch (v.mode) {
+        .normal => if (v.rec_reg != null) " REC " else " NORMAL ",
+        .insert => " INSERT ",
+        .replace => " REPLACE ",
+        .visual => " VISUAL ",
+        .visual_line => " V-LINE ",
+        .visual_block => " V-BLOCK ",
+        .cmdline => " COMMAND ",
+    };
+}
+
+fn drawStatus(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
+    const w = &ed.wins[wi];
+    const y = w.y + w.h -| 1;
+    const bg = face(if (active) .status else .status_inactive);
+    fill(y, w.x, w.x + w.w, bg);
+    const slot = ed.slot(w.buf) orelse return;
+    const b = slot.buf orelse return;
+    var c = w.x;
+    if (active) c = str(y, c, w.x + w.w, modeName(v), face(.bg), face(.status_mode), true);
+    c = str(y, c + 1, w.x + w.w, ed.bufName(w.buf), face(.text), bg, true);
+    if (b.dirty()) c = str(y, c, w.x + w.w, " ●", face(.err), bg, false);
+    if (b.readonly) c = str(y, c, w.x + w.w, " [RO]", face(.warn), bg, false);
+    var nb: [160]u8 = undefined;
+    const line = text.lineOf(b, @min(w.cursor, b.len()));
+    const col = w.cursor -| text.start(b, line);
+    var errs: usize = 0;
+    var warns: usize = 0;
+    for (slot.diags.items) |d| {
+        if (d.severity <= 1) errs += 1 else if (d.severity == 2) warns += 1;
+    }
+    const extra = if (active) ed.status_extra[0..ed.status_extra_len] else "";
+    const diag = if (errs + warns > 0) std.fmt.bufPrint(nb[100..], " E{d} W{d}", .{ errs, warns }) catch "" else "";
+    const right = std.fmt.bufPrint(nb[0..100], "{s}{s}  {s}  {d}:{d} ", .{ extra, diag, @tagName(slot.lang), line + 1, col + 1 }) catch "";
+    const rw: u16 = @intCast(@min(right.len, w.w));
+    if (w.x + w.w > rw and w.x + w.w - rw > c) _ = str(y, w.x + w.w - rw, w.x + w.w, right, face(.text), bg, false);
+}
+
+fn drawBottom(ed: *Editor, v: *Vim) ?u16 {
+    const y = rows - 1;
+    fill(y, 0, cols, face(.bg));
+    if (v.mode == .cmdline) {
+        var pre: [1]u8 = .{v.cmd_kind};
+        var c = str(y, 0, cols, &pre, face(.text), face(.bg), false);
+        const before = v.cmd.items[0..@min(v.cmd_at, v.cmd.items.len)];
+        _ = str(y, c, cols, v.cmd.items, face(.text), face(.bg), false);
+        c += @intCast(@min(std.unicode.utf8CountCodepoints(before) catch before.len, cols));
+        return c;
+    }
+    const m = ed.msg[0..ed.msg_len];
+    _ = str(y, 0, cols, m, face(if (ed.msg_error) .err else .message), face(.bg), false);
+    return null;
+}
+
+fn drawPopup(ed: *Editor, cursor_y: u16, cursor_x: u16) void {
+    const p = &ed.popup;
+    if (!p.visible) return;
+    const n: u16 = @intCast(@min(p.lines.items.len, rows -| 4));
+    if (p.at_cursor) {
+        var wmax: u16 = 10;
+        for (p.lines.items[0..n]) |l| wmax = @max(wmax, @as(u16, @intCast(@min(l.len + 2, 60))));
+        const below = cursor_y + 1 + n < rows - 1;
+        const y0: u16 = if (below) cursor_y + 1 else cursor_y -| n;
+        const x0: u16 = @min(cursor_x, cols -| wmax);
+        var i: u16 = 0;
+        while (i < n) : (i += 1) {
+            const sel = @as(i32, i) + @as(i32, @intCast(p.top)) == p.selected;
+            const bg = face(if (sel) .popup_sel else .popup);
+            fill(y0 + i, x0, x0 + wmax, bg);
+            const idx = i + p.top;
+            if (idx < p.lines.items.len) _ = str(y0 + i, x0 + 1, x0 + wmax, p.lines.items[idx], face(.text), bg, false);
+        }
+        return;
+    }
+    // Above the command line, the width of the screen: which-key, M-x.
+    const title_rows: u16 = if (p.title.len > 0) 1 else 0;
+    const total = @min(n + title_rows, rows -| 2);
+    const y0 = rows - 1 - total;
+    if (title_rows == 1) {
+        fill(y0, 0, cols, face(.status));
+        _ = str(y0, 1, cols, p.title, face(.which_key), face(.status), true);
+    }
+    var i: u16 = 0;
+    while (i + title_rows < total) : (i += 1) {
+        const idx = i + p.top;
+        const sel = @as(i32, @intCast(idx)) == p.selected;
+        const bg = face(if (sel) .popup_sel else .popup);
+        fill(y0 + title_rows + i, 0, cols, bg);
+        if (idx < p.lines.items.len) drawPopupLine(y0 + title_rows + i, p.lines.items[idx], bg);
+    }
+}
+
+/// A popup line may hold columns split by tabs (which-key's grid); each
+/// tab starts the next column at a multiple of the column width.
+fn drawPopupLine(y: u16, s: []const u8, bg: Rgb) void {
+    var it = std.mem.splitScalar(u8, s, '\t');
+    var x: u16 = 1;
+    var first = true;
+    while (it.next()) |part| {
+        if (!first) x = ((x + 27) / 28) * 28;
+        first = false;
+        // "key  desc": the key in the which-key face.
+        const sp = std.mem.indexOf(u8, part, "  ");
+        if (sp) |k| {
+            const c = str(y, x, cols, part[0..k], face(.which_key), bg, true);
+            x = str(y, c, cols, part[k..], face(.text), bg, false);
+        } else x = str(y, x, cols, part, face(.text), bg, false);
+    }
+}
+
+fn drawSeparators(ed: *Editor) void {
+    for (&ed.wins) |*w| {
+        if (!w.used) continue;
+        // A window not touching the right edge gets a bar after it.
+        if (w.x + w.w < cols) {
+            var r: u16 = 0;
+            while (r < w.h) : (r += 1) put(w.y + r, w.x + w.w, .{ .cp = '│', .fg = face(.linenr), .bg = face(.bg) });
+        }
+    }
+}
+
+/// Draws everything and writes what changed.
+pub fn frame(ed: *Editor, v: *Vim) void {
+    const sz = term.size();
+    const r = @min(sz.rows, rows_max);
+    const c = @min(sz.cols, cols_max);
+    if (r != rows or c != cols or r != ed.rows or c != ed.cols) {
+        rows = r;
+        cols = c;
+        ed.rows = r;
+        ed.cols = c;
+        ed.arrange();
+        prev_valid = false;
+    }
+    for (grid[0..rows]) |*row| @memset(row[0..cols], .{});
+    for (&ed.wins, 0..) |*w, i| if (w.used) drawWindow(ed, v, i, i == ed.cur);
+    drawSeparators(ed);
+    // The cursor: in the window, or on the command line.
+    const w = ed.win();
+    const b = ed.curBuf();
+    const line = text.lineOf(b, @min(w.cursor, b.len()));
+    const ts = ed.opts.tabstop;
+    const num_w: u16 = if (ed.opts.number or ed.opts.relativenumber) @max(3, digits(text.lines(b))) + 1 else 0;
+    const gut = num_w + @as(u16, if (ed.opts.signcolumn) 2 else 0);
+    const long = text.lineLen(b, line) > text.long_line_bytes;
+    const col = if (long) w.cursor - text.start(b, line) else text.column(b, @min(w.cursor, b.len()), ts);
+    var cy: u16 = w.y + @as(u16, @intCast(@min(line -| w.top, w.h -| 1)));
+    var cx: u16 = w.x + gut + @as(u16, @intCast(@min(col -| w.left, w.w)));
+    const bottom = drawBottom(ed, v);
+    drawPopup(ed, cy, cx);
+    if (bottom) |x| {
+        cy = rows - 1;
+        cx = x;
+    }
+    flushGrid();
+    term.print("\x1b[{d};{d}H", .{ cy + 1, cx + 1 });
+    // The person's cursor rule (T223): an underscore, hidden while
+    // inserting; a bar on the command line.
+    term.write(switch (v.mode) {
+        .insert, .replace => "\x1b[4 q\x1b[?25l",
+        .cmdline => "\x1b[6 q\x1b[?25h",
+        else => "\x1b[4 q\x1b[?25h",
+    });
+    term.flush();
+}
+
+fn sgr(cell: Cell) void {
+    term.print("\x1b[0;38;2;{d};{d};{d};48;2;{d};{d};{d}{s}{s}m", .{
+        cell.fg >> 16, (cell.fg >> 8) & 0xff, cell.fg & 0xff,
+        cell.bg >> 16, (cell.bg >> 8) & 0xff, cell.bg & 0xff,
+        if (cell.bold) ";1" else "", if (cell.under) ";4:3" else "",
+    });
+}
+
+fn same(a: Cell, b: Cell) bool {
+    return a.cp == b.cp and a.fg == b.fg and a.bg == b.bg and a.bold == b.bold and a.under == b.under and a.cont == b.cont;
+}
+
+fn flushGrid() void {
+    term.write("\x1b[?25l");
+    var last: ?Cell = null;
+    var r: u16 = 0;
+    while (r < rows) : (r += 1) {
+        var c: u16 = 0;
+        var at: ?u16 = null;
+        while (c < cols) : (c += 1) {
+            const cell = grid[r][c];
+            if (prev_valid and same(cell, prev[r][c])) {
+                at = null;
+                continue;
+            }
+            if (cell.cont) continue;
+            if (at == null or at.? != c) term.print("\x1b[{d};{d}H", .{ r + 1, c + 1 });
+            if (last == null or last.?.fg != cell.fg or last.?.bg != cell.bg or last.?.bold != cell.bold or last.?.under != cell.under) {
+                sgr(cell);
+                last = cell;
+            }
+            var buf: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(cell.cp, &buf) catch 1;
+            term.write(buf[0..n]);
+            at = c + @as(u16, if (text.width(cell.cp) == 2) 2 else 1);
+        }
+        @memcpy(prev[r][0..cols], grid[r][0..cols]);
+    }
+    term.write("\x1b[0m");
+    prev_valid = true;
+}
