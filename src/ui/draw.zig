@@ -29,7 +29,24 @@ pub const Cell = struct {
     under: bool = false,
     /// The right half of a wide character: not drawn.
     cont: bool = false,
+    /// A Kitty image placeholder: row + 1 (0: not one) and column of the
+    /// picture this cell shows, written out as diacritics (T258).
+    img_row: u16 = 0,
+    img_col: u16 = 0,
 };
+
+/// The Kitty protocol's row and column marks: the Nth names row or column N.
+pub const img_diacritics = [_]u21{
+    0x0305, 0x030D, 0x030E, 0x0310, 0x0312, 0x033D, 0x033E, 0x033F, 0x0346, 0x034A, 0x034B, 0x034C, 0x0350, 0x0351, 0x0352, 0x0357,
+    0x035B, 0x0363, 0x0364, 0x0365, 0x0366, 0x0367, 0x0368, 0x0369, 0x036A, 0x036B, 0x036C, 0x036D, 0x036E, 0x036F, 0x0483, 0x0484,
+    0x0485, 0x0486, 0x0487, 0x0592, 0x0593, 0x0594, 0x0595, 0x0597, 0x0598, 0x0599, 0x059C, 0x059D, 0x059E, 0x059F, 0x05A0, 0x05A1,
+    0x05A8, 0x05A9, 0x05AB, 0x05AC, 0x05AF, 0x05C4, 0x0610, 0x0611, 0x0612, 0x0613, 0x0614, 0x0615, 0x0616, 0x0617, 0x0657, 0x0658,
+    0x0659, 0x065A, 0x065B, 0x065D, 0x065E, 0x06D6, 0x06D7, 0x06D8, 0x06D9, 0x06DA, 0x06DB, 0x06DC, 0x06DF, 0x06E0, 0x06E1, 0x06E2,
+    0x06E4, 0x06E7, 0x06E8, 0x06EB, 0x06EC, 0x0730, 0x0732, 0x0733, 0x0735, 0x0736, 0x073A, 0x073D, 0x073F, 0x0740, 0x0741, 0x0743,
+    0x0745, 0x0747, 0x0749, 0x074A, 0x07EB, 0x07EC, 0x07ED, 0x07EE, 0x07EF, 0x07F0, 0x07F1, 0x07F3, 0x0816, 0x0817, 0x0818, 0x0819,
+    0x081B, 0x081C, 0x081D, 0x081E, 0x081F, 0x0820, 0x0821, 0x0822, 0x0823, 0x0825, 0x0826, 0x0827, 0x0829, 0x082A, 0x082B, 0x082C,
+};
+pub const img_placeholder: u21 = 0x10EEEE;
 
 /// Faces, as Doom One. Config sets them with (tern.core/set-face! ...).
 pub const Face = enum(u8) { text, comment, string, number, keyword, constant, def, type_, builtin, punct, paren1, paren2, paren3, heading, link, code, bg, cursorline, linenr, linenr_cur, status, status_inactive, status_mode, visual, search, popup, popup_sel, err, warn, info, added, changed, removed, message, which_key, nontext, jump_lead, jump_lead0, jump_lead2 };
@@ -233,6 +250,11 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
             const z = if (d.end_line == l) @min(@max(d.end_col, a + 1), s.len) else s.len;
             for (hl_buf.items[a..z]) |*x| x.* |= 2;
         };
+        var img: ?ed_mod.ImageMark = null;
+        for (slot.images.items) |m| if (m.line == l) {
+            img = m;
+        };
+        var img_col: u16 = 0;
         var col: u64 = if (long) w.left else 0;
         var i: usize = 0;
         while (i < s.len) {
@@ -253,8 +275,11 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
                 if (cc < w.left or cc >= w.left + text_w) continue;
                 const x: u16 = w.x + gut + @as(u16, @intCast(cc - w.left));
                 const glyph: u21 = if (ch == '\t') (if (ed.opts.list and k == 0) '›' else ' ') else if (ch < 0x20) '?' else if (k == 0) ch else ' ';
-                put(y, x, .{ .cp = glyph, .fg = fg, .bg = cbg, .under = under, .cont = k > 0 and cw == 2 and ch != '\t' });
+                if (img != null and ch == img_placeholder) {
+                    put(y, x, .{ .cp = ch, .fg = @intCast(img.?.id & 0xffffff), .bg = cbg, .img_row = img.?.row + 1, .img_col = img_col });
+                } else put(y, x, .{ .cp = glyph, .fg = fg, .bg = cbg, .under = under, .cont = k > 0 and cw == 2 and ch != '\t' });
             }
+            if (ch == img_placeholder) img_col += 1;
             col += @max(cw, 1);
             i += @max(blen, 1);
         }
@@ -377,10 +402,12 @@ fn drawPopup(ed: *Editor, cursor_y: u16, cursor_x: u16) void {
         }
         return;
     }
-    // Above the command line, the width of the screen: which-key, M-x.
+    // Above the status line, the width of the screen: which-key, M-x. The
+    // status line stays, as Emacs keeps the mode line above the minibuffer;
+    // a long list (M-x over 100 commands, T258) scrolls instead.
     const title_rows: u16 = if (p.title.len > 0) 1 else 0;
-    const total = @min(n + title_rows, rows -| 2);
-    const y0 = rows - 1 - total;
+    const total = @min(n + title_rows, rows -| 3);
+    const y0 = rows - 2 - total;
     if (title_rows == 1) {
         fill(y0, 0, cols, face(.status));
         _ = str(y0, 1, cols, p.title, face(.which_key), face(.status), true);
@@ -434,9 +461,12 @@ pub fn frame(ed: *Editor, v: *Vim) void {
         cols = c;
         ed.rows = r;
         ed.cols = c;
-        ed.arrange();
         prev_valid = false;
     }
+    // Every frame: a split or close made from code (an ex command a
+    // module runs) changes the layout without a resize (T258). A walk of at
+    // most 64 windows.
+    ed.arrange();
     for (grid[0..rows]) |*row| @memset(row[0..cols], .{});
     for (&ed.wins, 0..) |*w, i| if (w.used) drawWindow(ed, v, i, i == ed.cur);
     drawSeparators(ed);
@@ -477,7 +507,7 @@ fn sgr(cell: Cell) void {
 }
 
 fn same(a: Cell, b: Cell) bool {
-    return a.cp == b.cp and a.fg == b.fg and a.bg == b.bg and a.bold == b.bold and a.under == b.under and a.cont == b.cont;
+    return a.cp == b.cp and a.fg == b.fg and a.bg == b.bg and a.bold == b.bold and a.under == b.under and a.cont == b.cont and a.img_row == b.img_row and a.img_col == b.img_col;
 }
 
 fn flushGrid() void {
@@ -502,6 +532,15 @@ fn flushGrid() void {
             var buf: [4]u8 = undefined;
             const n = std.unicode.utf8Encode(cell.cp, &buf) catch 1;
             term.write(buf[0..n]);
+            if (cell.img_row > 0) {
+                // Every placeholder names its row and column, so a cell
+                // redrawn alone by damage tracking still shows its part.
+                const marks = [_]u21{ img_diacritics[@min(cell.img_row - 1, img_diacritics.len - 1)], img_diacritics[@min(cell.img_col, img_diacritics.len - 1)] };
+                for (marks) |m| {
+                    const k = std.unicode.utf8Encode(m, &buf) catch 0;
+                    term.write(buf[0..k]);
+                }
+            }
             at = c + @as(u16, if (text.width(cell.cp) == 2) 2 else 1);
         }
         @memcpy(prev[r][0..cols], grid[r][0..cols]);

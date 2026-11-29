@@ -1,85 +1,1001 @@
+;; bbh super's frontend in Tern (T258): the Inbox (the thread list beside the
+;; selected thread, or every thread in one outline), the Router's and each
+;; Worker's transcript as it grows, a composer that sends with C-n, the Docs
+;; list and generated images. bbh's own code runs in this process (its
+;; Inbox text, drafts and replies are bbh.super.pane's), so this file only
+;; draws and binds keys; tern.bbh.view holds the pure parts.
 (ns tern.mod.bbh
-  "A bridge to bbh super, the Inbox the person reads in Emacs today: the
-  sections and threads, a thread's asks and their options, replies, and
-  saying something to the Router. It calls the bbh super CLI, so the
-  Inbox's model stays bbh's (docs/decisions.html, 20)."
-  (:require [clojure.string :as str]
-            [clojure.edn :as edn]
-            [tern.api :as t :refer [defcommand]]))
+  (:require [clojure.edn :as edn]
+            [clojure.string :as str]
+            [tern.api :as t :refer [defcommand]]
+            [tern.bbh.view :as v]))
 
-(defn super [& args]
-  (let [{:keys [exit out err]} (apply t/sh (System/getenv "HOME") "bbh" "super" args)]
-    (if (zero? exit)
-      (let [r (try (edn/read-string out) (catch Throwable _ {:error out}))]
-        (if (contains? r :ok) (:ok r) (throw (ex-info (str "bbh: " (pr-str (or (:error r) r))) {}))))
-      (throw (ex-info (str "bbh super " (first args) ": " (str/trim (str err out))) {})))))
+(declare transcript-keys! open-worker! draw-list! refresh! compose! goto! select!)
 
-(defonce shown (atom []))
+;;; bbh's code, loaded from its checkout the first time it is needed.
 
-(defn- inbox-text [sections]
-  (let [rows (for [{:keys [title threads]} sections
-                   :when (seq threads)
-                   x (cons {:header title} threads)]
-               x)]
-    (reset! shown (vec (cons nil rows)))
-    (str "bbh Inbox   RET open  a answer  s say  r refresh  q quit\n"
-         (str/join "\n" (for [x rows]
-                            (if (:header x)
-                              (str "── " (:header x))
-                              (format "  %-5s %s%-8s %s  %s" (:id x) (if (:unread x) "●" " ") (name (or (:status x) :none))
-                                      (:title x) (if (seq (:asks x)) (str "[asks " (count (:asks x)) "]") ""))))))))
+(defn bbh-src
+  "bbh's source directory: TERN_BBH_SRC, else beside the bbh on PATH
+  (desktop/bin/bbh, so ../build/bbh/src)."
+  []
+  (or (System/getenv "TERN_BBH_SRC")
+      (let [bin (some #(let [f (java.io.File. (str % "/bbh"))] (when (.exists f) f))
+                      (str/split (or (System/getenv "PATH") "") #":"))
+            real (some-> bin .toPath .toRealPath .toFile)]
+        (some-> real .getParentFile .getParentFile (java.io.File. "build/bbh/src") str))
+      (str (System/getenv "HOME") "/guix/desktop/build/bbh/src")))
 
-(defcommand bbh-inbox "Show bbh's Inbox: sections and threads." []
-  (let [{:keys [sections]} (super "sections")]
-    (t/show-text! "*bbh*" (inbox-text sections))))
+(defonce loaded (atom false))
 
-(defn- thread-at-point []
-  (let [[l _] (tern.core/line-col)]
-    (when (< l (count @shown))
-      (let [x (nth @shown l)] (when (:id x) x)))))
+(defn load-bbh! []
+  (when-not @loaded
+    ((requiring-resolve 'babashka.classpath/add-classpath) (bbh-src))
+    (require 'bbh.super.pane 'bbh.super.client)
+    (reset! loaded true)))
 
-(defn- thread-text [x]
-  (str (:id x) "  " (:title x) "\n\n" (:summary x) "\n\nstatus " (name (or (:status x) :none))
-       "  worker " (or (:worker x) "none") "\n"
-       (str/join (for [a (:asks x)]
-                   (str "\nAsk " (:id a) ": " (:text a) "\n"
-                        (str/join (for [o (:options a)] (str "  - " (:id o) ": " (:label o) "\n")))
-                        (when-let [d (:details a)] (str "\n" d "\n")))))
-       "\na answer  s say  q back\n"))
+(defn pane
+  "The bbh.super.pane function named S, which the Emacs Inbox's verbs call."
+  [s]
+  (load-bbh!)
+  (requiring-resolve (symbol "bbh.super.pane" (name s))))
 
-(defonce current (atom nil))
+(defn call!
+  "REQUEST to the controller: its :ok, or an exception naming the refusal."
+  [request]
+  (load-bbh!)
+  (let [{:keys [ok error message data]} ((requiring-resolve 'bbh.super.client/call!) request)]
+    (if error
+      (throw (ex-info (str (name error) (when message (str ": " message))) (assoc data :error error)))
+      ok)))
 
-(defcommand bbh-open-thread "Show the thread on this line of *bbh*." []
-  (when-let [x (thread-at-point)]
-    (reset! current x)
-    (t/show-text! "*bbh-thread*" (thread-text x))))
+(defn async!
+  "F on another fiber, then (DONE result) on the main loop; a failure is a
+  message, not a stopped editor."
+  ([f] (async! f (fn [_])))
+  ([f done]
+   (future
+     (try (let [r (f)] (t/post! #(done r)))
+          (catch Throwable e
+            (t/post! #(t/error-message (str "bbh: " (or (ex-message e) e)))))))))
 
-(defcommand bbh-answer "Answer the open ask of the thread at point: pick an option or write a note." []
-  (when-let [x (or (when (= "*bbh*" (:name (t/buffer))) (thread-at-point)) @current)]
-    (if-let [a (first (:asks x))]
-      (let [choice (t/select (str (:text a) " ") (concat (:options a) [{:id ::note :label "Write a note instead"}])
-                             :display :label)]
-        (cond (nil? choice) nil
-              (= ::note (:id choice))
-              (when-let [n (t/read-line* "Note: ")]
-                (super "reply!" (pr-str {:thread (:id x) :asks-version (:asks-version x) :note n}))
-                (t/message "sent to" (:id x)))
-              :else (do (super "reply!" (pr-str {:thread (:id x) :asks-version (:asks-version x) :picks {(:id a) (:id choice)}}))
-                        (t/message "answered" (:id a) "with" (:label choice)))))
-      (t/message (:id x) "has no open ask"))))
+(defn act!
+  "F, a call to bbh, then MSG and a reload of the Inbox."
+  [f & [msg]]
+  (async! f (fn [r] (when msg (t/message (if (fn? msg) (msg r) msg))) ((resolve 'tern.mod.bbh/refresh!)))))
+
+;;; Buffers.
+
+(defn handle-of [name] (:handle (some #(when (= name (:name %)) %) (tern.core/buffers))))
+
+(defn window-of
+  "The window showing buffer NAME, or nil."
+  [name]
+  (when-let [h (handle-of name)] (some #(when (= h (:buffer %)) %) (tern.core/windows))))
+
+(defn current? [name] (= name (:name (t/buffer))))
+
+(defn in-window
+  "(F) with window W current, then the one that was."
+  [w f]
+  (let [back (tern.core/window)]
+    (tern.core/select-window! (:index w))
+    (try (f) (finally (tern.core/select-window! back)))))
+
+(defn show!
+  "Buffer NAME with TEXT, read-only, in language LANG: redrawn in place when
+  a window shows it, else shown in this window."
+  [name text lang]
+  (if-let [h (handle-of name)]
+    (tern.core/set-text! h text)
+    (do (tern.core/scratch! name text)
+        (tern.core/readonly! true)
+        (tern.core/set-lang! lang)))
+  (handle-of name))
+
+(defn display!
+  "Buffer NAME, which exists, in this window."
+  [name]
+  (tern.core/show-buffer! (handle-of name)))
+
+(defn cursor-line
+  "The line the cursor of buffer NAME's window is on, or 0."
+  [name]
+  (if (current? name)
+    (first (tern.core/line-col))
+    (if-let [w (window-of name)] (in-window w #(first (tern.core/line-col))) 0)))
+
+(defn goto-line!
+  "The cursor of NAME's window (or this one's) to line L."
+  [name l]
+  (let [f #(tern.core/set-cursor! (tern.core/pos l 0))]
+    (if (or (current? name) (nil? (window-of name))) (f) (in-window (window-of name) f))))
+
+(defn line-text [l] (tern.core/line-text l))
+
+;;; The Inbox's data.
+
+(def list-buf "*bbh threads*")
+(def thread-buf "*bbh thread*")
+(def outline-buf "*bbh inbox*")
+
+(defonce inbox
+  (atom {:view :split      ; or :outline, as gv switches
+         :folds nil        ; heading keys folded, from Emacs's defaults
+         :seen-keys #{}    ; headings already given their default fold
+         :selected nil
+         :show-archived false
+         :progress {}}))
+
+(defn rows
+  "The threads of SECTIONS as list rows."
+  [{:keys [sections]}]
+  (load-bbh!)
+  (let [unread? (requiring-resolve 'bbh.super.model/unread?)]
+    (for [{:keys [section threads]} sections
+          {:keys [id title status asks updated-at worker] :as t} threads]
+      {:id id :title title :status status :asks asks :section section :worker worker
+       :unseen (boolean (unread? t))
+       :updated-at updated-at})))
+
+(defn age [iso]
+  (when iso
+    (let [s (quot (- (System/currentTimeMillis) (.toEpochMilli (java.time.Instant/parse iso))) 1000)]
+      (cond (< s 60) "now" (< s 3600) (str (quot s 60) "m") (< s 86400) (str (quot s 3600) "h") :else (str (quot s 86400) "d")))))
+
+(defonce ^:private source-version (atom nil))
+
+(defn- stale-names
+  "The bbh processes running older code than the checkout. The checkout's
+  version hashes all of bbh's source, too slow for every reload on a fiber,
+  so it is recomputed at most every 30 s."
+  []
+  (let [now (System/currentTimeMillis)
+        [at v] @source-version
+        v (if (and v (< (- now at) 30000))
+            v
+            (let [v ((requiring-resolve 'bbh.version/fingerprint))] (reset! source-version [now v]) v))]
+    ((requiring-resolve 'bbh.version/stale) ((requiring-resolve 'bbh.super.client/data-dir)) v)))
+
+(defn fetch
+  "What the Inbox shows, from the controller: {:sections :header :lines}.
+  The outline is bbh's own (bbh.super.pane/org-view), so both frontends
+  read the same text."
+  []
+  (let [s (call! {:command :sections :args {:final :full}})
+        stale (stale-names)]
+    {:sections s
+     :header ((pane 'header) s stale)
+     :lines (vec (str/split-lines ((pane 'org-view) s)))}))
+
+(defn fetch-progress [id]
+  (when id
+    (vec (for [l ((pane 'split-progress) id (call! {:command :events :args {:thread id}}) 8)
+               :let [[_ time kind text] (str/split (subs l (count "#+progress: ")) #"\t" 4)]]
+           (format "   %s  %-9s %s" time kind text)))))
+
+;;; Drawing.
+
+(defn- with-default-folds
+  "FOLDS with the default fold of each heading not seen before."
+  [{:keys [lines view] :as st}]
+  (let [keys (set (map :key (v/outline lines)))
+        new (remove (:seen-keys st) keys)
+        defaults (v/default-folds lines (= :split view))]
+    (-> st
+        (update :folds #(into (or % #{}) (filter defaults new)))
+        (update :seen-keys into new))))
+
+(defn thread-lines
+  "The right side for thread ID: its subtree, its progress, its Worker."
+  [{:keys [lines progress]} id]
+  (let [sub (or (v/subtree lines id) [(str "* GONE " id)])
+        rows (some #(when (= id (:id %)) %) (rows (:sections @inbox)))]
+    (vec (concat sub
+                 ["** Progress"]
+                 (let [p (get progress id)] (cond (nil? p) ["   …"] (empty? p) ["   nothing yet"] :else p))
+                 ["** Worker"
+                  (str "   " (if-let [w (:worker rows)] (str w "'s transcript") "its Worker's transcript")
+                       "   RET opens it   J jjui")]))))
+
+(def thread-header "1-9 pick  . recommended  i answer  s/C-n send  TAB fold  RET open  o list  ]t next waiting  J jjui  gv one buffer  g? help")
+
+(defn- place
+  "Where the cursor is in a view drawn from SRC: the heading key above it
+  and how many lines below that heading."
+  [lines src l]
+  (when-let [i (get src l)]
+    (let [h (last (filter #(<= (:line %) i) (v/outline lines)))]
+      {:key (:key h) :off (- i (:line h 0))})))
+
+(defn- land
+  "The view line PLACE lands on in a view drawn from SRC."
+  [lines src {:keys [key off]}]
+  (if-let [h (some #(when (= key (:key %)) %) (v/outline lines))]
+    (let [target (+ (:line h) off)]
+      (or (some (fn [[vl s]] (when (>= s target) vl)) (map-indexed vector src))
+          (max 0 (dec (count src)))))
+    0))
+
+(defn draw-thread!
+  "The selected thread, folded, in *bbh thread*; the cursor keeps its place."
+  []
+  (let [{:keys [selected lines folds] :as st} @inbox
+        tl (if selected (thread-lines st selected) [])
+        {vl :lines src :src} (v/fold-view tl folds)
+        before (when (= selected (:thread-shown st)) (place (:thread-lines st) (:thread-src st) (dec (cursor-line thread-buf))))]
+    (swap! inbox assoc :thread-lines tl :thread-src src :thread-shown selected)
+    (when (or (window-of thread-buf) (current? thread-buf))
+      (show! thread-buf (str/join "\n" (cons (str (or selected "") "   " thread-header) vl)) "org")
+      (goto-line! thread-buf (inc (if before
+                                    (land tl src before)
+                                    (or (some (fn [[i l]] (when (re-find #"^\*\* a\d+" l) i)) (map-indexed vector vl)) 0)))))))
+
+(defn draw-list! []
+  (let [{:keys [sections header selected show-archived]} @inbox
+        w (or (some-> (window-of list-buf) :w) 60)
+        {:keys [lines ids]} (v/list-lines (map #(assoc % :age (or (age (:updated-at %)) "")) (rows sections)) (max 30 (- w 2)) show-archived)]
+    (swap! inbox assoc :list-ids (vec (cons nil ids)))
+    (show! list-buf (str/join "\n" (cons header lines)) "org")
+    (when selected
+      (when-let [i (some (fn [[i id]] (when (= id selected) i)) (map-indexed vector (cons nil ids)))]
+        (when (not= i (cursor-line list-buf)) (goto-line! list-buf i))))))
+
+(defn draw-outline! []
+  (let [{:keys [lines folds header] :as st} @inbox
+        {vl :lines src :src} (v/fold-view lines folds)
+        before (when (:outline-src st) (place (:outline-lines st) (:outline-src st) (dec (cursor-line outline-buf))))]
+    (swap! inbox assoc :outline-lines lines :outline-src src)
+    (show! outline-buf (str/join "\n" (cons header vl)) "org")
+    (when before (goto-line! outline-buf (inc (land lines src before))))))
+
+(defn badge! []
+  (let [n (get-in @inbox [:sections :badge] 0)]
+    (tern.core/status! (if (pos? n) (str "bbh ● " n) ""))))
+
+(defn redraw! []
+  (badge!)
+  (when (or (window-of outline-buf) (current? outline-buf)) (draw-outline!))
+  (when (or (window-of list-buf) (current? list-buf)) (draw-list!))
+  (when (or (window-of thread-buf) (current? thread-buf)) (draw-thread!)))
+
+(defn- shown-ids
+  "The threads Inbox state ST lists, in order: the archived only when shown."
+  [st]
+  (vec (for [r (rows (:sections st)) :when (or (:show-archived st) (not= :archived (:section r)))] (:id r))))
+
+(defn- waiting-ids-of [st]
+  (vec (for [r (rows (:sections st)) :when (or (= :on-you (:status r)) (seq (:asks r)))] (:id r))))
+
+(defonce ^:private refreshing
+  ;; :idle, :running, or :again when asked while running. Only the main loop
+  ;; touches it.
+  (atom :idle))
+
+(defn refresh!
+  "Fetch the Inbox from the controller, then redraw what shows it. One fetch
+  at a time: asks while one runs make one more after it, so a burst of
+  pushes costs two fetches, not one each. Futures are fibers here, and a
+  pile of fetches would keep the keys waiting."
+  []
+  (if (not= :idle @refreshing)
+    (reset! refreshing :again)
+    (do (reset! refreshing :running)
+        (async! (fn [] (try (let [r (fetch)] (assoc r :progress (fetch-progress (:selected @inbox))))
+                            (catch Throwable e {::failed e})))
+                (fn [{:keys [progress] ::keys [failed] :as r}]
+                  (let [again (= :again @refreshing)]
+                    (reset! refreshing :idle)
+                    (if failed
+                      (t/error-message (str "bbh: " (or (ex-message failed) failed)))
+                      (let [was (:selected @inbox)]
+                        (swap! inbox (fn [st] (let [st' (with-default-folds (cond-> (merge st (dissoc r :progress))
+                                                                               (:selected st) (assoc-in [:progress (:selected st)] progress)))]
+                                                (assoc st' :selected (v/choose (:selected st) (shown-ids st) (shown-ids st') (set (waiting-ids-of st')))))))
+                        (redraw!)
+                        (let [now (:selected @inbox)]
+                          (when (and now (not= now was)) (select! now)))))
+                    (when again (refresh!))))))))
+
+;;; Push: the controller connects to a registered port after each commit
+;;; that changes what views show. The same port takes "goto T12 a3" from a
+;;; notification's click.
+
+(defonce listener (atom nil))
+
+(defn- state-dir []
+  (str (or (System/getenv "XDG_STATE_HOME") (str (System/getenv "HOME") "/.local/state")) "/bbh/tern"))
+
+(defn- tty []
+  (try (str (.toRealPath (.toPath (java.io.File. "/proc/self/fd/0")) (make-array java.nio.file.LinkOption 0)))
+       (catch Throwable _ nil)))
+
+(defn- on-push [body]
+  (let [[verb a b] (str/split (str/trim body) #"\s+")]
+    (case verb
+      "goto" (t/post! #(goto! a b))
+      (t/post! refresh!))))
+
+(defn listen!
+  "Listen for the controller's pushes on a loopback port and register it, as
+  the Emacs Inbox does; also leave it, with this terminal, where a click on
+  a notification finds a running Tern."
+  []
+  (when-not @listener
+    (load-bbh!)
+    (let [server (java.net.ServerSocket. 0 50 (java.net.InetAddress/getByName "127.0.0.1"))
+          port (.getLocalPort server)]
+      (reset! listener server)
+      ((requiring-resolve 'bbh.super.client/register-view!) ((requiring-resolve 'bbh.super.client/super-dir)) port)
+      (let [d (java.io.File. (state-dir))]
+        (.mkdirs d)
+        (spit (java.io.File. d (str port)) (pr-str {:port port :tty (tty)})))
+      (future
+        (loop []
+          (when-let [c (try (.accept server) (catch Throwable _ nil))]
+            (try (let [in (java.io.BufferedReader. (java.io.InputStreamReader. (.getInputStream c) "UTF-8"))
+                       head (loop [ls []] (let [l (.readLine in)] (if (or (nil? l) (= "" l)) ls (recur (conj ls l)))))
+                       n (or (some #(some-> (re-find #"(?i)^content-length:\s*(\d+)" %) second parse-long) head) 0)
+                       buf (char-array n)]
+                   (loop [k 0] (when (< k n) (let [r (.read in buf k (- n k))] (when (pos? r) (recur (+ k r))))))
+                   (on-push (String. buf)))
+                 (catch Throwable _ nil)
+                 (finally (try (.close c) (catch Throwable _ nil))))
+            (recur)))))))
+
+(defn unlisten! []
+  (when-let [s @listener]
+    (try (.close s) (catch Throwable _ nil))
+    (.delete (java.io.File. (state-dir) (str (.getLocalPort s))))
+    (reset! listener nil)))
+
+;;; Where the cursor is, for the keys and for voice.
+
+(defn here
+  "{:thread :ask :line :src-line} under the cursor in an Inbox buffer."
+  []
+  (let [n (:name (t/buffer))
+        [l _] (tern.core/line-col)
+        st @inbox]
+    (cond
+      (= n list-buf) {:thread (let [id (get (:list-ids st) l)] (when (string? id) id)) :row (get (:list-ids st) l)}
+      (= n thread-buf) (let [i (get (:thread-src st) (dec l))
+                             tl (:thread-lines st)]
+                         {:thread (:selected st) :ask (when i (v/ask-at tl i)) :line (when i (get tl i)) :key (when i (v/key-at tl i))})
+      (= n outline-buf) (let [i (get (:outline-src st) (dec l))
+                              ls (:lines st)]
+                          {:thread (when i (v/thread-at ls i)) :ask (when i (v/ask-at ls i)) :line (when i (get ls i)) :key (when i (v/key-at ls i))})
+      :else {:thread (some->> n (re-find #"T\d+"))})))
+
+(defn thread-here [] (or (:thread (here)) (throw (ex-info "no thread here" {}))))
+
+(defonce last-selected (atom nil))
+
+(defn tell-selection!
+  "After a command in the Inbox: tell bbh which thread and ask the cursor is
+  on, as the Emacs Inbox does, so voice answers there."
+  []
+  (when (#{list-buf thread-buf outline-buf} (:name (t/buffer)))
+    (let [{:keys [thread ask]} (here)]
+      (when (and thread (not= [thread ask] @last-selected))
+        (reset! last-selected [thread ask])
+        (async! #((pane 'select!) thread ask))))))
+
+(defn select!
+  "Thread ID becomes the selected one: the list's cursor goes to it and the
+  right side shows it, its progress fetched."
+  [id]
+  (swap! inbox assoc :selected id)
+  (draw-thread!)
+  (async! #(fetch-progress id) (fn [p] (swap! inbox assoc-in [:progress id] p) (when (= id (:selected @inbox)) (draw-thread!)))))
+
+;;; Views.
+
+(defn layout-split! []
+  (t/ex! "only")
+  (show! thread-buf "" "org")
+  (display! thread-buf)
+  ;; :vsplit puts the new window on the left, and it is current: the list.
+  (t/ex! "vsplit")
+  (show! list-buf "" "org")
+  (display! list-buf))
+
+(defcommand bbh-inbox "bbh's Inbox: the thread list beside the selected thread (gv: one outline)." []
+  (listen!)
+  (if (= :split (:view @inbox))
+    (layout-split!)
+    (do (t/ex! "only") (show! outline-buf "" "org") (display! outline-buf)))
+  (redraw!)
+  (refresh!))
+
+(defcommand bbh-inbox-toggle-view "Switch between the split view and the one-buffer outline." []
+  (swap! inbox (fn [st] (-> st (update :view {:split :outline :outline :split}) (assoc :seen-keys #{} :folds nil) with-default-folds)))
+  (t/run-command "bbh-inbox"))
+
+(defcommand bbh-inbox-refresh "Reload the Inbox now; pushed changes reload by themselves." [] (refresh!))
+
+(defn- step-list! [n]
+  (let [ids (:list-ids @inbox)
+        [l _] (tern.core/line-col)
+        nxt (loop [i (+ l n)] (cond (or (< i 0) (>= i (count ids))) l (string? (get ids i)) i :else (recur (+ i n))))]
+    (goto-line! list-buf nxt)
+    (when-let [id (get ids nxt)] (when (string? id) (select! id)))))
+
+(defcommand bbh-threads-next "Next thread." [] (step-list! 1))
+(defcommand bbh-threads-previous "Previous thread." [] (step-list! -1))
+
+(defn- waiting-ids [] (waiting-ids-of @inbox))
+
+(defn- step-waiting! [n]
+  (let [ws (waiting-ids)
+        all (vec (keep #(when (string? %) %) (:list-ids @inbox)))
+        cur (or (:thread (here)) (:selected @inbox))
+        i (.indexOf all cur)
+        order (if (pos? n) (concat (drop (inc i) all) (take (inc i) all)) (concat (reverse (take i all)) (reverse (drop i all))))
+        target (some (set ws) order)]
+    (if target
+      (do (select! target) (draw-list!)
+          (when (= :outline (:view @inbox))
+            (let [st @inbox, src (:outline-src st)
+                  h (some #(when (= target (:key %)) %) (v/outline (:lines st)))]
+              (goto-line! outline-buf (inc (or (some (fn [[vl s]] (when (= s (:line h)) vl)) (map-indexed vector src)) 0))))))
+      (t/message "no thread waits on you"))))
+
+(defcommand bbh-inbox-next-waiting "Next thread waiting on you." [] (step-waiting! 1))
+(defcommand bbh-inbox-previous-waiting "Previous thread waiting on you." [] (step-waiting! -1))
+
+(defcommand bbh-inbox-other-pane "Move between the thread list and the selected thread." []
+  (let [target (if (current? list-buf) thread-buf list-buf)]
+    (if-let [w (window-of target)] (tern.core/select-window! (:index w)) (t/message "o: only in the split view"))))
+
+(defcommand bbh-inbox-fold "Fold or unfold the heading here (TAB); on a tool result, show it whole." []
+  (let [{:keys [key]} (here)]
+    (when key
+      (swap! inbox update :folds #(if (contains? % key) (disj % key) (conj (or % #{}) key)))
+      (redraw!))))
+
+(defcommand bbh-inbox-fold-all "Fold every heading, or unfold them all (S-TAB)." []
+  (swap! inbox (fn [{:keys [lines folds] :as st}]
+                 (let [all (set (map :key (v/outline lines)))]
+                   (assoc st :folds (if (seq folds) #{} (set (filter #(str/includes? % "/") all)))))))
+  (redraw!))
+
+;;; Acting on threads and asks: bbh.super.pane's verbs, as the Emacs keys.
+
+(defn- open-ask-ids [id]
+  (vec (for [{:keys [id state]} (sort-by :seq (:asks (call! {:command :thread :args {:id id}}))) :when (= :open state)] id)))
+
+(defn pick! [n]
+  (let [{:keys [thread ask]} (here)]
+    (when thread
+      (act! #((pane 'pick!) thread n :ask ask) (str "picked " n " on " thread " (s sends)")))))
+
+(doseq [n (range 1 10)]
+  (t/command! (str "bbh-inbox-pick-" n) (str "Pick option " n " of the ask here.") #(pick! n) :module "tern.mod.bbh"))
+
+(defcommand bbh-inbox-pick-recommended "Pick the recommended option of the ask here." []
+  (let [{:keys [thread ask]} (here)]
+    (when thread
+      (act! #(let [t (call! {:command :thread :args {:id thread}})
+                   a (or (some (fn [a] (when (= ask (:id a)) a)) (:asks t)) (last (filter (fn [a] (= :open (:state a))) (sort-by :seq (:asks t)))))
+                   n (some (fn [[i o]] (when (= (:id o) (:recommended a)) (inc i))) (map-indexed vector (:options a)))]
+               (if n ((pane 'pick!) thread n :ask (:id a)) (throw (ex-info "no recommended option" {}))))
+            "picked the recommended option (s sends)"))))
+
+(defcommand bbh-inbox-answer "Answer the ask here in your own words; C-n sends, C-c C-c keeps it as a draft." []
+  (let [{:keys [thread ask]} (here)]
+    (when thread
+      (async! #(let [t (call! {:command :thread :args {:id thread}})
+                     a (or ask (first (open-ask-ids thread)))]
+                 [a (get-in t [:draft :answers a])])
+              (fn [[a text]]
+                (if a
+                  (compose! {:kind :answer :thread thread :ask a :text text})
+                  (compose! {:kind :note :thread thread})))))))
+
+(defcommand bbh-inbox-reply "Answer the ask here, or write the thread's note when it has none." []
+  (t/run-command "bbh-inbox-answer"))
+
+(defcommand bbh-inbox-note "Write the thread's note, sent with its picks." []
+  (when-let [thread (:thread (here))] (compose! {:kind :note :thread thread})))
+
+(defcommand bbh-inbox-send "Send the thread's picks, typed answers and note as one reply." []
+  (let [thread (thread-here)]
+    (act! #((pane 'send!) thread) #(if % (str "sent " thread) (str thread ": nothing to send")))))
+
+(defcommand bbh-inbox-send-all "Send every thread's draft, each as its own reply, after one question." []
+  (let [ids (for [{:keys [threads]} (get-in @inbox [:sections :sections]) t threads
+                  :when (let [d (:draft t)] (or (seq (:picks d)) (seq (:answers d)) (not (str/blank? (:note d)))))] (:id t))]
+    (if (empty? ids)
+      (t/message "no drafts to send")
+      (when (t/yes? (str "Send drafts of " (str/join " " ids) "?"))
+        (act! #(doseq [id ids] ((pane 'send!) id)) (str "sent " (str/join " " ids)))))))
+
+(defcommand bbh-inbox-clear "Discard the thread's draft: its picks, answers and note." []
+  (let [thread (thread-here)]
+    (act! #(call! {:command :discard-draft! :args {:thread thread}}) (str "discarded " thread "'s draft"))))
+
+(defcommand bbh-inbox-approve "Approve the review here, at the revision and evidence it shows." []
+  (let [{:keys [thread ask]} (here)]
+    (act! #((pane 'approve!) thread ask) (str "approved " thread))))
+
+(defcommand bbh-inbox-dismiss "Close the thread's asks: its Worker stops waiting." []
+  (let [thread (thread-here)]
+    (when (t/yes? (str "Dismiss " thread "'s asks?"))
+      (act! #(call! {:command :dismiss! :args {:thread thread}}) (str "dismissed " thread)))))
+
+(defcommand bbh-inbox-read "Mark the thread read without opening its Worker." []
+  (let [thread (thread-here)] (act! #((pane 'read!) [thread] true))))
+
+(defcommand bbh-inbox-unread "Mark the thread unread." []
+  (let [thread (thread-here)] (act! #((pane 'read!) [thread] false))))
+
+(defcommand bbh-inbox-read-all "Mark every unread thread read." []
+  (act! #((pane 'read!) ["all"] true) "all read"))
+
+(defcommand bbh-inbox-archive "Archive the thread." []
+  (let [thread (thread-here)] (act! #(call! {:command :archive! :args {:thread thread}}) (str "archived " thread))))
+
+(defcommand bbh-inbox-cancel "Cancel the thread's Worker, after asking." []
+  (let [thread (thread-here)]
+    (when (t/yes? (str "Cancel " thread "'s Worker?"))
+      (act! #((pane 'cancel!) thread) (str "cancelled " thread)))))
+
+(defcommand bbh-inbox-resume "Resume a Worker whose session ended, or one a usage limit paused." []
+  (let [thread (thread-here)] (act! #(call! {:command :resume! :args {:thread thread}}) (str "resuming " thread))))
+
+(defcommand bbh-inbox-do-not-disturb "Turn bbh's desktop notifications off, or back on." []
+  (async! #(let [f ((requiring-resolve 'bbh.super.client/policy-file))]
+             ((requiring-resolve 'bbh.super.notify/toggle-dnd!) (when (.exists (.toFile f)) (edn/read-string (slurp (str f))))))
+          #(t/message (if % "Do not disturb: bbh notifications are off; gn turns them on" "bbh notifications are on"))))
+
+(defn- rex-jjui [arg]
+  (async! #(let [{:keys [exit err]} (t/sh (System/getenv "HOME") "rex-jjui" arg)] (when-not (zero? exit) (throw (ex-info (str "rex-jjui: " err) {}))))))
+
+(defcommand bbh-inbox-jjui "jjui on the thread's workspace, or its repo once that is gone, in a Rex layer." []
+  (let [thread (thread-here)]
+    (async! #((pane 'workdir) (call! {:command :thread :args {:id thread}})) rex-jjui)))
+
+(defcommand bbh-inbox-jjui-close "Close the jjui layer bbh-inbox-jjui opened." [] (rex-jjui "--close"))
+
+;;; Transcripts: a conversation's messages.jsonl, read as it grows.
+
+(defn conversations-dir []
+  (str (or (System/getenv "XDG_DATA_HOME") (str (System/getenv "HOME") "/.local/share")) "/bbh/conversations"))
+
+(defn chain-end
+  "The newest conversation of ID's rollover chain."
+  [id]
+  (loop [id id n 0]
+    (let [f (java.io.File. (str (conversations-dir) "/" id "/continued-in"))]
+      (if (and (.exists f) (< n 100)) (recur (str/trim (slurp f)) (inc n)) id))))
+
+(defonce transcripts (atom {}))
+
+(def first-messages
+  "How many of a transcript's newest messages a view starts with."
+  300)
+
+(def first-bytes
+  "How much of a transcript's end a view starts from: older messages stay
+  unread, so opening the Router's long conversation is quick."
+  (* 4 1024 1024))
+
+(defn read-tail
+  "The last first-bytes of FILE from a line's start, and the offset after it."
+  [file]
+  (let [f (java.io.File. file)
+        n (.length f)
+        from (max 0 (- n first-bytes))]
+    (if (zero? n)
+      ["" 0]
+      (with-open [r (java.io.RandomAccessFile. f "r")]
+        (let [b (byte-array (- n from))]
+          (.seek r from)
+          (.readFully r b)
+          (let [s (String. b "UTF-8")]
+            [(if (pos? from) (subs s (inc (or (str/index-of s "\n") -1))) s) n]))))))
+
+(defn read-new
+  "The bytes of FILE past OFFSET, as text, and the new offset. Only what
+  was added is read: a long transcript is never read again."
+  [file offset]
+  (let [f (java.io.File. file)
+        n (.length f)]
+    (if (<= n offset)
+      ["" offset]
+      (with-open [r (java.io.RandomAccessFile. f "r")]
+        (let [len (int (min (- n offset) (* 16 1024 1024)))
+              b (byte-array len)]
+          (.seek r offset)
+          (.readFully r b)
+          [(String. b "UTF-8") (+ offset len)])))))
+
+(defn- parse-json [l] (try ((requiring-resolve 'cheshire.core/parse-string) l true) (catch Throwable _ nil)))
+
+(defonce images-sent (atom #{}))
+
+(defn image-config [] {:width 48 :ratio 0.45})
+
+(defn png-size [path]
+  (try (with-open [in (java.io.FileInputStream. (str path))]
+         (let [b (byte-array 24)]
+           (when (= 24 (.read in b))
+             (let [u32 (fn [at] (reduce (fn [n i] (+ (* n 256) (bit-and 0xff (aget b (+ at i))))) 0 (range 4)))]
+               [(u32 16) (u32 20)]))))
+       (catch Throwable _ nil)))
+
+(defn expand-home [p] (if (str/starts-with? p "~/") (str (System/getenv "HOME") (subs p 1)) p))
+
+(defn with-images
+  "LINES with a picture under each line naming a PNG that exists:
+  {:lines :images [[line id row]] :commands}."
+  [lines start]
+  (let [{:keys [width ratio]} (image-config)]
+    (loop [ls lines out [] marks [] cmds []]
+      (if-let [[l & more] (seq ls)]
+        (let [pngs (filter #(.exists (java.io.File. (expand-home %))) (v/png-paths l))]
+          (if (empty? pngs)
+            (recur more (conj out l) marks cmds)
+            (let [[out marks cmds]
+                  (reduce (fn [[out marks cmds] p]
+                            (let [path (expand-home p)
+                                  id (v/image-id (str path " " (.lastModified (java.io.File. path))))
+                                  [cols rows] (v/image-size (or (png-size path) [1 1]) width ratio)
+                                  at (+ start (count out))]
+                              [(into out (v/image-lines cols rows))
+                               (into marks (for [r (range rows)] [(+ at r) id r]))
+                               (conj cmds [id (v/image-command path id cols rows)])]))
+                          [(conj out l) marks cmds] pngs)]
+              (recur more out marks cmds))))
+        {:lines out :images marks :commands cmds}))))
+
+(defn send-images! [cmds]
+  (doseq [[id c] cmds :when (not (@images-sent id))]
+    (swap! images-sent conj id)
+    (tern.core/term-write! c)))
+
+(defn- render-messages [msgs open start]
+  (with-images (vec (mapcat #(v/message-lines % open) msgs)) start))
+
+(defn transcript-name [label] (str "*bbh " label "*"))
+
+(defn draw-transcript!
+  "Buffer NAME drawn whole from its messages, as when it opens or TAB opens
+  a result."
+  [name]
+  (let [{:keys [msgs open title]} (get @transcripts name)
+        head (str title "   i or C-n write  TAB result  RET open path  gr reload  q close")
+        {:keys [lines images commands]} (render-messages msgs open 1)
+        h (show! name (str/join "\n" (cons head lines)) "org")]
+    (swap! transcripts update name assoc :line-count (inc (count lines)) :images images)
+    (tern.core/set-images! h (vec images))
+    (send-images! commands)
+    h))
+
+(defn tail!
+  "Read what transcript NAME's file gained and append it, rendered."
+  [name]
+  (when-let [{:keys [conv file offset rest] :as tr} (get @transcripts name)]
+    (if-not (handle-of name)
+      (swap! transcripts dissoc name)
+      (let [newest (chain-end conv)]
+        (if (not= newest (:current tr))
+          ;; A rollover: the chain went on in a new conversation.
+          (do (swap! transcripts update name assoc :current newest :file (str (conversations-dir) "/" newest "/messages.jsonl") :offset 0 :rest "")
+              (tern.core/append! (handle-of name) (str "\n* [bbh] continued in " newest)))
+          (let [[s off] (read-new file offset)]
+            (when (seq s)
+              (let [[ls rest'] (v/split-complete (str rest s))
+                    msgs (keep parse-json ls)
+                    {:keys [lines images commands]} (render-messages msgs (:open tr) (:line-count tr))
+                    h (handle-of name)]
+                (swap! transcripts update name (fn [t] (-> t (assoc :offset off :rest rest')
+                                                         (update :msgs into msgs)
+                                                         (update :line-count + (count lines))
+                                                         (update :images into images))))
+                (when (seq lines)
+                  (tern.core/append! h (str "\n" (str/join "\n" lines)))
+                  (when (seq images) (tern.core/set-images! h (vec (get-in @transcripts [name :images]))))
+                  (send-images! commands))))))))))
+
+(defn tail-all! [] (doseq [n (keys @transcripts)] (tail! n)))
+
+(defn open-transcript!
+  "Conversation CONV's transcript in buffer \"*bbh LABEL*\", following it
+  as it grows. TARGET is where what you write goes: :router, or a thread."
+  [conv label target]
+  (let [name (transcript-name label)
+        current (chain-end conv)
+        file (str (conversations-dir) "/" current "/messages.jsonl")
+        [s off] (read-tail file)
+        [ls rest] (v/split-complete s)
+        msgs (vec (take-last first-messages (keep parse-json ls)))]
+    (swap! transcripts assoc name {:conv conv :current current :file file :offset off :rest rest :msgs msgs
+                                   :open #{} :target target :title label})
+    (transcript-keys! name)
+    (draw-transcript! name)
+    (t/ex! "only")
+    (tern.core/show-buffer! (handle-of name))
+    ;; At the end, so it follows what comes.
+    (tern.core/set-cursor! (tern.core/buf-len))
+    (t/every! ::tail 500 tail-all!)
+    name))
+
+(defcommand bbh-router "The Router's conversation; what you write goes to the Router." []
+  (open-transcript! "router" "Router" :router))
+
+(defn open-worker! [thread]
+  (async! #(let [t (call! {:command :thread :args {:id thread}})] [(last (:workers t)) t])
+          (fn [[w t]]
+            (if-not w
+              (t/message thread "has no Worker yet")
+              (do (open-transcript! (:conversation w) (str thread " " (:id w)) thread)
+                  (async! #((pane 'read!) [thread] true)))))))
+
+(defcommand bbh-inbox-open "Show the thread's Worker transcript, and mark the thread read." []
+  (open-worker! (thread-here)))
+
+(defn- open-thing! [{:keys [url path]}]
+  (cond url (async! #(t/sh (System/getenv "HOME") "xdg-open" url))
+        (and path (re-find #"\.html?$" path)) (async! #(let [view (str (System/getenv "HOME") "/.local/bin/view")]
+                                                        (if (.exists (java.io.File. view)) (t/sh (System/getenv "HOME") view (expand-home path))
+                                                            (t/sh (System/getenv "HOME") "xdg-open" (expand-home path)))))
+        path (tern.core/open! (expand-home path))))
+
+(defn thing-here []
+  (let [[l c] (tern.core/line-col)] (v/thing-at (line-text l) c)))
+
+(defcommand bbh-open-at-point "Open the path or URL under the cursor: a file in Tern, a doc in Chrome, a URL in the browser." []
+  (if-let [x (thing-here)] (open-thing! x) (t/message "no path or URL here")))
+
+(defcommand bbh-inbox-ret "Pick the option here, open a link, or open the thread's Worker." []
+  (let [{:keys [line thread key row]} (here)]
+    (cond (= :archived row) (do (swap! inbox update :show-archived not) (draw-list!))
+          (current? list-buf) (when thread (open-worker! thread))
+          (and line (v/option-at line)) (pick! (v/option-at line))
+          (thing-here) (open-thing! (thing-here))
+          (and key (str/ends-with? key "/Worker")) (open-worker! thread)
+          thread (open-worker! thread))))
+
+(defcommand bbh-transcript-fold "On a tool result, show it whole, or cut it again." []
+  (let [name (:name (t/buffer))
+        [l _] (tern.core/line-col)
+        lines (str/split-lines (tern.core/text 0 (tern.core/buf-len)))]
+    (when-let [id (v/result-at lines l)]
+      (swap! transcripts update-in [name :open] #(if (contains? % id) (disj % id) (conj % id)))
+      (draw-transcript! name)
+      (goto-line! name l))))
+
+(defcommand bbh-transcript-reload "Draw the transcript again from its file." []
+  (let [{:keys [conv title target]} (get @transcripts (:name (t/buffer)))]
+    (when conv (open-transcript! conv title target))))
+
+;;; The composer: a small buffer under the view; C-n sends.
+
+(def compose-buf "*bbh write*")
+(defonce composing (atom nil))
+
+(defn compose!
+  "Write to TARGET: {:kind :say} to the Router or a thread's Worker,
+  {:kind :answer :thread :ask}, {:kind :note :thread}."
+  [{:keys [kind thread ask text] :as target}]
+  (reset! composing target)
+  (when-not (window-of compose-buf)
+    (t/ex! "split"))
+  (tern.core/scratch! compose-buf (or text ""))
+  (tern.core/readonly! false)
+  (tern.core/set-lang! "markdown")
+  (t/message (case kind
+               :say (if (= :router (:to target)) "To the Router: C-n sends, C-c C-k discards"
+                        (str "To " (:to target) "'s Worker: C-n sends, C-c C-k discards"))
+               :answer (str "Answer " thread " " ask ": C-n sends, C-c C-c keeps it as a draft, C-c C-k discards")
+               :note (str thread "'s note: C-n sends with the picks, C-c C-c keeps it, C-c C-k discards")))
+  (tern.core/set-cursor! (tern.core/buf-len))
+  (t/keys! "A"))
+
+(defn- composed-text []
+  (if-let [h (handle-of compose-buf)]
+    (if (current? compose-buf)
+      (str/trim (tern.core/text 0 (tern.core/buf-len)))
+      (in-window (window-of compose-buf) #(str/trim (tern.core/text 0 (tern.core/buf-len)))))
+    ""))
+
+(defn- close-composer! []
+  (reset! composing nil)
+  (when (= :insert (tern.core/mode)) (t/keys! "<Esc>"))
+  (when-let [h (handle-of compose-buf)]
+    (when-let [w (window-of compose-buf)]
+      (tern.core/select-window! (:index w))
+      (t/ex! "close"))
+    (tern.core/kill-buffer! h)))
+
+(defn say!
+  "TEXT to the Router, or about thread TO to its Worker (the controller
+  routes \"T12 ...\" there), from origin :tern."
+  [text to]
+  (let [text (if (string? to) (str to " " text) text)
+        go (fn [origin] (call! {:command :say! :args {:text text :origin origin}}))]
+    (try (go :tern)
+         (catch clojure.lang.ExceptionInfo e
+           ;; A controller on code from before :tern existed refuses it.
+           (if (and (= :invalid (:error (ex-data e))) (= :origin (:field (ex-data e))))
+             (assoc (go :rex) :old-controller true)
+             (throw e))))))
+
+(defn- sent-message [{:keys [to thread old-controller]}]
+  (str "sent to " (cond (= :router to) "the Router" to (str to) :else "the Router")
+       (when thread (str " about " thread))
+       (when old-controller " (as rex: bbh runs code from before the tern origin)")))
+
+(defcommand bbh-compose-send "Send what the composer holds (C-n)." []
+  (let [{:keys [kind thread ask to]} @composing
+        text (composed-text)]
+    (cond
+      (nil? kind) (t/message "nothing to send")
+      (and (= :say kind) (str/blank? text)) (t/message "write something first")
+      :else
+      (do (close-composer!)
+          (case kind
+            :say (async! #(say! text to) #(t/message (sent-message %)))
+            :answer (act! #(do ((pane 'answer!) thread ask text) ((pane 'send!) thread)) (str "sent " thread))
+            :note (act! #(do ((pane 'note!) thread text) ((pane 'send!) thread)) (str "sent " thread)))))))
+
+(defcommand bbh-compose-keep "Keep the answer or note as the thread's draft without sending (C-c C-c)." []
+  (let [{:keys [kind thread ask]} @composing
+        text (composed-text)]
+    (close-composer!)
+    (case kind
+      :answer (act! #((pane 'answer!) thread ask text) (str "kept as " thread "'s draft"))
+      :note (act! #((pane 'note!) thread text) (str "kept as " thread "'s note"))
+      (t/message "discarded: only answers and notes keep a draft"))))
+
+(defcommand bbh-compose-discard "Close the composer without sending (C-c C-k)." []
+  (close-composer!)
+  (t/message "discarded"))
+
+(defcommand bbh-write "Write to this view's Router or Worker; C-n sends." []
+  (let [{:keys [target]} (get @transcripts (:name (t/buffer)))
+        thread (or (when (string? target) target) (:thread (here)))]
+    (if (or (= :router target) (nil? thread))
+      (compose! {:kind :say :to :router})
+      (compose! {:kind :say :to thread}))))
 
 (defcommand bbh-say "Say something to bbh's Router (name a thread as T12 to aim it)." []
-  (when-let [s (t/read-line* "Say: " (if-let [x (or (thread-at-point) @current)] (str (:id x) " ") ""))]
-    (when-not (str/blank? s)
-      (super "say!" (pr-str {:text s :origin :rex}))
-      (t/message "said"))))
+  (compose! {:kind :say :to :router}))
+
+;;; Docs and images.
+
+(defonce docs (atom []))
+
+(defcommand bbh-docs "bbh's Docs: the explainers and plans in the phone's Docs list, newest first." []
+  (async! #(do (load-bbh!) (require 'bbh.docs) ((requiring-resolve 'bbh.docs/listing) ((requiring-resolve 'bbh.docs/roots))))
+          (fn [ds]
+            (reset! docs (vec ds))
+            (show! "*bbh docs*" (str/join "\n" (cons "bbh docs   RET opens in Chrome  y copies the path  gr reload  q close"
+                                                     (for [{:keys [title description path thread]} ds]
+                                                       (str "* " (when thread (str thread " ")) title "\n  " description "\n  " path))))
+                   "org"))))
+
+(defn image-dirs [] [(expand-home (or (System/getenv "BBH_IMAGE_DIR") "~/Pictures/bbh-images"))])
+
+(defn batches []
+  (->> (image-dirs)
+       (mapcat (fn [d] (for [day (or (.listFiles (java.io.File. d)) []) :when (.isDirectory day)
+                             b (or (.listFiles day) []) :when (.isDirectory b)] b)))
+       (sort-by #(str (.getName (.getParentFile %)) "/" (.getName %)) #(compare %2 %1))))
+
+(defn prompt-of [png]
+  (let [f (java.io.File. (str/replace (str png) #"\.png$" ".edn"))]
+    (when (.exists f) (:prompt (try (edn/read-string (slurp f)) (catch Throwable _ nil))))))
+
+(defcommand bbh-images "bbh's generated images, newest batch first, inline." []
+  (let [lines (vec (mapcat (fn [b]
+                             (let [pngs (sort (filter #(str/ends-with? (.getName %) ".png") (.listFiles b)))]
+                               (concat [(str "* " (.getName b))]
+                                       (when-let [p (some-> (first pngs) prompt-of)] [(str "  " p)])
+                                       (map #(str "  " %) pngs)
+                                       [""])))
+                           (batches)))
+        {:keys [lines images commands]} (with-images lines 1)
+        h (show! "*bbh images*" (str/join "\n" (cons "bbh images   RET opens the path  gr reload  q close" lines)) "org")]
+    (tern.core/set-images! h (vec images))
+    (send-images! commands)))
+
+(defcommand bbh-image-resend "Send every image again, as after the terminal window was replaced." []
+  (reset! images-sent #{})
+  (tern.core/invalidate)
+  (t/message "images sent again on the next draw"))
+
+;;; Going to a thread: from a notification's click or TERN_BBH.
+
+(defn goto!
+  "Show the Inbox at THREAD and its ASK."
+  [thread ask]
+  (when thread
+    (swap! inbox assoc :selected thread)
+    (t/run-command "bbh-inbox")
+    (select! thread)))
+
+(defn start-from-env!
+  "TERN_BBH=inbox, router, docs, images, \"goto T12 a3\" or \"worker T12\": what
+  `bbh inbox` and a click on a notification open Tern on."
+  []
+  (when-let [s (System/getenv "TERN_BBH")]
+    (let [[verb a b] (str/split (str/trim s) #"\s+")]
+      (t/post! #(case verb
+                  "inbox" (t/run-command "bbh-inbox")
+                  "router" (t/run-command "bbh-router")
+                  "docs" (t/run-command "bbh-docs")
+                  "images" (t/run-command "bbh-images")
+                  "goto" (goto! a b)
+                  "worker" (open-worker! a)
+                  (t/error-message "TERN_BBH: no view" s))))))
+
+;;; Keys: the Emacs Inbox's, so the hands need nothing new.
+
+(def inbox-keys
+  [["RET" "bbh-inbox-ret"] ["." "bbh-inbox-pick-recommended"] ["i" "bbh-inbox-answer"] ["r" "bbh-inbox-reply"]
+   ["s" "bbh-inbox-send"] ["S" "bbh-inbox-send-all"] ["C-n" "bbh-inbox-send"] ["C-c C-k" "bbh-inbox-clear"]
+   ["A" "bbh-inbox-approve"] ["m" "bbh-inbox-read"] ["M" "bbh-inbox-read-all"] ["U" "bbh-inbox-unread"]
+   ["D" "bbh-inbox-dismiss"] ["a" "bbh-inbox-archive"] ["x" "bbh-inbox-cancel"] ["u" "bbh-inbox-resume"]
+   ["R" "bbh-router"] ["] t" "bbh-inbox-next-waiting"] ["[ t" "bbh-inbox-previous-waiting"]
+   ["o" "bbh-inbox-other-pane"] ["g v" "bbh-inbox-toggle-view"] ["J" "bbh-inbox-jjui"] ["g J" "bbh-inbox-jjui-close"]
+   ["g r" "bbh-inbox-refresh"] ["g n" "bbh-inbox-do-not-disturb"] ["g ?" "bbh-inbox-help"] ["TAB" "bbh-inbox-fold"]
+   ["S-TAB" "bbh-inbox-fold-all"] ["n" "bbh-inbox-note"] ["q" "bbh-inbox-quit"]])
+
+(def list-keys
+  [["j" "bbh-threads-next"] ["k" "bbh-threads-previous"] ["n" "bbh-threads-next"] ["p" "bbh-threads-previous"]
+   ["<down>" "bbh-threads-next"] ["<up>" "bbh-threads-previous"]
+   ["] t" "bbh-inbox-next-waiting"] ["[ t" "bbh-inbox-previous-waiting"] ["o" "bbh-inbox-other-pane"]
+   ["TAB" "bbh-inbox-other-pane"] ["i" "bbh-inbox-answer"] ["RET" "bbh-inbox-ret"] ["A" "bbh-inbox-approve"]
+   ["m" "bbh-inbox-read"] ["M" "bbh-inbox-read-all"] ["U" "bbh-inbox-unread"] ["D" "bbh-inbox-dismiss"]
+   ["a" "bbh-inbox-archive"] ["x" "bbh-inbox-cancel"] ["u" "bbh-inbox-resume"] ["R" "bbh-router"]
+   ["J" "bbh-inbox-jjui"] ["g J" "bbh-inbox-jjui-close"] ["S" "bbh-inbox-send-all"]
+   ["C-n" "bbh-inbox-send"] ["g r" "bbh-inbox-refresh"] ["g n" "bbh-inbox-do-not-disturb"]
+   ["g v" "bbh-inbox-toggle-view"] ["g ?" "bbh-inbox-help"] ["q" "bbh-inbox-quit"]])
+
+(def transcript-keys
+  [["i" "bbh-write"] ["a" "bbh-write"] ["C-n" "bbh-write"] ["TAB" "bbh-transcript-fold"]
+   ["RET" "bbh-open-at-point"] ["g r" "bbh-transcript-reload"] ["g x" "bbh-open-at-point"]])
+
+(defcommand bbh-inbox-help "The bbh keys of this buffer." []
+  (let [n (:name (t/buffer))
+        ks (cond (= n list-buf) list-keys (str/starts-with? n "*bbh ") (if (contains? @transcripts n) transcript-keys inbox-keys) :else inbox-keys)]
+    (t/show-text! "*bbh help*" (str/join "\n" (cons "bbh keys   q closes"
+                                                    (for [[k c] ks] (format "%-10s %-28s %s" k c (first (str/split-lines (:doc (get @t/commands c) "")))))))))) 
+
+(defcommand bbh-inbox-quit "Close the Inbox's views." []
+  (doseq [n [list-buf thread-buf outline-buf]] (when-let [h (handle-of n)] (tern.core/kill-buffer! h)))
+  (t/ex! "only"))
+
+(defn bind-keys! []
+  (doseq [b [outline-buf thread-buf]
+          [k c] inbox-keys]
+    (t/bind! [:buffer b] k c))
+  (doseq [n (range 1 10)
+          b [outline-buf thread-buf]]
+    (t/bind! [:buffer b] (str n) (str "bbh-inbox-pick-" n)))
+  (doseq [[k c] list-keys] (t/bind! [:buffer list-buf] k c))
+  (doseq [[k c] [["C-n" "bbh-compose-send"] ["C-c C-c" "bbh-compose-keep"] ["C-c C-k" "bbh-compose-discard"]]]
+    (t/bind! [:buffer compose-buf] k c))
+  (t/bind! [:buffer "*bbh docs*"] "RET" "bbh-open-at-point")
+  (t/bind! [:buffer "*bbh docs*"] "g r" "bbh-docs")
+  (t/bind! [:buffer "*bbh images*"] "RET" "bbh-open-at-point")
+  (t/bind! [:buffer "*bbh images*"] "g r" "bbh-images")
+  (t/bind! [:normal] "SPC i" "bbh-inbox" "bbh inbox")
+  (t/group! "SPC o b" "bbh")
+  (doseq [[k c l] [["SPC o b i" "bbh-inbox" "Inbox"] ["SPC o b r" "bbh-router" "Router"] ["SPC o b s" "bbh-say" "Say to the Router"]
+                   ["SPC o b d" "bbh-docs" "Docs"] ["SPC o b m" "bbh-images" "Images"] ["SPC o i" "bbh-say" "Say to bbh"]
+                   ["SPC m r" "bbh-router" "bbh Router"] ["SPC m i" "bbh-inbox" "bbh Inbox"]]]
+    (t/bind! [:normal] k c l)))
+
+(defn transcript-keys! [name]
+  (doseq [[k c] transcript-keys] (t/bind! [:buffer name] k c)))
 
 (defn init! []
-  (t/bind! [:normal] "SPC i" "bbh-inbox" "bbh inbox")
-  (t/bind! [:normal] "SPC o i" "bbh-say")
-  (doseq [[ks cmd] [["RET" "bbh-open-thread"] ["a" "bbh-answer"] ["s" "bbh-say"] ["r" "bbh-inbox"] ["q" "kill-buffer"]]]
-    (t/bind! [:buffer "*bbh*"] ks cmd))
-  (doseq [[ks cmd] [["a" "bbh-answer"] ["s" "bbh-say"] ["q" "bbh-inbox"]]]
-    (t/bind! [:buffer "*bbh-thread*"] ks cmd)))
+  (bind-keys!)
+  (t/add-hook! :after-command ::selection tell-selection!)
+  (t/add-hook! :startup ::env start-from-env!)
+  (t/add-hook! :quit ::listener unlisten!))
 
-(t/module! :bbh "bbh super's Inbox: threads, asks, replies, and the Router." init!)
+(t/module! :bbh "bbh super's frontend: the Inbox, the Router's and Workers' transcripts, Docs and images." init!)

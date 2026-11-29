@@ -2743,6 +2743,7 @@ pub fn commentString(l: ed_mod.Lang) []const u8 {
         .zig, .go, .js, .c, .quint, .css => "// ",
         .python, .sh, .nix, .toml, .yaml, .text, .markdown, .json => "# ",
         .html => "<!-- ",
+        .org => "# ",
     };
 }
 

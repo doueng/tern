@@ -24,7 +24,7 @@ pub const Handle = packed struct(u32) {
     }
 };
 
-pub const Lang = enum { text, clojure, scheme, elisp, zig, python, go, js, sh, markdown, c, nix, json, quint, html, css, toml, yaml };
+pub const Lang = enum { text, clojure, scheme, elisp, zig, python, go, js, sh, markdown, c, nix, json, quint, html, css, toml, yaml, org };
 
 pub fn langOf(path: []const u8) Lang {
     const base = std.fs.path.basename(path);
@@ -36,6 +36,7 @@ pub fn langOf(path: []const u8) Lang {
         .{ ".jsx", Lang.js },      .{ ".sh", Lang.sh },        .{ ".bash", Lang.sh },      .{ ".fish", Lang.sh },     .{ ".md", Lang.markdown },
         .{ ".c", Lang.c },         .{ ".h", Lang.c },          .{ ".nix", Lang.nix },      .{ ".json", Lang.json },   .{ ".qnt", Lang.quint },
         .{ ".html", Lang.html },   .{ ".css", Lang.css },      .{ ".toml", Lang.toml },    .{ ".yml", Lang.yaml },    .{ ".yaml", Lang.yaml },
+        .{ ".org", Lang.org },
     };
     inline for (map) |m| if (std.mem.eql(u8, ext, m[0])) return m[1];
     if (std.mem.eql(u8, base, "bb.edn")) return .clojure;
@@ -63,7 +64,14 @@ pub const BufSlot = struct {
     lex_valid: u64 = 0,
     lex_edits: u64 = std.math.maxInt(u64),
     last_cursor: u64 = 0,
+    /// Lines drawn as part of a picture: their Kitty placeholder cells
+    /// (U+10EEEE) get the image id as colour and row diacritics (T258).
+    images: std.ArrayList(ImageMark) = .empty,
 };
+
+/// Line `line` shows row `row` of Kitty image `id`, placed by the
+/// terminal from a virtual placement made with (tern.core/term-write! ...).
+pub const ImageMark = struct { line: u32, id: u32, row: u16 };
 
 pub const Diag = struct { line: u32, col: u32, end_line: u32, end_col: u32, severity: u8, msg: []u8 };
 pub const GutterMark = struct { line: u32, kind: u8 };
@@ -279,6 +287,7 @@ pub const Editor = struct {
         const b = s.buf.?;
         s.buf = null;
         s.gen +%= 1;
+        s.images.clearRetainingCapacity();
         b.deinit();
         for (&ed.wins) |*w| {
             if (!w.used or w.buf.int() != h.int()) continue;

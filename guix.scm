@@ -17,7 +17,16 @@
              (ice-9 match))
 
 (define %source-dir (dirname (current-filename)))
-(define %fastbb-dir (canonicalize-path (string-append %source-dir "/deps/fastbb")))
+;; fastbb: deps/fastbb when the checkout links one (a workspace), else
+;; FASTBB_DIR, else the fastbb checkout beside this one in the owner's
+;; ~/projects (not HOME: Guix Home evaluates this under sudo).
+(define %fastbb-dir
+  (canonicalize-path
+   (let ((linked (string-append %source-dir "/deps/fastbb")))
+     (cond ((file-exists? linked) linked)
+           ((getenv "FASTBB_DIR") => identity)
+           (else (string-append (passwd:dir (getpwuid (stat:uid (stat %source-dir))))
+                                "/projects/fastbb"))))))
 
 (define (source-file? file stat)
   (not (member (basename file) '(".zig-cache" "zig-out" "build" "rel" "deps" "results" ".jj" ".git"))))

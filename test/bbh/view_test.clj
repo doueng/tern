@@ -1,0 +1,161 @@
+(ns view-test
+  "tern.bbh.view, unit and property tests; plain bb runs them:
+  bb -cp src/clj test/bbh/view_test.clj"
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing run-tests]]
+            [clojure.test.check :as tc]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
+            [tern.bbh.view :as v]))
+
+(def inbox
+  ["* WAITING T258 Use Tern  working · now"
+   "** a225 Keep the host?"
+   "   1. Yes  (recommended)"
+   "   2. No"
+   "*** Details"
+   "    why"
+   "*** Answer"
+   ""
+   "* QUIET T257 make switch fails  done · 11h"
+   "  W353 done"
+   "** Last message from W353"
+   "   I fixed it: /home/engstrand/guix/docs/x.html"
+   "* ARCHIVED T1 old  done · 9d"
+   "  gone"])
+
+(deftest outline-keys
+  (is (= ["T258" "T258/a225" "T258/a225/Details" "T258/a225/Answer" "T257" "T257/Last message" "T1"]
+         (map :key (v/outline inbox))))
+  (is (= 8 (:end (first (v/outline inbox)))))
+  (is (= "T258" (v/thread-at inbox 3)))
+  (is (= "a225" (v/ask-at inbox 5)))
+  (is (nil? (v/ask-at inbox 9)))
+  (is (= 2 (v/option-at "   2. No"))))
+
+(deftest folding
+  (let [{:keys [lines src]} (v/fold-view inbox #{"T258/a225/Details" "T257"})]
+    (is (= "*** Details …" (nth lines 4)))
+    (is (some #{"* QUIET T257 make switch fails  done · 11h …"} lines))
+    (is (not-any? #{"    why" "  W353 done"} lines))
+    (is (= (count lines) (count src))))
+  (testing "Emacs's defaults"
+    (is (= #{"T258/a225/Details" "T257/Last message" "T257" "T1"} (v/default-folds inbox false)))
+    (is (= #{"T258/a225/Details"} (v/default-folds inbox true)))))
+
+(def gen-outline
+  (gen/vector (gen/one-of [(gen/fmap (fn [[n s]] (str (apply str (repeat (inc n) "*")) " " s)) (gen/tuple (gen/choose 0 3) gen/string-alphanumeric))
+                           (gen/fmap #(str "  " %) gen/string-alphanumeric)])
+              0 40))
+
+(def fold-is-a-view
+  (prop/for-all [lines gen-outline
+                 pick (gen/vector gen/boolean 40)]
+    (let [keys (map :key (v/outline lines))
+          folded (set (keep-indexed (fn [i k] (when (nth pick i false) k)) keys))
+          {:keys [src] :as view} (v/fold-view lines folded)]
+      (and ;; every visible line is a source line, in order, once
+           (= src (sort (distinct src)))
+           ;; nothing folded: the text unchanged
+           (= lines (:lines (v/fold-view lines #{})))
+           ;; a heading is hidden only inside a folded ancestor
+           (every? (fn [{:keys [line key]}]
+                     (or (some #{line} src)
+                         (some #(and (contains? folded (:key %)) (< (:line %) line (:end %))) (v/outline lines))))
+                   (v/outline lines))
+           (= (count (:lines view)) (count src))))))
+
+(deftest fold-property
+  (is (:pass? (tc/quick-check 300 fold-is-a-view {:seed 258}))))
+
+(deftest transcript
+  (is (= ["* [Mail 1-o1] o1 [tern] hi" "  more"] (v/message-lines {:role "user" :content "[Mail 1-o1] o1 [tern] hi\nmore"} #{})))
+  (testing "a reply is indented, so Markdown never reads as a heading"
+    (is (= ["  * not a heading" "  see /a/b.html line 3"] (v/message-lines {:role "assistant" :content "* not a heading\nsee /a/b.html line 3"} #{}))))
+  (is (= ["#+begin_src clojure" "(+ 1 2)" "#+end_src"]
+         (v/message-lines {:role "assistant" :content "" :tool_calls [{:id "t1" :function {:name "clojure" :arguments "{\"code\":\"(+ 1 2)\"}"}}]} #{})))
+  (let [m {:role "tool" :tool_call_id "t1" :content "1\n2\n3\n4\n5\n6"}]
+    (is (= ["#+begin_result t1" "1" "2" "3" "4" "… 2 more lines, TAB shows them" "#+end_result"] (v/message-lines m #{})))
+    (is (= 8 (count (v/message-lines m #{"t1"}))))
+    (is (= "t1" (v/result-at (vec (v/message-lines m #{})) 3)))))
+
+(def lines-survive-any-split
+  (prop/for-all [ls (gen/vector (gen/fmap #(str "{" % "}") gen/string-alphanumeric) 0 20)
+                 cut gen/nat]
+    (let [s (apply str (map #(str % "\n") ls))
+          cut (min cut (count s))
+          [a ra] (v/split-complete (subs s 0 cut))
+          [b rb] (v/split-complete (str ra (subs s cut)))]
+      (and (= (remove #(= "{}" %) ls) (remove #(= "{}" %) (concat a b))) (= "" rb)))))
+
+(deftest jsonl-tail
+  (is (= [["{a}"] "{b"] (v/split-complete "{a}\n{b")))
+  (is (:pass? (tc/quick-check 300 lines-survive-any-split {:seed 258}))))
+
+(deftest things-at-point
+  (let [l "  see /home/engstrand/guix/docs/a.html line 3 and https://e.com/q then"]
+    (is (= {:path "/home/engstrand/guix/docs/a.html"} (v/thing-at l 10)))
+    (is (= {:url "https://e.com/q"} (v/thing-at l 52)))
+    (is (nil? (v/thing-at l 1)))
+    (is (nil? (v/thing-at l 3)))))
+
+(def paths-whole
+  ;; A path set off by spaces is found whole from any column inside it.
+  (prop/for-all [pre (gen/fmap #(str/replace % #"\S" "x") gen/string-ascii)
+                 segs (gen/not-empty (gen/vector (gen/not-empty gen/string-alphanumeric) 1 5))
+                 post gen/string-alphanumeric
+                 k gen/nat]
+    (let [path (str "/" (str/join "/" segs))
+          line (str pre " " path " " post)
+          start (inc (count pre))
+          col (+ start (mod k (count path)))]
+      (= {:path path} (v/thing-at line col)))))
+
+(deftest path-property
+  (is (:pass? (tc/quick-check 300 paths-whole {:seed 258}))))
+
+(deftest images
+  (is (= [48 22] (v/image-size [1024 1024] 48 0.45)))
+  (is (<= 1 (v/image-id "/a.png 1") 0xfffffe))
+  (is (= "\u001b_Ga=T,U=1,q=2,f=100,t=f,i=7,c=2,r=1;L2EucG5n\u001b\\" (v/image-command "/a.png" 7 2 1)))
+  (is (= 2 (count (v/image-lines 3 2))))
+  (is (= 3 (.codePointCount (first (v/image-lines 3 2)) 0 (count (first (v/image-lines 3 2))))))
+  (is (= ["/x/y.png"] (v/png-paths "saved /x/y.png and /x/z.jpg"))))
+
+(deftest thread-list
+  (let [{:keys [lines ids]} (v/list-lines [{:id "T2" :title "Two" :status :on-you :asks [{}] :age "now" :unseen true :section :waiting}
+                                           {:id "T1" :title "One" :status :done :asks [] :age "1d" :section :archived}]
+                                          40 false)]
+    (is (= ["T2" :archived nil nil] ids))
+    (is (str/starts-with? (first lines) "•● T2   Two"))
+    (is (= 40 (count (first lines))))
+    (is (= "  ▸ 1 archived" (second lines)))))
+
+
+(deftest choose-keeps-or-replaces-the-selection
+  (testing "a shown selection stays"
+    (is (= "T2" (v/choose "T2" ["T1" "T2"] ["T1" "T2" "T3"] (constantly false)))))
+  (testing "a selection that left gives way to the row after it"
+    (is (= "T3" (v/choose "T2" ["T1" "T2" "T3"] ["T1" "T3"] (constantly false))))
+    (is (= "T1" (v/choose "T3" ["T1" "T2" "T3"] ["T1"] (constantly false)))))
+  (testing "nothing selected: the first waiting thread, else the first"
+    (is (= "T2" (v/choose nil [] ["T1" "T2"] #{"T2"})))
+    (is (= "T1" (v/choose nil [] ["T1" "T2"] #{})))
+    (is (nil? (v/choose nil [] [] #{})))))
+
+(def choose-property
+  (prop/for-all [before (gen/vector-distinct (gen/elements (map #(str "T" %) (range 12))))
+                 now (gen/vector-distinct (gen/elements (map #(str "T" %) (range 12))))
+                 pick gen/nat
+                 waiting (gen/set (gen/elements (map #(str "T" %) (range 12))))]
+    (let [selected (when (seq before) (nth before (mod pick (count before))))
+          c (v/choose selected before now waiting)]
+      (and (if (seq now) (some #{c} now) (nil? c))
+           (if (some #{selected} now) (= c selected) true)
+           (if (and (nil? selected) (some waiting now)) (contains? waiting c) true)))))
+
+(deftest choose-always-picks-a-shown-thread
+  (is (:pass? (tc/quick-check 300 choose-property {:seed 258}))))
+
+(let [{:keys [fail error]} (run-tests 'view-test)]
+  (System/exit (if (zero? (+ fail error)) 0 1)))

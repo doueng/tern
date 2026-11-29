@@ -78,6 +78,7 @@ fn member(w: []const u8, list: []const []const u8) bool {
 pub fn line(lang: Lang, s: []const u8, start_state: State, cls: []Class) State {
     @memset(cls[0..s.len], .text);
     if (lang == .markdown) return markdown(s, start_state, cls);
+    if (lang == .org) return org(s, start_state, cls);
     if (lang == .text or lang == .html) return st_normal;
     var st = start_state;
     var i: usize = 0;
@@ -281,6 +282,87 @@ fn markdown(s: []const u8, start_state: State, cls: []Class) State {
         }
     }
     return st_normal;
+}
+
+/// Org, as bbh's Inbox and transcripts write it (T258): headings by
+/// level, #+ keywords and blocks, [tags], and paths and URLs set off by
+/// spaces as links, so they read as the selectable things they are.
+fn org(s: []const u8, start_state: State, cls: []Class) State {
+    const t = std.mem.trimLeft(u8, s, " ");
+    if (start_state == st_fence) {
+        @memset(cls[0..s.len], .code);
+        if (std.ascii.startsWithIgnoreCase(t, "#+end_")) {
+            @memset(cls[0..s.len], .comment);
+            return st_normal;
+        }
+        return st_fence;
+    }
+    if (std.ascii.startsWithIgnoreCase(t, "#+begin_")) {
+        @memset(cls[0..s.len], .comment);
+        return st_fence;
+    }
+    if (std.mem.startsWith(u8, t, "#+")) {
+        @memset(cls[0..s.len], .comment);
+        return st_normal;
+    }
+    var stars: usize = 0;
+    while (stars < s.len and s[stars] == '*') stars += 1;
+    if (stars > 0 and stars < s.len and s[stars] == ' ') {
+        @memset(cls[0..s.len], switch (stars) {
+            1 => .heading,
+            2 => .keyword,
+            else => .def,
+        });
+        return st_normal;
+    }
+    var i: usize = 0;
+    while (i < s.len) {
+        const word_start = i == 0 or s[i - 1] == ' ' or s[i - 1] == '\t';
+        if (word_start and (s[i] == '/' or std.mem.startsWith(u8, s[i..], "http://") or std.mem.startsWith(u8, s[i..], "https://") or std.mem.startsWith(u8, s[i..], "~/"))) {
+            const e = std.mem.indexOfAnyPos(u8, s, i, " \t") orelse s.len;
+            if (e > i + 1) {
+                @memset(cls[i..e], .link);
+                i = e;
+                continue;
+            }
+        }
+        if (s[i] == '[') {
+            if (std.mem.indexOfScalarPos(u8, s, i + 1, ']')) |e| {
+                @memset(cls[i .. e + 1], .constant);
+                i = e + 1;
+                continue;
+            }
+        }
+        if (s[i] == '`' or s[i] == '=' or s[i] == '~') {
+            if (word_start) if (std.mem.indexOfScalarPos(u8, s, i + 1, s[i])) |e| {
+                @memset(cls[i .. e + 1], .code);
+                i = e + 1;
+                continue;
+            };
+        }
+        i += 1;
+    }
+    return st_normal;
+}
+
+test "org" {
+    var cls: [80]Class = undefined;
+    _ = line(.org, "* T12 Title", st_normal, &cls);
+    try std.testing.expectEqual(Class.heading, cls[3]);
+    _ = line(.org, "** a1 ask", st_normal, &cls);
+    try std.testing.expectEqual(Class.keyword, cls[0]);
+    const p = "see /home/x/a.html line 3 and https://e.com/q [tern] done";
+    _ = line(.org, p, st_normal, &cls);
+    try std.testing.expectEqual(Class.text, cls[0]);
+    try std.testing.expectEqual(Class.link, cls[4]);
+    try std.testing.expectEqual(Class.link, cls[17]);
+    try std.testing.expectEqual(Class.text, cls[18]);
+    try std.testing.expectEqual(Class.link, cls[34]);
+    try std.testing.expectEqual(Class.constant, cls[46]);
+    try std.testing.expectEqual(st_fence, line(.org, "#+begin_src clojure", st_normal, &cls));
+    try std.testing.expectEqual(st_fence, line(.org, "(+ 1 2)", st_fence, &cls));
+    try std.testing.expectEqual(Class.code, cls[0]);
+    try std.testing.expectEqual(st_normal, line(.org, "#+end_src", st_fence, &cls));
 }
 
 test "lexers" {

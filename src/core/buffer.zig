@@ -147,6 +147,13 @@ pub const Buffer = struct {
         return b.root != b.saved_root;
     }
 
+    /// The text as it is now counts as saved: a view the editor redraws is
+    /// never dirty. The saved root is held, as on a save.
+    pub fn markClean(b: *Buffer) void {
+        b.pool.release(b.saved_root);
+        b.saved_root = b.pool.retain(b.root);
+    }
+
     fn touch(b: *Buffer, pos: u64) void {
         if (b.pending_at == null) b.pending_cursor = b.cursor_hint;
         b.pending_at = if (b.pending_at) |p| @min(p, pos) else pos;

@@ -18,4 +18,5 @@
   "Gates measured: typed letter 0.031 ms p50 and 0.050 ms p99 in a terminal; 100 MB opens in 16 ms; 14.5 MB with 21 files; config loads in 0.1 ms; a runaway hook stops at 50 ms."}
  {:date "2026-11-29",
   :text
-  "fastbb's differential corpus inside Tern's binary (TERN_AS_FBB=1): identical to plain fbb in every suite (core 751/751, effects 200/200, model 102/102, real 54/54; builtins 627/658 and interop 52/57 as fbb itself)."}]
+  "fastbb's differential corpus inside Tern's binary (TERN_AS_FBB=1): identical to plain fbb in every suite (core 751/751, effects 200/200, model 102/102, real 54/54; builtins 627/658 and interop 52/57 as fbb itself)."}
+ {:date "2026-11-29", :text "bbh frontend (T258): Inbox, Router and Worker transcripts, composer, Docs and images in Tern; the e2e on a pty passes all 8 steps and Ghostty draws an image on the hidden display; Bombadil holds on a churning controller for 90 s."}]

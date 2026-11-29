@@ -1,0 +1,250 @@
+;; The bbh frontend's views as data: plain functions of text and maps, with
+;; no editor in them, so plain bb tests them and Tern draws what they return
+;; (T258, docs/decisions.html 32-36).
+(ns tern.bbh.view
+  (:require [clojure.string :as str]))
+
+;; Org outlines: bbh's Inbox text, folded by heading.
+
+(defn heading
+  "The level and title of an org heading line, or nil."
+  [line]
+  (when-let [[_ stars title] (re-matches #"(\*+) (.*)" line)]
+    [(count stars) title]))
+
+(defn heading-name
+  "The part of a heading that names it in its parent: a thread's or ask's
+  id, else its words (Details, Answer, Last message, Progress)."
+  [level title]
+  (let [words (str/split title #" ")]
+    (cond (and (= 1 level) (re-matches #"[A-Z-]+" (first words)) (second words)) (second words)
+          (re-matches #"a\d+" (first words)) (first words)
+          (str/starts-with? title "Last message") "Last message"
+          :else title)))
+
+(defn outline
+  "Each heading of LINES as {:line :level :key :end}: KEY is the path of
+  names from the top (\"T12/a3/Details\"), END the line after its subtree."
+  [lines]
+  (let [lines (vec lines)
+        hs (loop [i 0 stack [] out []]
+             (if (= i (count lines))
+               out
+               (if-let [[level title] (heading (lines i))]
+                 (let [stack (conj (vec (take-while #(< (:level %) level) stack))
+                                   {:level level :name (heading-name level title)})]
+                   (recur (inc i) stack (conj out {:line i :level level :key (str/join "/" (map :name stack))})))
+                 (recur (inc i) stack out))))]
+    (vec (for [[k h] (map-indexed vector hs)]
+           (assoc h :end (or (some #(when (<= (:level %) (:level h)) (:line %)) (subvec hs (inc k)))
+                             (count lines)))))))
+
+(defn fold-view
+  "LINES with the subtrees of the headings whose keys are in FOLDED hidden:
+  {:lines the visible lines, :src the source line of each}. A folded
+  heading ends in \" …\" when it hides anything."
+  [lines folded]
+  (let [lines (vec lines)
+        by-line (into {} (map (juxt :line identity)) (outline lines))]
+    (loop [i 0 out [] src []]
+      (if (>= i (count lines))
+        {:lines out :src src}
+        (let [h (by-line i)]
+          (if (and h (contains? folded (:key h)) (> (:end h) (inc i)))
+            (recur (:end h) (conj out (str (lines i) " …")) (conj src i))
+            (recur (inc i) (conj out (lines i)) (conj src i))))))))
+
+(defn default-folds
+  "The headings the Emacs Inbox folds when it first sees them: Details,
+  and outside the split view a thread's Last message, archived threads and
+  threads with no ask."
+  [lines split?]
+  (set (for [{:keys [key level line]} (outline lines)
+             :let [title (second (heading (nth lines line)))]
+             :when (cond (str/ends-with? key "/Details") true
+                         (str/ends-with? key "/Last message") (not split?)
+                         (= 1 level) (and (not split?)
+                                          (or (str/starts-with? title "ARCHIVED ")
+                                              (not-any? #(and (str/starts-with? (:key %) (str key "/a")) (= 2 (:level %)))
+                                                        (outline lines))))
+                         :else false)]
+         key)))
+
+(defn key-at
+  "The key of the heading at or above source line I."
+  [lines i]
+  (:key (last (filter #(<= (:line %) i) (outline lines)))))
+
+(defn thread-at [lines i] (some-> (key-at lines i) (str/split #"/") first))
+
+(defn ask-at
+  "The ask id whose subtree holds source line I, or nil."
+  [lines i]
+  (some->> (some-> (key-at lines i) (str/split #"/")) second (re-matches #"a\d+")))
+
+(defn option-at
+  "The 1-based option number of an ask's option line, or nil."
+  [line]
+  (some-> (re-matches #"\s+(\d+)\. .*" (str line)) second parse-long))
+
+(defn subtree
+  "Thread ID's subtree in the outline LINES, or nil."
+  [lines id]
+  (when-let [h (some #(when (= id (:key %)) %) (outline lines))]
+    (subvec (vec lines) (:line h) (:end h))))
+
+(defn split-header [text]
+  (let [[header & more] (str/split-lines (str text))] [header (vec more)]))
+
+;; The thread list, as the Emacs split view draws it.
+
+(def glyphs {:on-you "●" :stuck "✖" :working "◐"})
+
+(defn row-line
+  "Thread T, a row of the controller's sections, as one list line of WIDTH
+  columns: unseen mark, status, id, title, open asks and age."
+  [{:keys [id title status asks age unseen]} width]
+  (let [n (count asks)
+        right (str/trim (str (if (pos? n) (str n "?") "") " " age))
+        tw (max 8 (- width 9 (max 6 (count right))))
+        title (let [t (str/replace (str title) #"\s+" " ")] (if (> (count t) tw) (str (subs t 0 (dec tw)) "…") t))]
+    (str (if unseen "•" " ") (get glyphs status "✓") " " (format "%-4s" id) " "
+         (format (str "%-" tw "s") title) " " (format (str "%" (max 6 (count right)) "s") right))))
+
+(defn list-lines
+  "The thread list of ROWS, archived ones as one row unless SHOW-ARCHIVED:
+  {:lines :ids}, IDS the thread on each line (or :archived, or nil)."
+  [rows width show-archived]
+  (let [archived (filter #(= :archived (:section %)) rows)
+        live (remove #(= :archived (:section %)) rows)
+        shown (concat (map (fn [r] [(row-line r width) (:id r)]) live)
+                      (when (seq archived)
+                        (cons [(str "  " (if show-archived "▾" "▸") " " (count archived) " archived") :archived]
+                              (when show-archived (map (fn [r] [(row-line r width) (:id r)]) archived))))
+                      [["" nil] ["● you  ◐ working  ✖ stuck  ✓ done  • new" nil]])]
+    {:lines (mapv first shown) :ids (mapv second shown)}))
+
+(defn choose
+  "The thread to select once the list shows NOW (ids in order), when
+  SELECTED was picked among BEFORE: itself while shown, else the first row
+  after it in BEFORE that is still shown, else the last; with nothing
+  selected, the first thread WAITING? on you, else the first. As the Emacs
+  Inbox's eng/bbh-inbox--choose."
+  [selected before now waiting?]
+  (let [shown (set now)
+        at (when selected (first (keep-indexed #(when (= %2 selected) %1) before)))]
+    (cond (shown selected) selected
+          (and at (seq now)) (or (some shown (drop (inc at) before)) (last now))
+          :else (or (first (filter waiting? now)) (first now)))))
+
+;; Transcripts: a conversation's messages.jsonl as org text.
+
+(defn- content-text [c]
+  (cond (string? c) c
+        (sequential? c) (str/join "\n" (keep #(case (:type %) "text" (:text %) ("image" "image_url") "[image]" nil) c))
+        :else (str c)))
+
+(defn indent [prefix s]
+  (str/join "\n" (map #(if (str/blank? %) "" (str prefix %)) (str/split-lines (str s)))))
+
+(def result-lines
+  "How many lines of a tool result show until TAB opens it."
+  4)
+
+(defn message-lines
+  "Message M of a transcript as lines of org: a prompt is a heading, a reply
+  is indented under it (so no Markdown line reads as a heading), a tool
+  call is a source block and its result a result block, cut to
+  result-lines unless its call id is in OPEN."
+  [m open]
+  (case (:role m)
+    "user" (let [[first-line & more] (str/split-lines (str/trim (content-text (:content m))))]
+             (into [(str "* " (or first-line ""))] (when (seq more) (str/split-lines (indent "  " (str/join "\n" more))))))
+    "assistant" (into (let [t (str/trim (content-text (:content m)))] (if (str/blank? t) [] (str/split-lines (indent "  " t))))
+                      (mapcat (fn [{:keys [function]}]
+                                (let [args (:arguments function)
+                                      code (or (when (string? args)
+                                                 (try (:code ((requiring-resolve 'cheshire.core/parse-string) args true))
+                                                      (catch Exception _ nil)))
+                                               (:code args)
+                                               args)]
+                                  (concat ["#+begin_src clojure"] (str/split-lines (str code)) ["#+end_src"])))
+                              (:tool_calls m)))
+    "tool" (let [ls (str/split-lines (str (content-text (:content m))))
+                 id (:tool_call_id m)
+                 cut (and (not (contains? open id)) (> (count ls) result-lines))]
+             (concat [(str "#+begin_result " id)]
+                     (if cut (take result-lines ls) ls)
+                     (when cut [(str "… " (- (count ls) result-lines) " more lines, TAB shows them")])
+                     ["#+end_result"]))
+    []))
+
+(defn result-at
+  "The tool call id of the result block holding line I of LINES, or nil."
+  [lines i]
+  (let [lines (vec lines)]
+    (loop [j (min i (dec (count lines)))]
+      (when (>= j 0)
+        (let [l (lines j)]
+          (cond (str/starts-with? l "#+begin_result ") (subs l 15)
+                (and (= l "#+end_result") (< j i)) nil
+                (str/starts-with? l "#+begin_src") nil
+                :else (recur (dec j))))))))
+
+;; Reading a growing JSON-lines file: only the bytes added since last time.
+
+(defn split-complete
+  "S, text read from a JSON-lines file, as [complete-lines rest]: REST is a
+  last line not yet ended by a newline, which the next read completes."
+  [s]
+  (let [i (str/last-index-of s "\n")]
+    (if (nil? i) [[] s] [(vec (remove str/blank? (str/split (subs s 0 i) #"\n"))) (subs s (inc i))])))
+
+;; Kitty images: Unicode placeholders, so a picture is text (bbh-image.el).
+
+(def placeholder (String. (Character/toChars 0x10EEEE)))
+
+(defn image-id
+  "A 24-bit image id for KEY (a path and its mtime), never 0: ids are the
+  terminal's, shared by every pane, so they come from a hash."
+  [key]
+  (let [h (reduce (fn [h c] (bit-and (* (bit-xor h (long c)) 16777619) 0xffffffff)) 2166136261 (str key))]
+    (inc (mod h 0xfffffe))))
+
+(defn image-size
+  "[cols rows] for a picture of PX [w h] pixels at most WIDTH columns wide;
+  RATIO is a cell's width over its height."
+  [[pw ph] width ratio]
+  (let [cols (max 1 (min width 128))
+        rows (Math/round (double (* cols (/ (double ph) (max 1 pw)) ratio)))]
+    [cols (max 1 (min rows 128))]))
+
+(defn image-command
+  "The Kitty graphics command that loads PATH as image ID with a virtual
+  placement of COLS x ROWS cells; t=f: the terminal reads the file itself."
+  [path id cols rows]
+  (str "\u001b_Ga=T,U=1,q=2,f=100,t=f,i=" id ",c=" cols ",r=" rows ";"
+       (.encodeToString (java.util.Base64/getEncoder) (.getBytes (str path) "UTF-8")) "\u001b\\"))
+
+(defn image-lines [cols rows] (vec (repeat rows (apply str (repeat cols placeholder)))))
+
+(defn png-paths
+  "The absolute .png paths LINE names, set off by spaces."
+  [line]
+  (vec (re-seq #"(?<=^|\s)(?:/|~/)[^\s]+\.png(?=$|\s)" (str line))))
+
+;; Paths and URLs under the cursor: the Router writes them set off by spaces.
+
+(defn thing-at
+  "The path or URL around column COL of LINE, or nil."
+  [line col]
+  (let [line (str line)
+        col (max 0 (min col (dec (count line))))]
+    (when (and (seq line) (not (Character/isWhitespace (.charAt line col))))
+      (let [a (loop [i col] (if (and (pos? i) (not (Character/isWhitespace (.charAt line (dec i))))) (recur (dec i)) i))
+            z (loop [i col] (if (and (< i (count line)) (not (Character/isWhitespace (.charAt line i)))) (recur (inc i)) i))
+            w (subs line a z)]
+        (cond (re-matches #"https?://\S+" w) {:url w}
+              (re-matches #"(/|~/)\S+" w) {:path w}
+              (re-matches #"\[\[file:([^\]]+)\]\[.*" w) {:path (second (re-matches #"\[\[file:([^\]]+)\]\[.*" w))}
+              :else nil)))))

@@ -16,6 +16,9 @@ zig() { guix shell zig@0.15 -- zig "$@"; }
 echo '== tests'
 zig build test
 
+echo '== bbh view (tern.bbh.view: folds, transcripts, images, selection)'
+bb -cp src/clj test/bbh/view_test.clj
+
 echo '== release build'
 zig build -p rel --release -Dstrip=true
 

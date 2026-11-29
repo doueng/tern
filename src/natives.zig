@@ -379,7 +379,7 @@ fn scratchBuf(args: []Value) E!Value {
             b.delete(0, b.len()) catch {};
             b.insert(0, contents) catch {};
             b.commit() catch {};
-            b.saved_root = b.root;
+            b.markClean();
             ed.show(h);
             ed.win().cursor = @min(ed.win().cursor, b.len());
             return fixV(h.int());
@@ -518,6 +518,118 @@ fn setGutter(args: []Value) E!Value {
         s.gutter.append(gpa, .{ .line = @intCast(@max(l.fix(), 0)), .kind = @intCast(k.char() & 0x7f) }) catch return api.err.outOfMemory();
     }
     return .nil;
+}
+
+/// (append! handle text): text added at the end of any buffer, read-only
+/// or not, without an undo step: how a transcript or log grows (T258). A
+/// window on that buffer whose cursor was on its last line follows the
+/// end, as a terminal does; one scrolled back stays put. The new length.
+fn appendText(args: []Value) E!Value {
+    try arity(args, 2, "append!");
+    const h = try handleArg(args[0], "append!");
+    const b = ed.buffer(h).?;
+    const s = try bytes(args[1], "append!");
+    const last = text.lastLine(b);
+    var follow: [ed_mod.wins_max]bool = undefined;
+    for (&ed.wins, 0..) |*w, i| follow[i] = w.used and w.buf.int() == h.int() and text.lineOf(b, @min(w.cursor, b.len())) >= last;
+    b.insert(b.len(), s) catch |e| engineError(e);
+    b.markClean();
+    for (&ed.wins, 0..) |*w, i| if (follow[i]) {
+        w.cursor = text.start(b, text.lastLine(b));
+    };
+    return fixV(b.len());
+}
+
+/// (set-text! handle text): buffer handle's whole text replaced, read-only
+/// or not, without showing it: how a view redraws in a window that is not
+/// the current one (T258). Cursors in windows on it stay where they were,
+/// clamped to the new end.
+fn setText(args: []Value) E!Value {
+    try arity(args, 2, "set-text!");
+    const h = try handleArg(args[0], "set-text!");
+    const b = ed.buffer(h).?;
+    const s = try bytes(args[1], "set-text!");
+    b.delete(0, b.len()) catch |e| engineError(e);
+    b.insert(0, s) catch |e| engineError(e);
+    b.markClean();
+    // No undo step: a view redrawn every few seconds would grow its
+    // version list forever.
+    for (&ed.wins) |*w| if (w.used and w.buf.int() == h.int()) {
+        w.cursor = @min(w.cursor, b.len());
+    };
+    return .nil;
+}
+
+/// (set-images! handle [[line id row] ...]): which lines draw a row of a
+/// Kitty image; their U+10EEEE cells become the picture (T258).
+fn setImages(args: []Value) E!Value {
+    try arity(args, 2, "set-images!");
+    const s = ed.slot(try handleArg(args[0], "set-images!")).?;
+    s.images.clearRetainingCapacity();
+    const n = api.coll.vecCount(args[1]);
+    var i: u32 = 0;
+    while (i < n and i < 100_000) : (i += 1) {
+        const g = api.coll.vecNth(args[1], i);
+        if (!g.is(.vector) or api.coll.vecCount(g) < 3) continue;
+        const l = api.coll.vecNth(g, 0);
+        const id = api.coll.vecNth(g, 1);
+        const r = api.coll.vecNth(g, 2);
+        if (!l.isFix() or !id.isFix() or !r.isFix()) continue;
+        s.images.append(gpa, .{ .line = @intCast(@max(l.fix(), 0)), .id = @intCast(@max(id.fix(), 0) & 0xffffff), .row = @intCast(@min(@max(r.fix(), 0), 127)) }) catch return api.err.outOfMemory();
+    }
+    draw.invalidate();
+    return .nil;
+}
+
+/// (term-write! s): bytes straight to the terminal with the next frame,
+/// such as a Kitty graphics command. Only escape sequences belong here.
+fn termWrite(args: []Value) E!Value {
+    try arity(args, 1, "term-write!");
+    term.write(try bytes(args[0], "term-write!"));
+    return .nil;
+}
+
+/// (windows): each window as {:index :buffer :cursor :w :h}, in slot order.
+fn windowList(args: []Value) E!Value {
+    try arity(args, 0, "windows");
+    var vs: [ed_mod.wins_max]Value = undefined;
+    var n: usize = 0;
+    for (&ed.wins, 0..) |*w, i| if (w.used) {
+        vs[n] = try api.coll.mapFromKvs(&.{
+            try api.ns.kw("index"),  fixV(i),
+            try api.ns.kw("buffer"), fixV(w.buf.int()),
+            try api.ns.kw("cursor"), fixV(w.cursor),
+            try api.ns.kw("w"),      fixV(w.w),
+            try api.ns.kw("h"),      fixV(w.h),
+        }, false);
+        n += 1;
+    };
+    return api.coll.vectorFrom(vs[0..n]);
+}
+
+/// (select-window! i): window i becomes the current one.
+fn selectWindow(args: []Value) E!Value {
+    try arity(args, 1, "select-window!");
+    const i = try uint(args[0], "select-window!");
+    if (i >= ed_mod.wins_max or !ed.wins[@intCast(i)].used) return fail("select-window!: no window {d}", .{i});
+    ed.cur = @intCast(i);
+    return .nil;
+}
+
+/// (set-lang! "org"): the current buffer's language, by name.
+fn setLang(args: []Value) E!Value {
+    try arity(args, 1, "set-lang!");
+    const name = try bytes(args[0], "set-lang!");
+    inline for (@typeInfo(ed_mod.Lang).@"enum".fields) |f| {
+        if (std.mem.eql(u8, f.name, name)) {
+            const s = ed.curSlot();
+            s.lang = @enumFromInt(f.value);
+            s.lex_valid = 0;
+            s.lex_edits = std.math.maxInt(u64);
+            return .nil;
+        }
+    }
+    return fail("set-lang!: no language {s}", .{name});
 }
 
 fn diagsAt(args: []Value) E!Value {
@@ -667,6 +779,13 @@ const entries = [_]Entry{
     .{ .name = "size", .f = termSize },
     .{ .name = "set-diags!", .f = setDiags },
     .{ .name = "set-gutter!", .f = setGutter },
+    .{ .name = "append!", .f = appendText },
+    .{ .name = "set-text!", .f = setText },
+    .{ .name = "set-images!", .f = setImages },
+    .{ .name = "term-write!", .f = termWrite },
+    .{ .name = "set-lang!", .f = setLang },
+    .{ .name = "windows", .f = windowList },
+    .{ .name = "select-window!", .f = selectWindow },
     .{ .name = "diags-here", .f = diagsAt },
     .{ .name = "deadline!", .f = deadline },
     .{ .name = "leave-terminal!", .f = leaveTerminal },
