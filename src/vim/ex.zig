@@ -10,6 +10,7 @@ const Editor = ed_mod.Editor;
 const engine = @import("engine.zig");
 const Vim = engine.Vim;
 const search = @import("search.zig");
+const lisp = @import("../lisp/lisp.zig");
 
 const gpa = std.heap.page_allocator;
 
@@ -201,6 +202,7 @@ fn runOne(v: *Vim, line: []const u8) !void {
         p.i += 1;
         if (p.i < line.len and line[p.i] == '&' and line[name_start] == '&') p.i += 1;
     }
+    if (lisp.byName(std.mem.trim(u8, line[name_start..], " \t"))) |c| return lisp.run(v, c);
     var name = line[name_start..p.i];
     // :s/x/y/ and :g/x/ parse as s and g.
     if (name.len > 1 and (name[0] == 's' or name[0] == 'g' or name[0] == 'v') and lookup(name) == null) {

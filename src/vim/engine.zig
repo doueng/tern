@@ -86,6 +86,8 @@ pub const Vim = struct {
     cmd_hist: std.ArrayList([]u8) = .empty,
     search_hist: std.ArrayList([]u8) = .empty,
     hist_at: usize = 0,
+    /// The cursor before the key being handled: parinfer's prevCursor.
+    cursor_before: u64 = 0,
     /// Called after every edit of a Lisp buffer (parinfer, lisp.zig).
     after_edit: ?*const fn (*Vim) anyerror!void = null,
     edited: bool = false,
@@ -173,6 +175,7 @@ pub const Vim = struct {
         }
         v.from_dot = dot;
         v.failed = false;
+        v.cursor_before = v.cur();
         if (v.idle() and !dot) {
             v.cmd_keys.clearRetainingCapacity();
             v.is_change = false;

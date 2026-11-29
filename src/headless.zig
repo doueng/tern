@@ -14,7 +14,12 @@ pub const Result = struct { lines: [][]u8, line: u64, col: u64, mode: engine.Mod
 
 /// Runs keys over contents; the editor is fresh each time.
 pub fn run(ed: *Editor, v: *engine.Vim, contents: []const u8, key_text: []const u8) !void {
-    const h = try ed.scratch("test.txt", contents);
+    return runNamed(ed, v, "test.txt", contents, key_text);
+}
+
+/// As run, in a buffer named name (its extension picks the language).
+pub fn runNamed(ed: *Editor, v: *engine.Vim, name: []const u8, contents: []const u8, key_text: []const u8) !void {
+    const h = try ed.scratch(name, contents);
     ed.show(h);
     ed.win().cursor = 0;
     var ks: std.ArrayList(keys.Key) = .empty;
