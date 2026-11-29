@@ -80,8 +80,8 @@ fn entry(args: []const [:0]const u8) anyerror!void {
 
 pub fn main() !void {
     // TERN_AS_FBB=1: this binary is fastbb's command line, with Tern's
-    // natives and namespaces in its image; fastbb's corpus runs against it
-    // (the stage 2 gate: the runtime still passes inside Tern).
+    // natives and namespaces in its image, so fastbb's corpus can check
+    // that embedding left the runtime unchanged.
     if (std.posix.getenv("TERN_AS_FBB") != null) return fastbb.main();
     fastbb.embed = .{ .init = init, .main = entry, .libs = &libs };
     return fastbb.main();

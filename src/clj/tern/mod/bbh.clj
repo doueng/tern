@@ -2,8 +2,7 @@
   "A bridge to bbh super, the Inbox the person reads in Emacs today: the
   sections and threads, a thread's asks and their options, replies, and
   saying something to the Router. It calls the bbh super CLI, so the
-  Inbox's model stays bbh's; a later stage can load bbh's Clojure into
-  Tern instead (design stage 6)."
+  Inbox's model stays bbh's (docs/decisions.html, 20)."
   (:require [clojure.string :as str]
             [clojure.edn :as edn]
             [tern.api :as t :refer [defcommand]]))
