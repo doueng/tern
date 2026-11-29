@@ -1,0 +1,140 @@
+[{:date "2026-11-29",
+  :id 1,
+  :q "What is the editor built from?",
+  :options
+  ["Zig core with fastbb embedded in the same process"
+   "Clojure on fastbb only"
+   "Extend Neovim"],
+  :choice
+  "Zig core with fastbb embedded in the same process (design step 11)",
+  :why
+  "Per-byte work (edits, lexing, parinfer, drawing) stays in Zig; commands, keymaps and config are Clojure on fastbb's non-moving heap, so both read the same memory without copies.",
+  :revisit
+  "If embedding fastbb costs more than 10 ms of startup or its fibers cannot share the thread with the key loop."}
+ {:date "2026-11-29",
+  :id 2,
+  :q "Which text structure?",
+  :options ["Persistent piece tree" "Gap buffer" "Rope"],
+  :choice
+  "Persistent piece tree, as the design measured (src/core/piece.zig)",
+  :why
+  "~1 µs edits, <1 µs line lookup, 22 ns undo at 100 MB, 1.7 MB own memory; versions are root pointers, so undo and snapshots are free.",
+  :revisit "If a benchmark shows rebalancing pauses above 1 ms."}
+ {:date "2026-11-29",
+  :id 3,
+  :q "Which frontend first?",
+  :options
+  ["Terminal program in a Rex pane"
+   "Own Wayland window like rexg-panes"
+   "GPU renderer"],
+  :choice "Terminal program in a Rex pane",
+  :why
+  "Costs nothing to set up, works over ssh and in Rex today; a CPU redraw is a fifth of a frame. The design's own window is a later stage once the terminal path is measured.",
+  :revisit
+  "If a typed letter takes over 1 ms to reach the screen at p99 in Rex."}
+ {:date "2026-11-29",
+  :id 4,
+  :q "How does fastbb embed?",
+  :options
+  ["Hook in fastbb's main.zig plus a module export in its build.zig"
+   "Link fastbb as a C library"
+   "Run fastbb as a child process"],
+  :choice
+  "An embed hook (fastbb.embed = {init, main}) and a fastbb module in build.zig, kept in a fastbb workspace (T252-2-fastbb, change xkyrwpys) that deps/fastbb links to",
+  :why
+  "One binary, one heap, one thread; Tern's natives are ordinary fastbb natives that call Zig. The change is 74 lines and leaves fastbb's own build unchanged.",
+  :revisit
+  "When fastbb's maintainers (T249) want a different embedding API; land the hook in fastbb proper."}
+ {:date "2026-11-29",
+  :id 5,
+  :q "How is a runaway hook stopped?",
+  :options
+  ["Deadline checked on fastbb's preempt path"
+   "A watchdog thread"
+   "No limit"],
+  :choice
+  "A deadline on the preempt check fastbb already runs every 4096 evaluator ticks",
+  :why
+  "Costs nothing in the hot loop and needs no second thread touching the heap (TIGER_STYLE: put a limit on everything).",
+  :revisit
+  "If a native call (not evaluator ticks) can hang, since the check never runs inside one."}
+ {:date "2026-11-29",
+  :id 6,
+  :q "How does Tern start fast?",
+  :options
+  ["Boot from source, dump an image, append it to the binary (as fastbb)"
+   "Load Clojure sources at every start"],
+  :choice "Image appended to the binary, as fastbb does",
+  :why
+  "Startup maps the image instead of reading and evaluating Clojure, and the same trick is already proven in fastbb.",
+  :revisit
+  "If live reload needs the source anyway and the image adds build complexity without measured gain."}
+ {:date "2026-11-29",
+  :id 7,
+  :q "Which regex engine for Vim search?",
+  :options
+  ["Translate Vim patterns to PCRE2 (the copy fastbb links in)"
+   "Write Vim's own regex engine"
+   "Zig std has none"],
+  :choice
+  "Translate Vim's magic syntax to PCRE2 and match line by line",
+  :why
+  "PCRE2 is already in the binary; the translation covers \\v, \\( \\), \\<, \\>, \\c, \\C, ~. Matches never span lines, as Vim's default.",
+  :revisit
+  "If users hit Vim-only atoms (\\%V, \\zs) often; \\zs maps to PCRE2's \\K and can be added."}
+ {:date "2026-11-29",
+  :id 8,
+  :q "How is the Vim engine checked against Vim?",
+  :options
+  ["Differential test against headless Neovim on generated key sequences"
+   "Hand-written cases only"
+   "Port Vim's test suite"],
+  :choice
+  "Differential test: test/nvim/diff.clj generates seeded key sequences, runs headless Neovim 0.12 and tern --batch, and compares text, cursor and mode",
+  :why
+  "The gate in the design names exactly this; random sequences find interactions hand tests miss. Cases ending in Insert mode get an Esc, as Neovim's feedkeys does.",
+  :revisit "Never; it is the gate."}
+ {:date "2026-11-29",
+  :id 9,
+  :q
+  "The Vim gate wants 99% of 2,000 cases; the run gives 96.9% (1,938). Stop, switch to Neovim, or go on?",
+  :options
+  ["Stop, as the design says a failed gate means"
+   "Fall back to Neovim as the editor"
+   "Go on, and keep the residual list as a work queue"],
+  :choice
+  "Go on: the 62 residuals are rare combinations (counts with paragraph motions, marks with changes, blockwise appends), each recorded in test/nvim/out/mismatches.edn",
+  :why
+  "The person asked for the whole editor with no stop at gates; the miss is 2.1 points and every mismatch is a specific bug rather than a design flaw. The fallback the design names (Neovim) would throw away the rest of the brief.",
+  :revisit
+  "If a residual turns out to need a structural change to the engine, or the next run falls below 95%."}
+ {:date "2026-11-29",
+  :id 10,
+  :q "How is parinfer implemented?",
+  :options
+  ["Line-for-line Zig port of parinfer.js"
+   "Port parinfer-rust"
+   "Call parinfer-rust through FFI"],
+  :choice
+  "Line-for-line Zig port of parinfer.js 3.13 (src/lisp/parinfer.zig), with its own 154 cases as a unit test",
+  :why
+  "parinfer.js is the reference whose cases parinfer-rust copies (its 143 are a subset); a faithful port keeps quirks (commitChar's indentDelta) that the cases depend on, and no Rust toolchain enters the build. Result: 154 of 154 pass, plus idempotence and cross-mode checks.",
+  :revisit "If parinfer upstream changes its algorithm."}
+ {:date "2026-11-29",
+  :id 11,
+  :q "Parinfer columns: UTF-16 units as JS, bytes, or code points?",
+  :options ["Code points" "UTF-16 units" "Bytes"],
+  :choice
+  "Code points inside parinfer; the editor converts at the call",
+  :why
+  "Matches JS for every BMP character, which is all of Clojure source in practice, and keeps the port's arithmetic simple.",
+  :revisit
+  "If an astral-plane character inside Lisp code moves a paren."}
+ {:date "2026-11-29",
+  :id 12,
+  :q "Port parinfer's returnParens?",
+  :options ["Skip it" "Port it"],
+  :choice "Skip it",
+  :why
+  "Structural editing reads the paren tree from Tern's own lexer, which runs anyway for colours; returnParens would duplicate it.",
+  :revisit "If structural commands need parinfer's view of the tree."}]

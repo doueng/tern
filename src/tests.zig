@@ -5,4 +5,5 @@ test {
     _ = @import("keys.zig");
     _ = @import("vim/search.zig");
     _ = @import("vim/engine_test.zig");
+    _ = @import("lisp/parinfer.zig");
 }

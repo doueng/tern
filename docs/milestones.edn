@@ -1,0 +1,9 @@
+[{:date "2026-11-29",
+  :text
+  "Stage 1: persistent piece tree, buffer with undo tree, marks and anchors; tests pass."}
+ {:date "2026-11-29",
+  :text
+  "Vim engine and ex commands: 96.9% of 2,000 random key sequences match headless Neovim (gate 99%; see decision 9)."}
+ {:date "2026-11-29",
+  :text
+  "Parinfer: Zig port passes all 154 parinfer.js cases (indent, paren, smart)."}]
