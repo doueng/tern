@@ -270,4 +270,17 @@
   :why
   "Vim's s and S are what the Neovim gate checks; avy labels need an overlay layer the renderer does not have yet.",
   :revisit
-  "Next stage: a label overlay in draw.zig, then bind s and S in config."}]
+  "Next stage: a label overlay in draw.zig, then bind s and S in config."}
+ {:date "2026-11-29",
+  :id 31,
+  :q "What do s and S do? (supersedes 24)",
+  :options
+  ["Doom's evil-avy-goto-char-2-below and -above, as keybindings.el binds them"
+   "Keep Vim's s and S (24)"
+   "evil-snipe's s and S"],
+  :choice
+  "Doom's. s reads two characters and labels their visible matches from the cursor to the window's end; S does the same from the window's start up to the cursor. Labels use avy's defaults: the home-row avy-keys, at-full style, avy-tree's layout and doom-one's avy faces. Case is ignored, and a single match jumps at once. It works in normal, visual and operator-pending modes as an inclusive motion. It is not dot-repeatable and counts are ignored, as in evil. Vim's s and S stay reachable as cl and cc, because the Doom config does not remap them.",
+  :why
+  "keybindings.el lines 175-176 bind s and S in :nvo, and config.el line 146 removes evil-snipe. No avy variable is set, so the defaults in avy.el and evil-integration.el are the behaviour to copy. A unit test checks the labels against avy-tree's output from emacs --batch. Differences on purpose: (1) Only the current window. avy-all-windows is t in normal state, but -below and -above pass the selected window's point and window-end to every window, so other windows search an arbitrary range of their own buffer. Evil already turns it off in visual and operator states. (2) Hidden text is what is not drawn. Tern has no folds or soft wrap; text that has scrolled off sideways or out of the window gives no candidates, and labels clip at the window's edge. Long lines use draw.zig's byte columns. (3) Esc or C-g at the character prompts ends the jump, as avy-goto-char-2's own prompt does. (4) The message line shows jump: while labels are up. (5) An aborted or empty jump drops the pending operator. (6) Case folding covers ASCII and Latin-1. (7) avy's dispatch keys (x X t m n y Y i z) and ? are not built. The Neovim gate's generator now types cl and cc where it typed s and S.",
+  :revisit
+  "If other windows' matches are wanted (avy-goto-char-2 with avy-all-windows), or when folds or soft wrap arrive: then skip folded lines and label wrapped rows."}]

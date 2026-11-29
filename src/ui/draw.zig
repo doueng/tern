@@ -13,6 +13,7 @@ const engine = @import("../vim/engine.zig");
 const Vim = engine.Vim;
 const search = @import("../vim/search.zig");
 const lex = @import("../syntax/lex.zig");
+const jump = @import("../vim/jump.zig");
 
 const gpa = std.heap.page_allocator;
 
@@ -31,10 +32,12 @@ pub const Cell = struct {
 };
 
 /// Faces, as Doom One. Config sets them with (tern.core/set-face! ...).
-pub const Face = enum(u8) { text, comment, string, number, keyword, constant, def, type_, builtin, punct, paren1, paren2, paren3, heading, link, code, bg, cursorline, linenr, linenr_cur, status, status_inactive, status_mode, visual, search, popup, popup_sel, err, warn, info, added, changed, removed, message, which_key, nontext };
+pub const Face = enum(u8) { text, comment, string, number, keyword, constant, def, type_, builtin, punct, paren1, paren2, paren3, heading, link, code, bg, cursorline, linenr, linenr_cur, status, status_inactive, status_mode, visual, search, popup, popup_sel, err, warn, info, added, changed, removed, message, which_key, nontext, jump_lead, jump_lead0, jump_lead2 };
 pub var faces = [_]Rgb{
     0xbbc2cf, 0x5b6268, 0x98be65, 0xda8548, 0x51afef, 0xa9a1e1, 0xc678dd, 0xecbe7b, 0x46d9ff, 0x9ca0a4, 0x51afef, 0xc678dd, 0x98be65, 0x51afef, 0x46d9ff, 0x98be65,
     0x282c34, 0x2c323c, 0x3f444a, 0xbbc2cf, 0x1c1f24, 0x21242b, 0x51afef, 0x3e4451, 0x387aa7, 0x21242b, 0x3e4451, 0xff6c6b, 0xecbe7b, 0x46d9ff, 0x98be65, 0xda8548, 0xff6c6b, 0xbbc2cf, 0xc678dd, 0x5b6268,
+    // avy-lead-face, -0 and -2 in doom-one: highlight, lightened 0.3 and 0.9.
+    0x51afef, 0x85c7f4, 0xeef7fd,
 };
 pub fn face(f: Face) Rgb {
     return faces[@intFromEnum(f)];
@@ -100,13 +103,6 @@ fn scroll(ed: *Editor, w: *ed_mod.Window, text_w: u16) void {
     if (col >= w.left + text_w) w.left = col + 1 - text_w;
 }
 
-fn digits(n: u64) u16 {
-    var d: u16 = 1;
-    var x = n;
-    while (x >= 10) : (x /= 10) d += 1;
-    return d;
-}
-
 var line_buf: std.ArrayList(u8) = .empty;
 var cls_buf: std.ArrayList(lex.Class) = .empty;
 var hl_buf: std.ArrayList(u8) = .empty;
@@ -152,8 +148,8 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
     const b = slot.buf orelse return;
     const ts = ed.opts.tabstop;
     const nlines = text.lines(b);
-    const num_w: u16 = if (ed.opts.number or ed.opts.relativenumber) @max(3, digits(nlines)) + 1 else 0;
-    const sign_w: u16 = if (ed.opts.signcolumn) 2 else 0;
+    const num_w = ed.numberWidth(b);
+    const sign_w = ed.signWidth();
     const gut = num_w + sign_w;
     const text_w = w.w -| gut;
     if (active) scroll(ed, w, text_w);
@@ -242,7 +238,7 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
         while (i < s.len) {
             const ch = std.unicode.utf8Decode(s[i..@min(i + text.seqLen(s[i]), s.len)]) catch s[i];
             const blen: usize = @min(text.seqLen(s[i]), s.len - i);
-            const cw: u64 = if (ch == '\t') ts - (col % ts) else text.width(ch);
+            const cw: u64 = text.drawCells(ch, col, ts);
             if (col >= w.left + text_w) break;
             const pos = ls + from + i;
             var fg = face(classFace(cls_buf.items[i]));
@@ -270,7 +266,30 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
             }
         }
     }
+    if (active and v.pending == .jump and v.jmp.phase == .label) drawLabels(v, w, gut, text_w);
     drawStatus(ed, v, wi, active);
+}
+
+/// The jump's labels over the text, avy's at-full style: what is left of
+/// each label after the keys typed so far, from the match's first cell,
+/// in avy-lead-face, -0 and -2 by position, clipped at the window's edge.
+fn drawLabels(v: *Vim, w: *const ed_mod.Window, gut: u16, text_w: u16) void {
+    const j = &v.jmp;
+    const lead = [_]Face{ .jump_lead, .jump_lead0, .jump_lead2 };
+    const x0 = w.x + gut;
+    const x_end = x0 + text_w;
+    for (j.cands.items, j.labels.items) |c, l| {
+        if (!l.startsWith(j.typed)) continue;
+        const y = w.y + @as(u16, @intCast(c.row));
+        var x: u32 = x0 + c.col;
+        var i: usize = j.typed.n;
+        while (i < l.n and x < x_end) : (i += 1) {
+            put(y, @intCast(x), .{ .cp = jump.label_keys[l.k[i]], .fg = face(.bg), .bg = face(lead[(i - j.typed.n) % lead.len]), .bold = true });
+            x += 1;
+        }
+        // A wide character half covered: blank its other half.
+        if (x < x_end and y < rows and x < cols and grid[y][x].cont) grid[y][x] = .{ .bg = grid[y][x].bg };
+    }
 }
 
 fn inSel(r: engine.Region, b: *const Buffer, pos: u64, l: u64, col: u64, ts: u64) bool {
@@ -426,8 +445,7 @@ pub fn frame(ed: *Editor, v: *Vim) void {
     const b = ed.curBuf();
     const line = text.lineOf(b, @min(w.cursor, b.len()));
     const ts = ed.opts.tabstop;
-    const num_w: u16 = if (ed.opts.number or ed.opts.relativenumber) @max(3, digits(text.lines(b))) + 1 else 0;
-    const gut = num_w + @as(u16, if (ed.opts.signcolumn) 2 else 0);
+    const gut = ed.gutter(b);
     const long = text.lineLen(b, line) > text.long_line_bytes;
     const col = if (long) w.cursor - text.start(b, line) else text.column(b, @min(w.cursor, b.len()), ts);
     var cy: u16 = w.y + @as(u16, @intCast(@min(line -| w.top, w.h -| 1)));

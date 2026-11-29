@@ -172,6 +172,14 @@ pub fn cells(cp: u21, col: u64, tabstop: u64) u64 {
     return width(cp);
 }
 
+/// Columns the screen advances for cp at column col: a tab to the next
+/// stop, a wide character 2, anything else (a control character drawn as
+/// ?, a combining mark) 1. draw.zig and jump.zig lay lines out by it.
+pub fn drawCells(cp: u21, col: u64, tabstop: u64) u64 {
+    if (cp == '\t') return tabstop - col % tabstop;
+    return @max(width(cp), 1);
+}
+
 /// The display column of pos within its line. A long line counts bytes.
 pub fn column(b: *const Buffer, pos: u64, tabstop: u64) u64 {
     const line = lineOf(b, pos);

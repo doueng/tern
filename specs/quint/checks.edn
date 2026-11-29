@@ -1,2 +1,2 @@
-[{:file "modal.qnt" :main "modal1" :states 49 :invariants ["inv"]}
+[{:file "modal.qnt" :main "modal1" :states 133 :invariants ["inv"]}
  {:file "undo.qnt" :main "undo3" :states 78 :invariants ["inv"]}]

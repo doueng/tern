@@ -4,6 +4,7 @@ const std = @import("std");
 const headless = @import("../headless.zig");
 const Editor = @import("../editor.zig").Editor;
 const engine = @import("engine.zig");
+const jump = @import("jump.zig");
 const gpa = std.heap.page_allocator;
 
 fn check(contents: []const u8, ks: []const u8, want: []const u8) !void {
@@ -32,6 +33,99 @@ test "undo, redo, dot, counts, macros" {
     try check("a b c d\n", "dw..", "{\"lines\":[\"d\"],\"line\":1,\"col\":0,\"mode\":\"normal\"}");
     try check("x\n", "3ia<Esc>", "{\"lines\":[\"aaax\"],\"line\":1,\"col\":2,\"mode\":\"normal\"}");
     try check("1\n2\n3\n", "qaA!<Esc>jq2@a", "{\"lines\":[\"1!\",\"2!\",\"3!\"],\"line\":3,\"col\":1,\"mode\":\"normal\"}");
+}
+
+// s and S, as Doom's evil-avy-goto-char-2-below and -above: labels from
+// avy-keys (a s d f ...) in buffer order, one candidate jumps at once.
+test "s and S jump: normal, backward, operators, visual, escape, miss, case, newline, dot" {
+    try check("xx ab ab ab\n", "sabs", "{\"lines\":[\"xx ab ab ab\"],\"line\":1,\"col\":6,\"mode\":\"normal\"}");
+    try check("one two\n", "stw", "{\"lines\":[\"one two\"],\"line\":1,\"col\":4,\"mode\":\"normal\"}");
+    try check("ab ab cd\n", "$Sabs", "{\"lines\":[\"ab ab cd\"],\"line\":1,\"col\":3,\"mode\":\"normal\"}");
+    // Inclusive: d s takes the match's first character too; d S the cursor's.
+    try check("abc xyz\n", "dsxy", "{\"lines\":[\"yz\"],\"line\":1,\"col\":0,\"mode\":\"normal\"}");
+    try check("ab cd ef\n", "$dScd", "{\"lines\":[\"ab \"],\"line\":1,\"col\":2,\"mode\":\"normal\"}");
+    try check("ab cd ef\n", "csefX<Esc>", "{\"lines\":[\"Xf\"],\"line\":1,\"col\":0,\"mode\":\"normal\"}");
+    try check("one two three\n", "vsthd", "{\"lines\":[\"hree\"],\"line\":1,\"col\":0,\"mode\":\"normal\"}");
+    // Escape ends the jump and the operator; a key that is no label waits.
+    try check("ab ab\n", "dsab<Esc>x", "{\"lines\":[\"b ab\"],\"line\":1,\"col\":0,\"mode\":\"normal\"}");
+    // In Visual mode the first Escape ends only the jump, as in Doom.
+    try check("ab ab\n", "vsab<Esc>d", "{\"lines\":[\"b ab\"],\"line\":1,\"col\":0,\"mode\":\"normal\"}");
+    try check("ab ab\n", "sabxs", "{\"lines\":[\"ab ab\"],\"line\":1,\"col\":3,\"mode\":\"normal\"}");
+    // No match: nothing moves and the operator is dropped.
+    try check("ab ab\n", "dsqqx", "{\"lines\":[\"b ab\"],\"line\":1,\"col\":0,\"mode\":\"normal\"}");
+    // Case is ignored; RET is a newline; a count is ignored.
+    try check("Ab AB\n", "lsab", "{\"lines\":[\"Ab AB\"],\"line\":1,\"col\":3,\"mode\":\"normal\"}");
+    try check("ab\ncd\n", "jSb<CR>", "{\"lines\":[\"ab\",\"cd\"],\"line\":1,\"col\":1,\"mode\":\"normal\"}");
+    try check("ab ab ab\n", "3sabd", "{\"lines\":[\"ab ab ab\"],\"line\":1,\"col\":6,\"mode\":\"normal\"}");
+    // '.' repeats the change before the jump (x), not the jump's.
+    try check("aXbXcX\n", "xdscX.", "{\"lines\":[\"\"],\"line\":1,\"col\":0,\"mode\":\"normal\"}");
+    // Vim's s and S stay as cl and cc.
+    try check("abc\n", "clX<Esc>", "{\"lines\":[\"Xbc\"],\"line\":1,\"col\":0,\"mode\":\"normal\"}");
+}
+
+test "property: a jump lands on the match its label names; d with it deletes through that match" {
+    var prng = std.Random.DefaultPrng.init(252);
+    const r = prng.random();
+    const alphabet = "ab xAB";
+    var line: [60]u8 = undefined;
+    var trial: usize = 0;
+    while (trial < 300) : (trial += 1) {
+        const n = 2 + r.uintLessThan(usize, line.len - 2);
+        for (line[0..n]) |*c| c.* = alphabet[r.uintLessThan(usize, alphabet.len)];
+        var contents: [64]u8 = undefined;
+        @memcpy(contents[0..n], line[0..n]);
+        contents[n] = '\n';
+        const ed = try gpa.create(Editor);
+        defer gpa.destroy(ed);
+        ed.* = .{};
+        try ed.init();
+        ed.arrange();
+        var v = engine.Vim{ .ed = ed };
+        const start = r.uintLessThan(usize, n);
+        const back = r.boolean();
+        const del = r.boolean();
+        const c1 = "abAB"[r.uintLessThan(usize, 4)];
+        const c2 = "ab "[r.uintLessThan(usize, 3)];
+        var ks: [16]u8 = undefined;
+        // Move with l, then (d) s or S and the two characters.
+        var kn: usize = 0;
+        var ktext: std.ArrayList(u8) = .empty;
+        defer ktext.deinit(gpa);
+        var t: usize = 0;
+        while (t < start) : (t += 1) try ktext.append(gpa, 'l');
+        if (del) try ktext.append(gpa, 'd');
+        try ktext.appendSlice(gpa, &.{ if (back) 'S' else 's', c1, c2 });
+        try headless.run(ed, &v, contents[0 .. n + 1], ktext.items);
+        const cands = v.jmp.cands.items;
+        if (v.pending != .jump) continue; // zero or one candidate: no label
+        const i = r.uintLessThan(usize, cands.len);
+        const target = cands[i].pos;
+        // The candidate is a real match on the cursor's side.
+        try std.testing.expectEqual(std.ascii.toLower(c1), std.ascii.toLower(contents[target]));
+        try std.testing.expectEqual(std.ascii.toLower(c2), std.ascii.toLower(contents[target + 1]));
+        try std.testing.expect(if (back) target + 2 <= start else target >= start);
+        const l = v.jmp.labels.items[i];
+        for (l.k[0..l.n]) |x| {
+            ks[kn] = jump.label_keys[x];
+            kn += 1;
+        }
+        for (ks[0..kn]) |c| try v.feed(c, true, false);
+        try std.testing.expect(v.pending != .jump);
+        const b = ed.curBuf();
+        if (!del) {
+            try std.testing.expectEqual(target, ed.win().cursor);
+            continue;
+        }
+        const a = @min(start, target);
+        const z = @max(start, target) + 1;
+        var want: std.ArrayList(u8) = .empty;
+        defer want.deinit(gpa);
+        try want.appendSlice(gpa, contents[0..a]);
+        try want.appendSlice(gpa, contents[z .. n + 1]);
+        const got = try @import("../core/text.zig").dupe(gpa, b, 0, b.len());
+        defer gpa.free(got);
+        try std.testing.expectEqualStrings(want.items, got);
+    }
 }
 
 test "ex substitute and global" {

@@ -15,6 +15,7 @@ const Editor = ed_mod.Editor;
 const motion = @import("motion.zig");
 const search = @import("search.zig");
 const ex = @import("ex.zig");
+const jump = @import("jump.zig");
 
 const gpa = std.heap.page_allocator;
 
@@ -22,7 +23,7 @@ pub const Mode = enum { normal, insert, replace, visual, visual_line, visual_blo
 
 pub const Op = enum { none, delete, change, yank, shift_right, shift_left, tilde, lower, upper, comment, indent, format };
 
-const Pend = enum { none, reg, find, replace_char, mark_set, mark_jump_exact, mark_jump_line, record, play, g, z, Z, ctrl_w, obj_i, obj_a, bracket_open, bracket_close, insert_reg, insert_literal };
+const Pend = enum { none, reg, find, replace_char, mark_set, mark_jump_exact, mark_jump_line, record, play, g, z, Z, ctrl_w, jump, obj_i, obj_a, bracket_open, bracket_close, insert_reg, insert_literal };
 
 pub const Region = struct {
     kind: enum { char, line, block },
@@ -36,6 +37,19 @@ pub const Region = struct {
 
 /// What Insert mode was entered with, for its count and for '.'.
 const InsertKind = enum { insert, append, open_below, open_above, change, block_insert, block_append };
+
+/// An avy jump (s and S, jump.zig) while v.pending is .jump.
+pub const Jump = struct {
+    phase: enum { char1, char2, label } = .char1,
+    back: bool = false,
+    c1: u21 = 0,
+    cands: std.ArrayList(jump.Cand) = .empty,
+    labels: std.ArrayList(jump.Label) = .empty,
+    typed: jump.Label = .{},
+    /// The command landed by a jump, so '.' does not repeat it (evil's
+    /// avy motions are :repeat abort).
+    used: bool = false,
+};
 
 pub const Vim = struct {
     ed: *Editor,
@@ -101,6 +115,8 @@ pub const Vim = struct {
     indent_fn: ?*const fn (*Vim, u64, u64) anyerror!void = null,
     textwidth: u64 = 80,
     visual_op: bool = false,
+    /// s or S under way: its characters, then its candidates and labels.
+    jmp: Jump = .{},
 
     pub fn buf(v: *Vim) *Buffer {
         return v.ed.curBuf();
@@ -179,6 +195,7 @@ pub const Vim = struct {
         if (v.idle() and !dot) {
             v.cmd_keys.clearRetainingCapacity();
             v.is_change = false;
+            v.jmp.used = false;
         }
         if (v.idle()) v.startCommand();
         switch (v.mode) {
@@ -207,7 +224,7 @@ pub const Vim = struct {
 
     /// The command that just finished changed text: it is what '.' repeats.
     fn changed(v: *Vim) !void {
-        if (v.from_dot) return;
+        if (v.from_dot or v.jmp.used) return;
         if (v.mode == .insert or v.mode == .replace) {
             v.dot_wait_insert = true;
             return;
@@ -280,6 +297,7 @@ pub const Vim = struct {
         const p = v.pending;
         v.pending = .none;
         const c: u21 = @intCast(@min(keys.cp(k), 0x10FFFF));
+        if (p == .jump) return v.jumpKey(k);
         if (k == keys.esc and p != .insert_literal) {
             v.reset();
             if (v.isVisual() and p != .reg) {}
@@ -405,8 +423,7 @@ pub const Vim = struct {
             'X' => return v.shortcut("dh"),
             'D' => return v.shortcut("d$"),
             'C' => return v.shortcut("c$"),
-            's' => return v.shortcut("cl"),
-            'S' => return v.shortcut("cc"),
+            's', 'S' => return v.startJump(k == 'S'),
             'Y' => return v.shortcut("y$"),
             'p', 'P' => {
                 try v.put(k == 'P', false, n);
@@ -558,6 +575,88 @@ pub const Vim = struct {
         }
         // A motion.
         return v.doMotion(k, k, 0);
+    }
+
+    // s and S: Doom's evil-avy-goto-char-2-below and -above (jump.zig).
+    // Two characters, then a label; landing is an inclusive motion, so it
+    // moves the cursor, extends a selection or ends an operator's range.
+    // A count is ignored, as evil's avy motions ignore theirs.
+
+    fn startJump(v: *Vim, back: bool) !void {
+        v.jmp.phase = .char1;
+        v.jmp.back = back;
+        v.jmp.typed = .{};
+        v.pending = .jump;
+        v.ed.message("char 1: ", .{});
+    }
+
+    /// What the current window shows, as draw.zig lays it out.
+    fn jumpView(v: *Vim) jump.View {
+        const w = v.ed.win();
+        return .{ .top = w.top, .rows = w.h -| 1, .left = w.left, .cols = w.w -| v.ed.gutter(v.buf()), .tabstop = v.ts() };
+    }
+
+    fn jumpKey(v: *Vim, k: Key) !void {
+        const j = &v.jmp;
+        // avy-escape-chars: ESC and C-g end the jump (and any operator);
+        // a selection stays.
+        if (k == keys.esc or k == keys.ctrlKey('g')) {
+            v.ed.msg_len = 0;
+            return v.reset();
+        }
+        const c: ?u21 = if (k == keys.enter) '\n' else if (k == keys.tab) '\t' else if (keys.isChar(k)) @intCast(keys.cp(k)) else null;
+        switch (j.phase) {
+            .char1, .char2 => {
+                // read-char refuses a key that is no character.
+                const ch = c orelse {
+                    v.ed.msg_len = 0;
+                    return v.fail();
+                };
+                if (j.phase == .char1) {
+                    j.c1 = ch;
+                    j.phase = .char2;
+                    v.pending = .jump;
+                    v.ed.message("char 2: ", .{});
+                    return;
+                }
+                try jump.candidates(v.buf(), v.jumpView(), v.cur(), j.c1, ch, j.back, &j.cands, &v.scratch, gpa);
+                v.ed.msg_len = 0;
+                switch (j.cands.items.len) {
+                    0 => {
+                        v.ed.message("zero candidates", .{});
+                        return v.reset();
+                    },
+                    // avy-single-candidate-jump.
+                    1 => return v.land(j.cands.items[0].pos),
+                    else => {},
+                }
+                try j.labels.resize(gpa, j.cands.items.len);
+                jump.labels(j.labels.items);
+                j.typed = .{};
+                j.phase = .label;
+                v.pending = .jump;
+                v.ed.message("jump: ", .{});
+            },
+            .label => {
+                v.pending = .jump;
+                switch (jump.step(j.labels.items, &j.typed, c orelse 0)) {
+                    .narrowed => {},
+                    .land => |i| return v.land(j.cands.items[i].pos),
+                    .miss => {
+                        var nb: [32]u8 = undefined;
+                        // Prefixed with jump: so the prompt stays while labels show.
+                        v.ed.message("jump: No such candidate: {s}, hit `C-g' to quit.", .{keys.name(k, &nb)});
+                    },
+                }
+            },
+        }
+    }
+
+    fn land(v: *Vim, pos: u64) !void {
+        v.ed.msg_len = 0;
+        v.pending = .none;
+        v.jmp.used = true;
+        return v.moveTo(.{ .pos = pos, .kind = .inclusive, .jump = true });
     }
 
     fn shortcut(v: *Vim, s: []const u8) !void {
@@ -1008,6 +1107,11 @@ pub const Vim = struct {
             if (v.op == .none) v.fail() else v.fail();
             return;
         };
+        return v.moveTo(m);
+    }
+
+    /// A motion's end: the operator's range, else the cursor's new place.
+    fn moveTo(v: *Vim, m: Mot) !void {
         if (v.op != .none) return v.applyOperator(m);
         if (m.jump) v.pushJump();
         v.setCur(m.pos);
@@ -1049,6 +1153,7 @@ pub const Vim = struct {
                 return;
             },
             '/', '?' => return v.openCmdline(@intCast(k)),
+            's', 'S' => return v.startJump(k == 'S'),
             'v', 'V' => return v.fail(),
             else => return v.doMotion(k, k, 0),
         }
@@ -1913,11 +2018,7 @@ pub const Vim = struct {
                 try v.visualOperator(.yank, k);
                 return true;
             },
-            's' => {
-                try v.visualOperator(.change, k);
-                return true;
-            },
-            'C', 'S', 'R' => {
+            'C', 'R' => {
                 if (v.mode == .visual_block and k == 'C') {
                     v.ed.win().curswant = std.math.maxInt(u64);
                 } else v.mode = .visual_line;

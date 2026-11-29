@@ -2,16 +2,28 @@
 // insert, replace, the three visual modes and the command line, and when
 // edits become an undo step. After each key, normal mode with nothing
 // pending commits (Vim.key), so a whole insert is one step.
+//
+// s and S are Doom's avy jumps (src/vim/jump.zig, decision 31): two
+// characters, then a label. They start in normal, visual and
+// operator-pending modes, hold the mode and any operator while they read,
+// and land as a motion. Esc ends the jump and drops the operator but
+// keeps a selection.
 module modal {
   type Mode = Normal | Insert | Replace | Visual | VisualLine | VisualBlock | Cmdline
 
   type Key = Esc | KInsert | KReplace | Kv | KV | KCtrlV | KColon | KEnter
     | KOp | KChangeOp | KMotion | KType | KEdit | KCount
+    | KJump    // s or S
+    | KLand    // the key that picks one target: a label, or a sole match's second character
+    | KNone    // a second character nothing visible matches
 
   var mode: Mode
   type Pend = NoPend | CountPend | OpPend | ChangePend
 
   var pend: Pend      // a count or an operator waits for more keys
+  type Jump = NoJump | Char1 | Char2 | Labels
+
+  var jump: Jump      // s or S waits for its characters or a label
   var dirty: bool     // edits not yet committed
   var steps: int      // undo steps committed
 
@@ -65,29 +77,56 @@ module modal {
         }
     }
 
-  action init = all { mode' = Normal, pend' = NoPend, dirty' = false, steps' = 0 }
+  // A key with a jump under way, or one that starts or is no jump.
+  pure def jumpStep(m: Mode, p: Pend, j: Jump, k: Key): (Mode, Pend, Jump, bool) =
+    if (j == NoJump) {
+      if (k == KJump and (m == Normal or isVisual(m))) (m, p, Char1, false)
+      else {
+        // Elsewhere s is text, a command-line character, or (KLand, KNone)
+        // a key that is no jump: a motion, or nothing.
+        val k2 = if (k == KJump) KType else if (k == KLand) KMotion else if (k == KNone) KType else k
+        val r = keyStep(m, p, k2)
+        (r._1, r._2, NoJump, r._3)
+      }
+    }
+    else if (k == Esc) (m, NoPend, NoJump, false)
+    else if (j == Char1) (m, p, Char2, false)
+    else if (j == Char2 and k == KNone) (m, NoPend, NoJump, false)   // zero candidates
+    else if (j == Char2 and k != KLand) (m, p, Labels, false)
+    else if (k == KLand) {
+      val r = keyStep(m, p, KMotion)                               // lands as a motion
+      (r._1, r._2, NoJump, r._3)
+    }
+    else (m, p, Labels, false)                                     // no such candidate: wait
+
+  action init = all { mode' = Normal, pend' = NoPend, jump' = NoJump, dirty' = false, steps' = 0 }
 
   action press(k: Key): bool = {
-    val r = keyStep(mode, pend, k)
-    val d = dirty or r._3
-    val idle = r._1 == Normal and r._2 == NoPend
+    val r = jumpStep(mode, pend, jump, k)
+    val d = dirty or r._4
+    val idle = r._1 == Normal and r._2 == NoPend and r._3 == NoJump
     all {
       steps < 4,
       mode' = r._1,
       pend' = r._2,
+      jump' = r._3,
       dirty' = if (idle) false else d,
       steps' = if (idle and d) steps + 1 else steps,
     }
   }
 
-  action step = nondet k = Set(Esc, KInsert, KReplace, Kv, KV, KCtrlV, KColon, KEnter, KOp, KChangeOp, KMotion, KType, KEdit, KCount).oneOf()
+  action step = nondet k = Set(Esc, KInsert, KReplace, Kv, KV, KCtrlV, KColon, KEnter, KOp, KChangeOp, KMotion, KType, KEdit, KCount, KJump, KLand, KNone).oneOf()
     press(k)
 
   // Only normal mode waits for an operator's motion or a count.
   val pendingOnlyInNormal = pend != NoPend implies mode == Normal
   // Normal mode with nothing pending has committed every edit.
-  val idleIsCommitted = (mode == Normal and pend == NoPend) implies not(dirty)
-  val inv = pendingOnlyInNormal and idleIsCommitted
+  val idleIsCommitted = (mode == Normal and pend == NoPend and jump == NoJump) implies not(dirty)
+  // A jump reads only in normal (with or without an operator) and visual modes.
+  val jumpOnlyInNormalOrVisual = jump != NoJump implies (mode == Normal or isVisual(mode))
+  // A jump in visual mode carries no operator: the selection is the range.
+  val jumpInVisualHasNoOperator = (jump != NoJump and isVisual(mode)) implies pend == NoPend
+  val inv = pendingOnlyInNormal and idleIsCommitted and jumpOnlyInNormalOrVisual and jumpInVisualHasNoOperator
 }
 
 module modal1 {
@@ -103,4 +142,21 @@ module modal1 {
   run countedMotionMovesTest = init.then(press(KCount)).then(press(KMotion)).expect(pend == NoPend and steps == 0)
   run countedDeleteIsOneStepTest = init.then(press(KCount)).then(press(KOp)).then(press(KCount)).expect(pend == OpPend)
     .then(press(KMotion)).expect(pend == NoPend and steps == 1)
+  // d s a b <label>: the operator waits through the jump, then deletes as one step.
+  run jumpDeleteIsOneStepTest = init.then(press(KOp)).then(press(KJump)).then(press(KType)).then(press(KType))
+    .expect(jump == Labels and pend == OpPend and not(dirty))
+    .then(press(KType)).expect(jump == Labels and pend == OpPend)
+    .then(press(KLand)).expect(jump == NoJump and pend == NoPend and steps == 1)
+  // c s with a sole match goes straight to insert mode.
+  run jumpChangeEntersInsertTest = init.then(press(KChangeOp)).then(press(KJump)).then(press(KType)).then(press(KLand))
+    .expect(mode == Insert and jump == NoJump and dirty)
+  // Esc in a visual jump ends the jump and keeps the selection; the next Esc leaves.
+  run jumpEscapeKeepsVisualTest = init.then(press(Kv)).then(press(KJump)).then(press(KType)).then(press(Esc))
+    .expect(mode == Visual and jump == NoJump).then(press(Esc)).expect(mode == Normal)
+  // Zero candidates drop the operator and edit nothing.
+  run jumpNoMatchDropsOperatorTest = init.then(press(KOp)).then(press(KJump)).then(press(KType)).then(press(KNone))
+    .expect(mode == Normal and pend == NoPend and jump == NoJump and steps == 0)
+  // While labels show, keys are characters, not commands: v and : change nothing.
+  run jumpKeysAreNotCommandsTest = init.then(press(KJump)).then(press(Kv)).then(press(KColon)).then(press(KInsert))
+    .expect(mode == Normal and jump == Labels and not(dirty))
 }

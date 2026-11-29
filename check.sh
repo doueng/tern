@@ -26,11 +26,13 @@ for i in 1 2 3; do
 done
 bb -e '(let [rs (for [i [1 2 3]] (dissoc (clojure.edn/read-string (slurp (str "/tmp/tern-check-bench-" i ".edn"))) :tty))
              r (apply merge-with min rs)
-             gates {:open-100mb-ms 20 :normal-key-p99-ms 1 :config-load-ms 10 :rss-mb-with-21-buffers 50}]
+             gates {:open-100mb-ms 20 :normal-key-p99-ms 1 :jump-key-p99-ms 1 :config-load-ms 10 :rss-mb-with-21-buffers 50}]
          (doseq [[k limit] gates]
            (println (format "%-26s %10.3f  (limit %s)" (name k) (double (get r k)) limit))
            (when (> (get r k) limit) (println "FAIL" k) (System/exit 1)))
-         (when-not (< 40 (:runaway-hook-stopped-after-ms r) 200) (println "FAIL runaway hook") (System/exit 1)))'
+         (when-not (< 40 (:runaway-hook-stopped-after-ms r) 200) (println "FAIL runaway hook") (System/exit 1))
+         ; The jump keys timed must have landed: s a d, then label a on the first add.
+         (when-not (= 6 (:jump-landed r)) (println "FAIL jump did not land" (:jump-landed r)) (System/exit 1)))'
 
 echo '== neovim differential'
 n=300; seed=1

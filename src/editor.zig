@@ -309,6 +309,22 @@ pub const Editor = struct {
         return &ed.wins[ed.cur];
     }
 
+    /// Columns of a window showing b taken by line numbers, a space after
+    /// them, and the sign column, before the text starts.
+    pub fn numberWidth(ed: *const Editor, b: *const Buffer) u16 {
+        if (!ed.opts.number and !ed.opts.relativenumber) return 0;
+        var d: u16 = 1;
+        var x = text.lines(b);
+        while (x >= 10) : (x /= 10) d += 1;
+        return @max(3, d) + 1;
+    }
+    pub fn signWidth(ed: *const Editor) u16 {
+        return if (ed.opts.signcolumn) 2 else 0;
+    }
+    pub fn gutter(ed: *const Editor, b: *const Buffer) u16 {
+        return ed.numberWidth(b) + ed.signWidth();
+    }
+
     pub fn curBuf(ed: *Editor) *Buffer {
         const w = ed.win();
         if (ed.buffer(w.buf)) |b| return b;

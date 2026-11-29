@@ -53,7 +53,7 @@
     (4 5) (str (count-prefix r) (pick r ops) (if (< (.nextInt r 2) 1) (motion r) (pick r objects)) (if false "" ""))
     6 (let [o (pick r ops)] (str (count-prefix r) o (if (str/starts-with? o "g") (subs o 1) o)))
     7 (str (count-prefix r) (pick r ["x" "X" "D" "J" "gJ" "~" "p" "P" "Y" "u" "<C-r>" "." "<C-a>" "<C-x>"]))
-    8 (str (count-prefix r) (pick r ["i" "a" "I" "A" "o" "O" "s" "S" "C"]) (insert-text r) "<Esc>")
+    8 (str (count-prefix r) (pick r ["i" "a" "I" "A" "o" "O" "cl" "cc" "C"]) (insert-text r) "<Esc>")
     9 (str "r" (pick r chars))
     10 (str "v" (motion r) (pick r ["d" "y" "c" "~" "u" "U" ">" "J" "x" "p"]))
     11 (str "V" (motion r) (pick r ["d" "y" ">" "<" "J" "~" "p"]))

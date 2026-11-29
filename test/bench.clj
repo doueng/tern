@@ -42,6 +42,22 @@
                (tern.core/redraw)
                (ms t0 (now)))))))
 (tern.core/feed-keys "<Esc>")
+; s and S: each key of s, two characters and a label, drawn, with a screen
+; full of matches (s a d labels every add on screen; a lands on the first).
+(spit "/tmp/tern-bench-jump.clj" (apply str (repeat 400 "(defn add [a b] (+ a b)) (def x (add 1 2))\n")))
+(tern.core/open! "/tmp/tern-bench-jump.clj")
+(def jump-lat
+  (vec (mapcat (fn [_]
+                 (tern.core/feed-keys "gg")
+                 (tern.core/redraw)
+                 (for [k ["s" "a" "d" "a"]]
+                   (let [k (tern.core/parse-key k)
+                         t0 (now)]
+                     (tern.main/handle-key k)
+                     (tern.core/redraw)
+                     (ms t0 (now)))))
+               (range 500))))
+(def jump-landed (tern.core/cursor))
 ; A runaway hook is stopped by the 50 ms deadline.
 (t/add-hook! :bench ::runaway (fn [] (loop [i 0] (recur (inc i)))))
 (def t-hook (let [t0 (now)] (t/run-hook :bench) (ms t0 (now))))
@@ -56,6 +72,7 @@
              :jump-to-end-of-100mb-ms t-end
              :normal-key-p50-ms (pct keys-lat 0.5) :normal-key-p99-ms (pct keys-lat 0.99)
              :typed-letter-p50-ms (pct typing 0.5) :typed-letter-p99-ms (pct typing 0.99)
+             :jump-key-p50-ms (pct jump-lat 0.5) :jump-key-p99-ms (pct jump-lat 0.99) :jump-landed jump-landed
              :runaway-hook-stopped-after-ms t-hook
              :draw-100mb-end-ms t-draw-big
              :rss-mb-with-21-buffers (/ rss-kb 1024.0)})
