@@ -1,6 +1,4 @@
-spikes/buffers/bench
-spikes/buffers/bench-safe
-spikes/buffers/bench-dbg
-spikes/buffers/*.o
+deps/
+build/
 .zig-cache/
 zig-out/

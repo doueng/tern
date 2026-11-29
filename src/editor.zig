@@ -1,0 +1,548 @@
+//! The editor's state: fixed tables of buffers and windows addressed by
+//! generational handles (design step 12), the window layout, registers,
+//! options and the message line. One thread writes all of it.
+const std = @import("std");
+const assert = std.debug.assert;
+const piece = @import("core/piece.zig");
+const Buffer = @import("core/buffer.zig").Buffer;
+const text = @import("core/text.zig");
+
+pub const bufs_max = 256;
+pub const wins_max = 64;
+pub const gpa = std.heap.page_allocator;
+
+/// A slot number and the slot's generation when the handle was made: a
+/// handle to a closed buffer fails instead of reading freed memory.
+pub const Handle = packed struct(u32) {
+    slot: u16,
+    gen: u16,
+    pub fn int(h: Handle) u32 {
+        return @bitCast(h);
+    }
+    pub fn of(i: u32) Handle {
+        return @bitCast(i);
+    }
+};
+
+pub const Lang = enum { text, clojure, scheme, elisp, zig, python, go, js, sh, markdown, c, nix, json, quint, html, css, toml, yaml };
+
+pub fn langOf(path: []const u8) Lang {
+    const base = std.fs.path.basename(path);
+    const ext = std.fs.path.extension(base);
+    const map = .{
+        .{ ".clj", Lang.clojure }, .{ ".cljs", Lang.clojure }, .{ ".cljc", Lang.clojure }, .{ ".edn", Lang.clojure }, .{ ".bb", Lang.clojure },
+        .{ ".scm", Lang.scheme },  .{ ".ss", Lang.scheme },    .{ ".el", Lang.elisp },     .{ ".zig", Lang.zig },     .{ ".py", Lang.python },
+        .{ ".go", Lang.go },       .{ ".js", Lang.js },        .{ ".mjs", Lang.js },       .{ ".ts", Lang.js },       .{ ".tsx", Lang.js },
+        .{ ".jsx", Lang.js },      .{ ".sh", Lang.sh },        .{ ".bash", Lang.sh },      .{ ".fish", Lang.sh },     .{ ".md", Lang.markdown },
+        .{ ".c", Lang.c },         .{ ".h", Lang.c },          .{ ".nix", Lang.nix },      .{ ".json", Lang.json },   .{ ".qnt", Lang.quint },
+        .{ ".html", Lang.html },   .{ ".css", Lang.css },      .{ ".toml", Lang.toml },    .{ ".yml", Lang.yaml },    .{ ".yaml", Lang.yaml },
+    };
+    inline for (map) |m| if (std.mem.eql(u8, ext, m[0])) return m[1];
+    if (std.mem.eql(u8, base, "bb.edn")) return .clojure;
+    return .text;
+}
+
+pub fn isLisp(l: Lang) bool {
+    return l == .clojure or l == .scheme or l == .elisp;
+}
+
+pub const BufSlot = struct {
+    buf: ?*Buffer = null,
+    gen: u16 = 0,
+    lang: Lang = .text,
+    /// A view the editor or config made (a list, a jj status): no file.
+    scratch: bool = false,
+    name: [128]u8 = undefined,
+    name_len: u8 = 0,
+    /// Diagnostics from a language server: line, column range, severity.
+    diags: std.ArrayList(Diag) = .empty,
+    /// Lines changed against the jj parent: the gutter (step 5).
+    gutter: std.ArrayList(GutterMark) = .empty,
+    /// Lexer states at each line's start, valid below lex_valid.
+    lex: std.ArrayList(u8) = .empty,
+    lex_valid: u64 = 0,
+    lex_edits: u64 = std.math.maxInt(u64),
+    last_cursor: u64 = 0,
+};
+
+pub const Diag = struct { line: u32, col: u32, end_line: u32, end_col: u32, severity: u8, msg: []u8 };
+pub const GutterMark = struct { line: u32, kind: u8 };
+
+pub const Window = struct {
+    used: bool = false,
+    gen: u16 = 0,
+    buf: Handle = .{ .slot = 0, .gen = 0 },
+    cursor: u64 = 0,
+    /// The display column j and k aim for; maxInt after $.
+    curswant: u64 = 0,
+    top: u64 = 0,
+    left: u64 = 0,
+    // Set by layout before each draw.
+    x: u16 = 0,
+    y: u16 = 0,
+    w: u16 = 80,
+    h: u16 = 24,
+    jumps: [100]Jump = undefined,
+    jump_n: u8 = 0,
+    jump_at: u8 = 0,
+    alt_buf: ?Handle = null,
+};
+
+pub const Jump = struct { buf: Handle, pos: u64 };
+
+pub const Split = enum { leaf, rows, cols };
+pub const LayoutNode = struct {
+    kind: Split = .leaf,
+    win: u16 = 0,
+    a: u16 = 0,
+    b: u16 = 0,
+    parent: u16 = none16,
+    used: bool = false,
+};
+pub const none16 = std.math.maxInt(u16);
+
+pub const RegKind = enum { char, line, block };
+pub const Reg = struct {
+    kind: RegKind = .char,
+    text: []u8 = &.{},
+    /// A block register's width in display columns.
+    width: u64 = 0,
+};
+
+pub const Options = struct {
+    number: bool = true,
+    relativenumber: bool = false,
+    ignorecase: bool = true,
+    smartcase: bool = true,
+    hlsearch: bool = true,
+    incsearch: bool = true,
+    expandtab: bool = true,
+    shiftwidth: u8 = 2,
+    tabstop: u8 = 8,
+    autoindent: bool = true,
+    scrolloff: u8 = 3,
+    cursorline: bool = true,
+    list: bool = false,
+    parinfer: bool = true,
+    /// Copy yanks to the system clipboard (Doom's select-enable-clipboard).
+    clipboard: bool = false,
+    wrapscan: bool = true,
+    signcolumn: bool = true,
+};
+
+pub const Popup = struct {
+    title: []u8 = &.{},
+    lines: std.ArrayList([]u8) = .empty,
+    selected: i32 = -1,
+    /// Where it sits: 0 above the command line (which-key, minibuffer),
+    /// 1 at the cursor (completion, hover).
+    at_cursor: bool = false,
+    visible: bool = false,
+    top: u32 = 0,
+};
+
+pub const Editor = struct {
+    pool: piece.Pool = .{},
+    bufs: [bufs_max]BufSlot = [_]BufSlot{.{}} ** bufs_max,
+    wins: [wins_max]Window = [_]Window{.{}} ** wins_max,
+    layout: [wins_max * 2]LayoutNode = [_]LayoutNode{.{}} ** (wins_max * 2),
+    layout_root: u16 = 0,
+    cur: u16 = 0,
+    regs: [64]Reg = [_]Reg{.{}} ** 64,
+    opts: Options = .{},
+    msg: [512]u8 = undefined,
+    msg_len: usize = 0,
+    msg_error: bool = false,
+    quit: bool = false,
+    rows: u16 = 24,
+    cols: u16 = 80,
+    popup: Popup = .{},
+    /// The mode line's right side and other text config sets.
+    status_extra: [128]u8 = undefined,
+    status_extra_len: usize = 0,
+    search: [256]u8 = undefined,
+    search_len: usize = 0,
+    search_back: bool = false,
+    hl_off: bool = false,
+    /// Keys the engine has queued to run as if typed (macros, dot).
+    queue: std.ArrayList(QKey) = .empty,
+    queue_at: usize = 0,
+    /// An ex command the core does not know, for config to run.
+    request: std.ArrayList(u8) = .empty,
+    has_request: bool = false,
+    cwd: [std.fs.max_path_bytes]u8 = undefined,
+    cwd_len: usize = 0,
+
+    pub const QKey = struct { key: u32, dot: bool };
+
+    pub fn init(ed: *Editor) !void {
+        ed.layout[0] = .{ .kind = .leaf, .win = 0, .used = true };
+        ed.layout_root = 0;
+        ed.wins[0] = .{ .used = true };
+        ed.cur = 0;
+        const sc = try ed.scratch("*scratch*", "");
+        ed.wins[0].buf = sc;
+        if (std.process.getCwd(&ed.cwd)) |c| ed.cwd_len = c.len else |_| {}
+    }
+
+    pub fn message(ed: *Editor, comptime fmt: []const u8, args: anytype) void {
+        const s = std.fmt.bufPrint(&ed.msg, fmt, args) catch ed.msg[0..];
+        ed.msg_len = s.len;
+        ed.msg_error = false;
+    }
+
+    pub fn errorMsg(ed: *Editor, comptime fmt: []const u8, args: anytype) void {
+        ed.message(fmt, args);
+        ed.msg_error = true;
+    }
+
+    // Buffers.
+
+    fn freeBufSlot(ed: *Editor) !u16 {
+        for (ed.bufs[1..], 1..) |*s, i| if (s.buf == null) return @intCast(i);
+        return error.TooManyBuffers;
+    }
+
+    pub fn addBuffer(ed: *Editor, b: *Buffer, name: []const u8, scratch_: bool) !Handle {
+        const i = try ed.freeBufSlot();
+        const s = &ed.bufs[i];
+        s.buf = b;
+        s.gen +%= 1;
+        if (s.gen == 0) s.gen = 1;
+        s.scratch = scratch_;
+        s.lang = langOf(name);
+        const n = @min(name.len, s.name.len);
+        @memcpy(s.name[0..n], name[0..n]);
+        s.name_len = @intCast(n);
+        s.lex.clearRetainingCapacity();
+        s.lex_valid = 0;
+        s.lex_edits = std.math.maxInt(u64);
+        s.diags.clearRetainingCapacity();
+        s.gutter.clearRetainingCapacity();
+        s.last_cursor = 0;
+        return .{ .slot = i, .gen = s.gen };
+    }
+
+    pub fn scratch(ed: *Editor, name: []const u8, contents: []const u8) !Handle {
+        const bytes = try gpa.dupe(u8, contents);
+        const b = try Buffer.initBytes(&ed.pool, bytes, bytes.len > 0);
+        return ed.addBuffer(b, name, true);
+    }
+
+    pub fn slot(ed: *Editor, h: Handle) ?*BufSlot {
+        if (h.slot == 0 or h.slot >= bufs_max) return null;
+        const s = &ed.bufs[h.slot];
+        if (s.buf == null or s.gen != h.gen) return null;
+        return s;
+    }
+
+    pub fn buffer(ed: *Editor, h: Handle) ?*Buffer {
+        return (ed.slot(h) orelse return null).buf;
+    }
+
+    pub fn bufName(ed: *Editor, h: Handle) []const u8 {
+        const s = ed.slot(h) orelse return "";
+        return s.name[0..s.name_len];
+    }
+
+    /// The buffer visiting path, opening it when none does.
+    pub fn visit(ed: *Editor, path: []const u8) !Handle {
+        var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const abs = ed.absolute(&abs_buf, path);
+        for (ed.bufs[1..], 1..) |*s, i| {
+            if (s.buf) |b| if (b.path) |p| if (std.mem.eql(u8, p, abs)) return .{ .slot = @intCast(i), .gen = s.gen };
+        }
+        const b = try Buffer.open(&ed.pool, abs);
+        return ed.addBuffer(b, ed.relative(abs), false);
+    }
+
+    pub fn absolute(ed: *Editor, out: []u8, path: []const u8) []const u8 {
+        if (path.len > 0 and path[0] == '/') return path;
+        if (path.len > 1 and path[0] == '~' and path[1] == '/') {
+            const home = std.posix.getenv("HOME") orelse "/";
+            return std.fmt.bufPrint(out, "{s}{s}", .{ home, path[1..] }) catch path;
+        }
+        const r = std.fmt.bufPrint(out, "{s}/{s}", .{ ed.cwd[0..ed.cwd_len], path }) catch return path;
+        return r;
+    }
+
+    pub fn relative(ed: *Editor, abs: []const u8) []const u8 {
+        const c = ed.cwd[0..ed.cwd_len];
+        if (c.len > 0 and abs.len > c.len + 1 and std.mem.startsWith(u8, abs, c) and abs[c.len] == '/') return abs[c.len + 1 ..];
+        return abs;
+    }
+
+    /// Closes a buffer: its handle and every copy of it go stale. Windows
+    /// showing it switch to another buffer.
+    pub fn closeBuffer(ed: *Editor, h: Handle) !void {
+        const s = ed.slot(h) orelse return error.StaleHandle;
+        const b = s.buf.?;
+        s.buf = null;
+        s.gen +%= 1;
+        b.deinit();
+        for (&ed.wins) |*w| {
+            if (!w.used or w.buf.int() != h.int()) continue;
+            w.buf = ed.anyBuffer() orelse try ed.scratch("*scratch*", "");
+            w.cursor = 0;
+            w.top = 0;
+        }
+    }
+
+    pub fn anyBuffer(ed: *Editor) ?Handle {
+        for (ed.bufs[1..], 1..) |*s, i| if (s.buf != null) return .{ .slot = @intCast(i), .gen = s.gen };
+        return null;
+    }
+
+    pub fn bufferList(ed: *Editor, out: []Handle) []Handle {
+        var n: usize = 0;
+        for (ed.bufs[1..], 1..) |*s, i| {
+            if (s.buf == null or n >= out.len) continue;
+            out[n] = .{ .slot = @intCast(i), .gen = s.gen };
+            n += 1;
+        }
+        return out[0..n];
+    }
+
+    // Windows.
+
+    pub fn win(ed: *Editor) *Window {
+        return &ed.wins[ed.cur];
+    }
+
+    pub fn curBuf(ed: *Editor) *Buffer {
+        const w = ed.win();
+        if (ed.buffer(w.buf)) |b| return b;
+        // A window always shows a live buffer; repair a stale one.
+        w.buf = ed.anyBuffer() orelse (ed.scratch("*scratch*", "") catch unreachable);
+        w.cursor = 0;
+        return ed.buffer(w.buf).?;
+    }
+
+    pub fn curSlot(ed: *Editor) *BufSlot {
+        _ = ed.curBuf();
+        return ed.slot(ed.win().buf).?;
+    }
+
+    pub fn show(ed: *Editor, h: Handle) void {
+        const w = ed.win();
+        if (w.buf.int() == h.int()) return;
+        if (ed.slot(w.buf)) |s| s.last_cursor = w.cursor;
+        w.alt_buf = w.buf;
+        w.buf = h;
+        const s = ed.slot(h).?;
+        w.cursor = @min(s.last_cursor, s.buf.?.len());
+        w.top = 0;
+        w.left = 0;
+        w.curswant = 0;
+    }
+
+    fn freeLayout(ed: *Editor) !u16 {
+        for (&ed.layout, 0..) |*n, i| if (!n.used) return @intCast(i);
+        return error.TooManyWindows;
+    }
+
+    fn leafOf(ed: *Editor, wi: u16) u16 {
+        for (&ed.layout, 0..) |*n, i| if (n.used and n.kind == .leaf and n.win == wi) return @intCast(i);
+        unreachable;
+    }
+
+    /// Splits the current window: rows puts the new one above (:split),
+    /// cols to the left (:vsplit), as Vim does. The new window is current.
+    pub fn split(ed: *Editor, kind: Split) !void {
+        var wi: u16 = 0;
+        while (wi < wins_max and ed.wins[wi].used) wi += 1;
+        if (wi == wins_max) return error.TooManyWindows;
+        const leaf = ed.leafOf(ed.cur);
+        const a = try ed.freeLayout();
+        ed.layout[a].used = true;
+        const b = try ed.freeLayout();
+        ed.layout[b].used = true;
+        var old = ed.wins[ed.cur];
+        old.gen +%= 1;
+        ed.wins[wi] = ed.wins[ed.cur];
+        ed.wins[wi].used = true;
+        ed.layout[a] = .{ .kind = .leaf, .win = wi, .parent = leaf, .used = true };
+        ed.layout[b] = .{ .kind = .leaf, .win = ed.cur, .parent = leaf, .used = true };
+        ed.layout[leaf].kind = kind;
+        ed.layout[leaf].a = a;
+        ed.layout[leaf].b = b;
+        ed.cur = wi;
+    }
+
+    pub fn windowCount(ed: *Editor) usize {
+        var n: usize = 0;
+        for (&ed.wins) |*w| n += @intFromBool(w.used);
+        return n;
+    }
+
+    /// Closes the current window; false when it is the last.
+    pub fn closeWindow(ed: *Editor) bool {
+        if (ed.windowCount() <= 1) return false;
+        const leaf = ed.leafOf(ed.cur);
+        const parent = ed.layout[leaf].parent;
+        const p = &ed.layout[parent];
+        const sib = if (p.a == leaf) p.b else p.a;
+        const s = ed.layout[sib];
+        ed.layout[leaf].used = false;
+        ed.layout[sib].used = false;
+        p.kind = s.kind;
+        p.win = s.win;
+        p.a = s.a;
+        p.b = s.b;
+        if (s.kind != .leaf) {
+            ed.layout[s.a].parent = parent;
+            ed.layout[s.b].parent = parent;
+        }
+        ed.wins[ed.cur].used = false;
+        // The new current window: the first leaf of the sibling.
+        var n = parent;
+        while (ed.layout[n].kind != .leaf) n = ed.layout[n].a;
+        ed.cur = ed.layout[n].win;
+        return true;
+    }
+
+    pub fn onlyWindow(ed: *Editor) void {
+        for (&ed.wins, 0..) |*w, i| {
+            if (i != ed.cur) w.used = false;
+        }
+        for (&ed.layout) |*n| n.used = false;
+        ed.layout[0] = .{ .kind = .leaf, .win = ed.cur, .used = true };
+        ed.layout_root = 0;
+    }
+
+    /// Sets every window's rectangle from the layout tree; the screen's
+    /// last row is the command line, and each window's last row its
+    /// mode line.
+    pub fn arrange(ed: *Editor) void {
+        ed.place(ed.layout_root, 0, 0, ed.cols, ed.rows -| 1, 0);
+    }
+
+    fn place(ed: *Editor, n: u16, x: u16, y: u16, w: u16, h: u16, depth: usize) void {
+        assert(depth < wins_max);
+        const node = ed.layout[n];
+        switch (node.kind) {
+            .leaf => {
+                const win_ = &ed.wins[node.win];
+                win_.x = x;
+                win_.y = y;
+                win_.w = @max(w, 1);
+                win_.h = @max(h, 2);
+            },
+            .rows => {
+                const top = h / 2;
+                ed.place(node.a, x, y, w, top, depth + 1);
+                ed.place(node.b, x, y + top, w, h - top, depth + 1);
+            },
+            .cols => {
+                const left = w / 2;
+                ed.place(node.a, x, y, left -| 1, h, depth + 1);
+                ed.place(node.b, x + left, y, w - left, h, depth + 1);
+            },
+        }
+    }
+
+    pub const Dir = enum { left, down, up, right };
+
+    /// The window next to the current one in dir, by geometry: the one
+    /// whose edge touches and whose span holds the cursor's row or column.
+    pub fn neighbour(ed: *Editor, dir: Dir) ?u16 {
+        ed.arrange();
+        const c = ed.wins[ed.cur];
+        const cy = c.y + @as(u16, @intCast(@min(c.h -| 2, ed.cursorRow())));
+        const cx = c.x + c.w / 2;
+        var best: ?u16 = null;
+        var best_d: i32 = std.math.maxInt(i32);
+        for (&ed.wins, 0..) |*w, i| {
+            if (!w.used or i == ed.cur) continue;
+            const ok = switch (dir) {
+                .left => w.x + w.w + 1 == c.x or w.x + w.w == c.x,
+                .right => c.x + c.w + 1 == w.x or c.x + c.w == w.x,
+                .up => w.y + w.h == c.y,
+                .down => c.y + c.h == w.y,
+            };
+            if (!ok) continue;
+            const d: i32 = switch (dir) {
+                .left, .right => if (cy >= w.y and cy < w.y + w.h) 0 else @as(i32, @intCast(@min(@abs(@as(i32, w.y) - @as(i32, cy)), 1000))),
+                .up, .down => if (cx >= w.x and cx < w.x + w.w) 0 else @as(i32, @intCast(@min(@abs(@as(i32, w.x) - @as(i32, cx)), 1000))),
+            };
+            if (d < best_d) {
+                best_d = d;
+                best = @intCast(i);
+            }
+        }
+        return best;
+    }
+
+    pub fn cursorRow(ed: *Editor) u64 {
+        const w = ed.win();
+        const b = ed.curBuf();
+        return text.lineOf(b, w.cursor) -| w.top;
+    }
+
+    // Registers: " 0-9 a-z - _ + * / : . by index.
+
+    pub fn regIndex(c: u21) ?usize {
+        return switch (c) {
+            '"' => 0,
+            '0'...'9' => 1 + @as(usize, c - '0'),
+            'a'...'z' => 11 + @as(usize, c - 'a'),
+            'A'...'Z' => 11 + @as(usize, c - 'A'),
+            '-' => 37,
+            '_' => 38,
+            '+' => 39,
+            '*' => 40,
+            '/' => 41,
+            ':' => 42,
+            '.' => 43,
+            else => null,
+        };
+    }
+
+    pub fn setReg(ed: *Editor, i: usize, kind: RegKind, bytes: []const u8, width: u64, append: bool) !void {
+        const r = &ed.regs[i];
+        if (append and r.text.len > 0) {
+            const joined = if (r.kind == .line or kind == .line) blk: {
+                const base = if (r.kind == .line) r.text else try std.mem.concat(gpa, u8, &.{ r.text, "\n" });
+                defer if (r.kind != .line) gpa.free(base);
+                break :blk try std.mem.concat(gpa, u8, &.{ base, bytes });
+            } else try std.mem.concat(gpa, u8, &.{ r.text, bytes });
+            gpa.free(r.text);
+            r.text = joined;
+            if (kind == .line) r.kind = .line;
+            return;
+        }
+        const copy = try gpa.dupe(u8, bytes);
+        if (r.text.len > 0) gpa.free(r.text);
+        r.* = .{ .kind = kind, .text = copy, .width = width };
+    }
+
+    pub fn reg(ed: *Editor, i: usize) *Reg {
+        return &ed.regs[i];
+    }
+
+    // The key queue.
+
+    pub fn pushKeys(ed: *Editor, keys: []const u32, dot: bool) !void {
+        // Queued keys run before what is left of the queue, as Vim's
+        // stuff buffer does for a macro inside a macro.
+        const rest = ed.queue.items[ed.queue_at..];
+        var tmp: std.ArrayList(QKey) = .empty;
+        defer tmp.deinit(gpa);
+        for (keys) |k| try tmp.append(gpa, .{ .key = k, .dot = dot });
+        try tmp.appendSlice(gpa, rest);
+        ed.queue.clearRetainingCapacity();
+        try ed.queue.appendSlice(gpa, tmp.items);
+        ed.queue_at = 0;
+    }
+
+    pub fn nextQueued(ed: *Editor) ?QKey {
+        if (ed.queue_at >= ed.queue.items.len) {
+            ed.queue.clearRetainingCapacity();
+            ed.queue_at = 0;
+            return null;
+        }
+        const k = ed.queue.items[ed.queue_at];
+        ed.queue_at += 1;
+        return k;
+    }
+};

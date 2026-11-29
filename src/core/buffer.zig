@@ -1,0 +1,345 @@
+//! A buffer: a file's text as a piece tree, its undo tree of versions,
+//! and its marks (docs/design.html, steps 5 and 8).
+//!
+//! Edits between two commits make one undo step, as an insert-mode visit
+//! or one Vim command does. A version is a root; undo moves to the parent
+//! and redo to the child visited last, so no branch is ever lost.
+const std = @import("std");
+const assert = std.debug.assert;
+const piece = @import("piece.zig");
+const Node = piece.Node;
+
+pub const marks_max = 64;
+pub const versions_max = 100_000;
+pub const file_bytes_max: u64 = std.math.maxInt(u32);
+const none = std.math.maxInt(u32);
+
+pub const Version = struct {
+    root: *Node,
+    parent: u32,
+    /// The child redo goes to: the one made or visited last.
+    redo: u32 = none,
+    /// Where the change began, which undo and redo put the cursor near.
+    at: u64,
+    /// The cursor's line and byte column when the change began: undo and
+    /// redo return there when it is on the first changed line, as Vim.
+    cursor_line: u64 = 0,
+    cursor_col: u64 = 0,
+    seq: u32,
+    time_ms: i64,
+};
+
+pub const Mark = struct { pos: u64 = 0, set: bool = false };
+
+pub const Buffer = struct {
+    pool: *piece.Pool,
+    store: piece.Store,
+    root: *Node,
+    versions: std.ArrayList(Version) = .empty,
+    head: u32 = 0,
+    /// The smallest position an uncommitted edit touched.
+    pending_at: ?u64 = null,
+    /// The cursor (line, column) the editor says a change starts from;
+    /// kept for the version when the first edit of a step comes.
+    cursor_hint: [2]u64 = .{ 0, 0 },
+    pending_cursor: [2]u64 = .{ 0, 0 },
+    saved_root: *Node,
+    path: ?[]u8 = null,
+    marks: [marks_max]Mark = [_]Mark{.{}} ** marks_max,
+    /// Counts every edit, so views and lexers know what changed.
+    edits: u64 = 0,
+    /// The lowest line changed since the lexer last caught up.
+    dirty_line: u64 = 0,
+    mtime_ns: i128 = 0,
+    readonly: bool = false,
+    /// Line anchors for :g, moved by edits like marks; a deleted line's
+    /// anchor becomes gone.
+    anchors: std.ArrayList(u64) = .empty,
+    pub const gone = std.math.maxInt(u64);
+
+    const gpa = std.heap.page_allocator;
+
+    pub fn tree(b: *const Buffer) piece.Tree {
+        return .{ .pool = b.pool, .store = @constCast(&b.store) };
+    }
+
+    pub fn initBytes(pool: *piece.Pool, bytes: []u8, owned: bool) !*Buffer {
+        const b = try gpa.create(Buffer);
+        b.* = .{ .pool = pool, .store = try piece.Store.init(bytes, owned), .root = undefined, .saved_root = undefined };
+        b.root = try b.tree().fromOriginal();
+        b.saved_root = pool.retain(b.root);
+        try b.versions.append(gpa, .{ .root = pool.retain(b.root), .parent = none, .at = 0, .seq = 0, .time_ms = std.time.milliTimestamp() });
+        return b;
+    }
+
+    /// Reads the file once into a block the buffer owns (not a mapping:
+    /// a truncated mapped file would kill the editor, design step 7). A
+    /// missing file is an empty buffer that will create it on save.
+    pub fn open(pool: *piece.Pool, path: []const u8) !*Buffer {
+        var mtime: i128 = 0;
+        const bytes: []u8 = blk: {
+            const f = std.fs.cwd().openFile(path, .{}) catch |e| switch (e) {
+                error.FileNotFound => break :blk &.{},
+                else => return e,
+            };
+            defer f.close();
+            const st = try f.stat();
+            if (st.size > file_bytes_max) return error.FileTooBig;
+            mtime = st.mtime;
+            const buf = try gpa.alloc(u8, st.size);
+            const n = try f.preadAll(buf, 0);
+            break :blk buf[0..n];
+        };
+        const b = try initBytes(pool, bytes, bytes.len > 0);
+        b.path = try gpa.dupe(u8, path);
+        b.mtime_ns = mtime;
+        return b;
+    }
+
+    pub fn deinit(b: *Buffer) void {
+        for (b.versions.items) |v| b.pool.release(v.root);
+        b.versions.deinit(gpa);
+        b.anchors.deinit(gpa);
+        b.pool.release(b.root);
+        b.pool.release(b.saved_root);
+        b.store.deinit();
+        if (b.path) |p| gpa.free(p);
+        gpa.destroy(b);
+    }
+
+    pub fn len(b: *const Buffer) u64 {
+        return b.root.total().bytes;
+    }
+    pub fn lines(b: *const Buffer) u64 {
+        return b.root.total().nl + 1;
+    }
+    pub fn lineStart(b: *const Buffer, k: u64) u64 {
+        return b.tree().lineStart(b.root, k);
+    }
+    /// The position of line k's newline, or the end of the text.
+    pub fn lineEnd(b: *const Buffer, k: u64) u64 {
+        if (k + 1 >= b.lines()) return b.len();
+        return b.lineStart(k + 1) - 1;
+    }
+    pub fn lineOf(b: *const Buffer, pos: u64) u64 {
+        return b.tree().lineOf(b.root, pos);
+    }
+    pub fn byteAt(b: *const Buffer, pos: u64) u8 {
+        if (pos >= b.len()) return 0;
+        const p = b.tree().pieceAt(b.root, pos).?;
+        return p.slice[@intCast(pos - p.start)];
+    }
+    pub fn read(b: *const Buffer, from: u64, out: []u8) []u8 {
+        const n = b.tree().read(b.root, from, out);
+        return out[0..n];
+    }
+    pub fn dirty(b: *const Buffer) bool {
+        return b.root != b.saved_root;
+    }
+
+    fn touch(b: *Buffer, pos: u64) void {
+        if (b.pending_at == null) b.pending_cursor = b.cursor_hint;
+        b.pending_at = if (b.pending_at) |p| @min(p, pos) else pos;
+        b.edits += 1;
+        b.dirty_line = @min(b.dirty_line, b.lineOf(@min(pos, b.len())));
+    }
+
+    pub fn insert(b: *Buffer, pos: u64, text: []const u8) !void {
+        if (text.len == 0) return;
+        assert(pos <= b.len());
+        // An insert that starts with a newline changes the lines after it.
+        b.touch(if (text[0] == '\n') pos + 1 else pos);
+        const r = try b.tree().insert(b.root, pos, text);
+        b.pool.release(b.root);
+        b.root = r;
+        // A mark at pos moves when the text inserted there ends a line:
+        // the mark's line moved down.
+        const nl_end = text[text.len - 1] == '\n';
+        for (&b.marks) |*m| {
+            if (m.set and (m.pos > pos or (m.pos == pos and nl_end))) m.pos += text.len;
+        }
+        for (b.anchors.items) |*a| {
+            if (a.* != gone and (a.* > pos or (a.* == pos and nl_end))) a.* += text.len;
+        }
+    }
+
+    pub fn delete(b: *Buffer, pos: u64, n: u64) !void {
+        if (n == 0) return;
+        assert(pos + n <= b.len());
+        b.touch(if (b.byteAt(pos) == '\n') pos + 1 else pos);
+        const r = try b.tree().delete(b.root, pos, n);
+        b.pool.release(b.root);
+        b.root = r;
+        for (&b.marks) |*m| {
+            if (!m.set or m.pos <= pos) continue;
+            m.pos = if (m.pos < pos + n) pos else m.pos - n;
+        }
+        for (b.anchors.items) |*a| {
+            if (a.* == gone or a.* < pos) continue;
+            a.* = if (a.* < pos + n) gone else a.* - n;
+        }
+    }
+
+    /// Ends an undo step: the edits since the last commit become one
+    /// version. Nothing happens when nothing changed.
+    pub fn commit(b: *Buffer) !void {
+        const at = b.pending_at orelse return;
+        b.pending_at = null;
+        if (b.root == b.versions.items[b.head].root) return;
+        if (b.versions.items.len >= versions_max) return error.HistoryFull;
+        const idx: u32 = @intCast(b.versions.items.len);
+        try b.versions.append(gpa, .{ .root = b.pool.retain(b.root), .parent = b.head, .at = at, .cursor_line = b.pending_cursor[0], .cursor_col = b.pending_cursor[1], .seq = idx, .time_ms = std.time.milliTimestamp() });
+        b.versions.items[b.head].redo = idx;
+        b.head = idx;
+    }
+
+    fn moveTo(b: *Buffer, idx: u32) void {
+        const r = b.pool.retain(b.versions.items[idx].root);
+        b.pool.release(b.root);
+        b.root = r;
+        b.head = idx;
+        b.edits += 1;
+        b.dirty_line = 0;
+    }
+
+    pub const Step = struct { at: u64, line: u64, col: u64 };
+
+    /// Back one version; where the undone change began and the cursor it
+    /// started from, or null at the oldest version.
+    pub fn undo(b: *Buffer) !?Step {
+        try b.commit();
+        const v = b.versions.items[b.head];
+        if (v.parent == none) return null;
+        b.versions.items[v.parent].redo = b.head;
+        b.moveTo(v.parent);
+        return .{ .at = v.at, .line = v.cursor_line, .col = v.cursor_col };
+    }
+
+    pub fn redo(b: *Buffer) !?Step {
+        try b.commit();
+        const next = b.versions.items[b.head].redo;
+        if (next == none) return null;
+        b.moveTo(next);
+        const v = b.versions.items[next];
+        return .{ .at = v.at, .line = v.cursor_line, .col = v.cursor_col };
+    }
+
+    /// Writes the pieces where they lie with writev into a temporary file
+    /// beside the target, syncs it and renames it over (precious save).
+    pub fn save(b: *Buffer, path_opt: ?[]const u8) !void {
+        const path = path_opt orelse b.path orelse return error.NoFileName;
+        var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const tmp = try std.fmt.bufPrint(&tmp_buf, "{s}.tern-save~", .{path});
+        const mode: std.fs.File.Mode = blk: {
+            const st = std.fs.cwd().statFile(path) catch break :blk 0o644;
+            break :blk st.mode & 0o7777;
+        };
+        {
+            const f = try std.fs.cwd().createFile(tmp, .{ .mode = mode });
+            defer f.close();
+            const W = struct {
+                f: std.fs.File,
+                iov: [64]std.posix.iovec_const = undefined,
+                n: usize = 0,
+                fn flush(w: *@This()) !void {
+                    if (w.n == 0) return;
+                    try w.f.writevAll(w.iov[0..w.n]);
+                    w.n = 0;
+                }
+                fn add(w: *@This(), s: []const u8) !void {
+                    w.iov[w.n] = .{ .base = s.ptr, .len = s.len };
+                    w.n += 1;
+                    if (w.n == w.iov.len) try w.flush();
+                }
+            };
+            var w = W{ .f = f };
+            try b.tree().each(b.root, &w, W.add);
+            // 'fixeol', as Vim: a text that does not end its last line
+            // gets a newline on disk.
+            const n = b.len();
+            if (n > 0 and b.byteAt(n - 1) != '\n') try w.add("\n");
+            try w.flush();
+            try f.sync();
+        }
+        try std.fs.cwd().rename(tmp, path);
+        if (path_opt) |p| {
+            if (b.path) |old| gpa.free(old);
+            b.path = try gpa.dupe(u8, p);
+        }
+        // The saved root is held, so its address cannot be reused by a
+        // later root and compare equal by accident.
+        b.pool.release(b.saved_root);
+        b.saved_root = b.pool.retain(b.root);
+        const st = std.fs.cwd().statFile(path) catch return;
+        b.mtime_ns = st.mtime;
+    }
+
+    /// The whole text, for tests and the language-server edge only.
+    pub fn contents(b: *const Buffer, out: *std.ArrayList(u8), a: std.mem.Allocator) !void {
+        out.clearRetainingCapacity();
+        try out.resize(a, @intCast(b.len()));
+        _ = b.tree().read(b.root, 0, out.items);
+    }
+};
+
+const testing = std.testing;
+
+test "undo tree keeps every branch" {
+    var pool = piece.Pool{};
+    var orig = "abc\n".*;
+    const b = try Buffer.initBytes(&pool, &orig, false);
+    defer b.deinit();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(testing.allocator);
+    try b.insert(3, "d");
+    try b.insert(4, "e");
+    try b.commit();
+    try b.contents(&out, testing.allocator);
+    try testing.expectEqualStrings("abcde\n", out.items);
+    try testing.expect(b.dirty());
+    try testing.expectEqual(@as(u64, 3), (try b.undo()).?.at);
+    try b.contents(&out, testing.allocator);
+    try testing.expectEqualStrings("abc\n", out.items);
+    try testing.expect(!b.dirty());
+    try b.delete(0, 1);
+    try b.commit();
+    try testing.expectEqual(@as(u64, 0), (try b.undo()).?.at);
+    // Redo goes to the branch visited last.
+    _ = try b.redo();
+    try b.contents(&out, testing.allocator);
+    try testing.expectEqualStrings("bc\n", out.items);
+    try testing.expect((try b.redo()) == null);
+}
+
+test "marks move with edits" {
+    var pool = piece.Pool{};
+    var orig = "0123456789".*;
+    const b = try Buffer.initBytes(&pool, &orig, false);
+    defer b.deinit();
+    b.marks[0] = .{ .pos = 5, .set = true };
+    b.marks[1] = .{ .pos = 8, .set = true };
+    try b.insert(2, "xx");
+    try testing.expectEqual(@as(u64, 7), b.marks[0].pos);
+    try b.delete(6, 3);
+    try testing.expectEqual(@as(u64, 6), b.marks[0].pos);
+    try testing.expectEqual(@as(u64, 7), b.marks[1].pos);
+}
+
+test "save writes the pieces and renames" {
+    var pool = piece.Pool{};
+    var dir = testing.tmpDir(.{});
+    defer dir.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dpath = try dir.dir.realpath(".", &path_buf);
+    var fbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const fpath = try std.fmt.bufPrint(&fbuf, "{s}/f.txt", .{dpath});
+    try dir.dir.writeFile(.{ .sub_path = "f.txt", .data = "one\ntwo\n" });
+    const b = try Buffer.open(&pool, fpath);
+    defer b.deinit();
+    try b.insert(4, "1.5\n");
+    try b.save(null);
+    const got = try dir.dir.readFileAlloc(testing.allocator, "f.txt", 100);
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings("one\n1.5\ntwo\n", got);
+    try testing.expect(!b.dirty());
+}

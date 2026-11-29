@@ -1,0 +1,10 @@
+.{
+    .name = .tern,
+    .version = "0.1.0",
+    .fingerprint = 0x3c06b637ddf530c8,
+    .minimum_zig_version = "0.15.2",
+    .dependencies = .{
+        .fastbb = .{ .path = "deps/fastbb" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "clj" },
+}

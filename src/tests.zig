@@ -1,0 +1,8 @@
+test {
+    _ = @import("core/piece.zig");
+    _ = @import("core/buffer.zig");
+    _ = @import("core/text.zig");
+    _ = @import("keys.zig");
+    _ = @import("vim/search.zig");
+    _ = @import("vim/engine_test.zig");
+}
