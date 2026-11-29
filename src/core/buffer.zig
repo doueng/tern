@@ -12,6 +12,8 @@ const Node = piece.Node;
 pub const marks_max = 64;
 pub const versions_max = 100_000;
 pub const file_bytes_max: u64 = std.math.maxInt(u32);
+/// Files this big or bigger are mapped instead of read.
+pub const mmap_min_bytes: u64 = 4 << 20;
 const none = std.math.maxInt(u32);
 
 pub const Version = struct {
@@ -86,6 +88,14 @@ pub const Buffer = struct {
             const st = try f.stat();
             if (st.size > file_bytes_max) return error.FileTooBig;
             mtime = st.mtime;
+            // A big file is mapped, not copied: its pages come from the
+            // page cache as the piece tree's original block (zero copy).
+            // Small files are read, so a file truncated in place under us
+            // cannot fault (docs/decisions.html).
+            if (st.size >= mmap_min_bytes) {
+                const m = try std.posix.mmap(null, st.size, std.posix.PROT.READ, .{ .TYPE = .PRIVATE }, f.handle, 0);
+                break :blk @constCast(m[0..st.size]);
+            }
             const buf = try gpa.alloc(u8, st.size);
             const n = try f.preadAll(buf, 0);
             break :blk buf[0..n];

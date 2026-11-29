@@ -6,4 +6,16 @@
   "Vim engine and ex commands: 96.9% of 2,000 random key sequences match headless Neovim (gate 99%; see decision 9)."}
  {:date "2026-11-29",
   :text
-  "Parinfer: Zig port passes all 154 parinfer.js cases (indent, paren, smart)."}]
+  "Parinfer: Zig port passes all 154 parinfer.js cases (indent, paren, smart)."}
+ {:date "2026-11-29",
+  :text
+  "Terminal frontend and Clojure layer: leader.edn, which-key, M-x, describe, minibuffer, live config reload."}
+ {:date "2026-11-29",
+  :text
+  "Modules: jj status, gutter and commands; LSP (ty diagnostics, definition and hover checked); Rex panes; bbh Inbox bridge."}
+ {:date "2026-11-29",
+  :text
+  "Gates measured: typed letter 0.031 ms p50 and 0.050 ms p99 in a terminal; 100 MB opens in 16 ms; 14.5 MB with 21 files; config loads in 0.1 ms; a runaway hook stops at 50 ms."}
+ {:date "2026-11-29",
+  :text
+  "fastbb's differential corpus inside Tern's binary (TERN_AS_FBB=1): identical to plain fbb in every suite (core 751/751, effects 200/200, model 102/102, real 54/54; builtins 627/658 and interop 52/57 as fbb itself)."}]

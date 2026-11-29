@@ -30,6 +30,9 @@ const libs = [_]fastbb.Lib{
 /// At the end of a boot from source: the natives, so the image has them.
 fn init() anyerror!void {
     try natives.define();
+    // Tern's namespaces are read and compiled here, once, so the image
+    // holds them and a start only maps it (decision 15).
+    _ = try eval("(require 'tern.api 'tern.main 'tern.default 'tern.mod.lisp 'tern.mod.jj 'tern.mod.lsp 'tern.mod.rex 'tern.mod.bbh)");
 }
 
 fn eval(src: []const u8) !api.value.Value {
@@ -76,6 +79,10 @@ fn entry(args: []const [:0]const u8) anyerror!void {
 }
 
 pub fn main() !void {
+    // TERN_AS_FBB=1: this binary is fastbb's command line, with Tern's
+    // natives and namespaces in its image; fastbb's corpus runs against it
+    // (the stage 2 gate: the runtime still passes inside Tern).
+    if (std.posix.getenv("TERN_AS_FBB") != null) return fastbb.main();
     fastbb.embed = .{ .init = init, .main = entry, .libs = &libs };
     return fastbb.main();
 }

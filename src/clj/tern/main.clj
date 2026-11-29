@@ -19,6 +19,7 @@
                :cmdline []
                [:normal :motion])]
     (concat [[:buffer (:name b)]]
+            (when (str/starts-with? (str (:name b)) "*") [[:buffer "*"]])
             (map (fn [x] [:lang-mode (:lang b) x]) base)
             [[:lang (:lang b)]]
             base

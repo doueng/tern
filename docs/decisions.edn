@@ -137,4 +137,137 @@
   :choice "Skip it",
   :why
   "Structural editing reads the paren tree from Tern's own lexer, which runs anyway for colours; returnParens would duplicate it.",
-  :revisit "If structural commands need parinfer's view of the tree."}]
+  :revisit "If structural commands need parinfer's view of the tree."}
+ {:date "2026-11-29",
+  :id 13,
+  :q "Where do keymaps, commands and the main loop live?",
+  :options
+  ["Clojure on fastbb, calling Zig natives"
+   "Zig, with Clojure only for user config"],
+  :choice
+  "Clojure: tern.api (commands, keymaps, hooks, modules, minibuffer), tern.main (the loop), tern.default (Doom's defaults); the Vim engine and drawing stay Zig",
+  :why
+  "The design's control plane/data plane split: a key costs 0.03 ms through the Clojure dispatcher, so nothing is lost, and everything the person may change is Clojure data that describe-* can show.",
+  :revisit "If key-to-screen p99 rises above 1 ms."}
+ {:date "2026-11-29",
+  :id 14,
+  :q "Where does the leader come from?",
+  :options
+  ["Read ~/guix/desktop/configs/keybindings/leader.edn, mapping each Doom command to a Tern command"
+   "Copy the bindings into Tern's defaults"],
+  :choice
+  "Read leader.edn at start and whenever it changes ($TERN_LEADER overrides the path); :doom names map through a table, :nav to focus-*, :desktop actions to keyleader run; Doom-style defaults fill what it lacks",
+  :why
+  "The design says Tern reads leader.edn itself, so one file drives Hyprland, Rex, Emacs and Tern. Rex-only actions (tabs, sessions, agent attention) have no Tern meaning and stay unbound.",
+  :revisit
+  "When leader.edn gains a :tern key per binding; the loader already prefers it."}
+ {:date "2026-11-29",
+  :id 15,
+  :q "How does Tern start fast with its Clojure?",
+  :options
+  ["Compile Tern's namespaces into fastbb's core image at build time"
+   "Load them from source at each start"],
+  :choice
+  "init() requires every tern namespace, so the dumped image holds them",
+  :why
+  "Measured: loading from source cost 45 ms at start; from the image, defaults set up in 2.5 ms.",
+  :revisit
+  "If a namespace needs state that must not be frozen into the image."}
+ {:date "2026-11-29",
+  :id 16,
+  :q "Cursor shape?",
+  :options
+  ["Vim's block and bar"
+   "The person's T223 rule: underscore, hidden in Insert"],
+  :choice
+  "T223: underscore in Normal and Visual, hidden while inserting, a bar on the command line",
+  :why
+  "The design names T223 as the person's cursor across their terminals.",
+  :revisit "If they ask for a visible cursor in Insert."}
+ {:date "2026-11-29",
+  :id 17,
+  :q "Which structural editing keys?",
+  :options
+  ["vim-sexp-mappings-for-regular-people (>) <) >( <( M-r M-s)"
+   "lispy's single-key style"
+   "Only M-x commands"],
+  :choice
+  "vim-sexp style keys in Lisp buffers, plus SPC m for wrap, split, join; every command also in M-x",
+  :why
+  "They compose with Vim's grammar without stealing keys outside Lisp buffers; parinfer handles the rest of balance.",
+  :revisit
+  "If the person's Doom config shows lispyville key themes they rely on."}
+ {:date "2026-11-29",
+  :id 18,
+  :q "Terminals: emulate a terminal inside Tern or use Rex?",
+  :options
+  ["Rex panes through rexctl"
+   "A terminal emulator in Tern (ghostel's role)"],
+  :choice
+  "Rex panes: SPC o t opens a shell below, SPC o g jjui to the right, SPC o T runs a command",
+  :why
+  "The design: terminals stay Rex panes. An emulator is a large project that duplicates Rex.",
+  :revisit
+  "If Tern draws its own window (stage 5) and panes must live inside it."}
+ {:date "2026-11-29",
+  :id 19,
+  :q "magit's role?",
+  :options
+  ["A jj status buffer with keys, plus log, diff, annotate and a gutter"
+   "jjui only"],
+  :choice
+  "Both: *jj* (r d n c s u D RET q), SPC g l/d/b/c/D/n/s/u, a gutter from jj diff --context 0 every 2 s after a save; jjui in a Rex pane",
+  :why
+  "The person has no magit and uses jjui; the status buffer covers the quick cases without leaving the editor.",
+  :revisit
+  "If jj adds a machine-readable status output; parse that instead of text."}
+ {:date "2026-11-29",
+  :id 20,
+  :q "bbh: rewrite the Inbox in Tern now or bridge?",
+  :options
+  ["Bridge through the bbh super CLI"
+   "Load bbh's Clojure into Tern (stage 6)"],
+  :choice
+  "Bridge: *bbh* lists sections and threads, RET shows a thread's asks, a answers (an option or a note), s says something to the Router (origin :rex, since bbh accepts phone, emacs, rex or voice)",
+  :why
+  "The CLI keeps bbh's model the only writer, works today, and is the smallest step; loading bbh's code in-process is the design's stage 6 and depends on bbh running on fastbb (T256).",
+  :revisit
+  "When T256 lands bbh on fastbb: require bbh.super directly and drop the subprocess."}
+ {:date "2026-11-29",
+  :id 21,
+  :q "LSP text sync?",
+  :options
+  ["Full text on change, every 400 ms when the edit counter moved"
+   "Incremental changes from the piece tree"],
+  :choice "Full text sync",
+  :why
+  "Simplest correct client; the copy is the LSP edge the design accepts. Measured costs are small for normal files.",
+  :revisit "If a file over 1 MB makes the sync tick visible."}
+ {:date "2026-11-29",
+  :id 22,
+  :q "How are big files opened?",
+  :options ["Read into memory" "mmap read-only, private"],
+  :choice "mmap for files of 4 MB and up, read below",
+  :why
+  "The 100 MB gate failed at 62 ms when reading; mapped, it opens in 16 ms and the bytes are never copied. Small files are read so a file truncated in place by another program cannot fault Tern.",
+  :revisit
+  "If a big file is truncated under Tern (SIGBUS): then copy on open above a size the person sets."}
+ {:date "2026-11-29",
+  :id 23,
+  :q "Syntax: tree-sitter or line lexers?",
+  :options
+  ["Line lexers with a cached state per line" "tree-sitter grammars"],
+  :choice "Line lexers for 17 languages, with Lisp paren colouring",
+  :why
+  "No tree-sitter toolchain or grammars are in the build; lexers cover colours, and Lisp structure comes from lisp.zig's reader. The design's colours stay local per line.",
+  :revisit
+  "When structural features beyond Lisp (folding, text objects for functions) are wanted."}
+ {:date "2026-11-29",
+  :id 24,
+  :q "Avy on s and S?",
+  :options ["Two-character jump labels (avy)" "Keep Vim's s and S"],
+  :choice "Keep Vim's s and S for now",
+  :why
+  "Vim's s and S are what the Neovim gate checks; avy labels need an overlay layer the renderer does not have yet.",
+  :revisit
+  "Next stage: a label overlay in draw.zig, then bind s and S in config."}]

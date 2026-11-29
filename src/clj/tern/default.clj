@@ -245,7 +245,7 @@
    :pane/next "next-window"
    :bbh/inbox "bbh-inbox"
    :layer/jjui "jjui"
-   :agent/pick "bbh-agents"})
+   :agent/pick "bbh-inbox"})
 
 (defn leader-file []
   (let [p (or (System/getenv "TERN_LEADER")
@@ -299,6 +299,8 @@
 (defn init! []
   (default-keys!)
   (load-leader!)
+  ;; q closes any *special* buffer, as in Doom's popups.
+  (t/bind! [:buffer "*"] "q" "kill-buffer")
   (t/add-hook! :after-command ::visit buffer-changed!)
   (t/add-hook! :file-changed ::leader #(when (= % (leader-file)) (load-leader!) (t/message "leader.edn reloaded")))
   (t/every! ::visit 250 buffer-changed!)

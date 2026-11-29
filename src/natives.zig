@@ -265,6 +265,12 @@ fn textRange(args: []Value) E!Value {
     return strV(s);
 }
 
+/// (edits): the current buffer's edit counter; changes when its text does.
+fn editCount(args: []Value) E!Value {
+    try arity(args, 0, "edits");
+    return fixV(ed.curBuf().edits);
+}
+
 fn bufLen(args: []Value) E!Value {
     try arity(args, 0, "buf-len");
     return fixV(ed.curBuf().len());
@@ -640,6 +646,7 @@ const entries = [_]Entry{
     .{ .name = "pos", .f = posOf },
     .{ .name = "text", .f = textRange },
     .{ .name = "buf-len", .f = bufLen },
+    .{ .name = "edits", .f = editCount },
     .{ .name = "line-count", .f = lineCount },
     .{ .name = "line-text", .f = lineText },
     .{ .name = "insert!", .f = insertText },
