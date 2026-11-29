@@ -8,7 +8,7 @@ const std = @import("std");
 //   zig build test                    unit, model and property tests (Zig)
 //
 // deps/fastbb is fastbb's source (a link to a checkout; check.sh makes
-// it). -Dpcre2=DIR and -Dsqlite=DIR as fastbb's own build.
+// it). -Dpcre2=DIR, -Dsqlite=DIR and -Dzlib=DIR as fastbb's own build.
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{ .default_target = .{ .abi = .musl, .cpu_model = .native } });
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseSafe });
@@ -17,7 +17,9 @@ pub fn build(b: *std.Build) void {
         b.pathJoin(&.{ home, ".cache/fastbb/src/pcre2-10.47" });
     const sqlite_dir = b.option([]const u8, "sqlite", "unpacked sqlite-autoconf source directory") orelse
         b.pathJoin(&.{ home, ".cache/fastbb/src/sqlite-autoconf-3530400" });
-    const fastbb_dep = b.dependency("fastbb", .{ .target = target, .release = optimize != .Debug, .pcre2 = pcre2_dir, .sqlite = sqlite_dir });
+    const zlib_dir = b.option([]const u8, "zlib", "unpacked zlib source directory") orelse
+        b.pathJoin(&.{ home, ".cache/fastbb/src/zlib-1.3.1" });
+    const fastbb_dep = b.dependency("fastbb", .{ .target = target, .release = optimize != .Debug, .pcre2 = pcre2_dir, .sqlite = sqlite_dir, .zlib = zlib_dir });
     const fastbb = fastbb_dep.module("fastbb");
 
     // search.zig calls PCRE2 directly: the header as fastbb's build makes it.

@@ -3,7 +3,7 @@
 ;; hook, change xkyrwpys). A static aarch64 musl binary for baseline
 ;; aarch64 (the build runs it to dump its image, and the offload builder
 ;; is not an M1, so -Dcpu=apple_m1 would fault there), with
-;; PCRE2 and SQLite compiled in from Guix's sources, as fastbb's own
+;; PCRE2, SQLite and zlib's compressor compiled in from Guix's sources, as fastbb's own
 ;; guix.scm does. Installing it puts tern on PATH and changes nothing
 ;; else: no EDITOR, no keybinding, no service.
 (use-modules (guix packages)
@@ -12,6 +12,7 @@
              ((guix licenses) #:prefix license:)
              (gnu packages pcre)
              (gnu packages sqlite)
+             (gnu packages compression)
              (gnu packages zig)
              (ice-9 match))
 
@@ -34,9 +35,9 @@
       #:zig-release-type "safe"
       #:install-source? #f
       #:zig-build-flags
-      #~(list "-Dstrip=true" "-Dpcre2=/tmp/pcre2-src/pcre2-10.47" "-Dsqlite=/tmp/sqlite-src")
+      #~(list "-Dstrip=true" "-Dpcre2=/tmp/pcre2-src/pcre2-10.47" "-Dsqlite=/tmp/sqlite-src" "-Dzlib=/tmp/zlib-src")
       #:zig-test-flags
-      #~(list "-Dpcre2=/tmp/pcre2-src/pcre2-10.47" "-Dsqlite=/tmp/sqlite-src")
+      #~(list "-Dpcre2=/tmp/pcre2-src/pcre2-10.47" "-Dsqlite=/tmp/sqlite-src" "-Dzlib=/tmp/zlib-src")
       #:phases
       #~(modify-phases %standard-phases
           (add-after 'unpack 'add-fastbb
@@ -49,6 +50,10 @@
             (lambda _
               (mkdir-p "/tmp/pcre2-src")
               (invoke "tar" "xf" #$(package-source pcre2) "-C" "/tmp/pcre2-src")))
+          (add-after 'unpack 'unpack-zlib
+            (lambda _
+              (mkdir-p "/tmp/zlib-src")
+              (invoke "tar" "xf" #$(package-source zlib) "-C" "/tmp/zlib-src" "--strip-components=1")))
           (add-after 'unpack 'unpack-sqlite
             (lambda _
               (mkdir-p "/tmp/sqlite-src")
