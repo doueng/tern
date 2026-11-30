@@ -19,4 +19,5 @@
  {:date "2026-11-29",
   :text
   "fastbb's differential corpus inside Tern's binary (TERN_AS_FBB=1): identical to plain fbb in every suite (core 751/751, effects 200/200, model 102/102, real 54/54; builtins 627/658 and interop 52/57 as fbb itself)."}
- {:date "2026-11-29", :text "bbh frontend (T258): Inbox, Router and Worker transcripts, composer, Docs and images in Tern; the e2e on a pty passes all 8 steps and Ghostty draws an image on the hidden display; Bombadil holds on a churning controller for 90 s."}]
+ {:date "2026-11-29", :text "bbh frontend (T258): Inbox, Router and Worker transcripts, composer, Docs and images in Tern; the e2e on a pty passes all 8 steps and Ghostty draws an image on the hidden display; Bombadil holds on a churning controller for 90 s."}
+ {:date "2026-11-30", :text "bbh parity (T258): every item of the checklist passes in Tern; the e2e types A, D, a, m, M, U, x, u, J, gJ and gn, lands a notification's click on its ask and answers it by voice (15 steps); Bombadil holds 120 s; the session host ran a real Router and Worker without Emacs. Tern is bbh's default frontend."}]

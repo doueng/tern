@@ -10,7 +10,7 @@
             [tern.api :as t :refer [defcommand]]
             [tern.bbh.view :as v]))
 
-(declare transcript-keys! open-worker! draw-list! refresh! compose! goto! select!)
+(declare transcript-keys! open-worker! draw-list! refresh! compose! goto! select! jump! tell-selection!)
 
 ;;; bbh's code, loaded from its checkout the first time it is needed.
 
@@ -223,7 +223,7 @@
         tl (if selected (thread-lines st selected) [])
         {vl :lines src :src} (v/fold-view tl folds)
         before (when (= selected (:thread-shown st)) (place (:thread-lines st) (:thread-src st) (dec (cursor-line thread-buf))))]
-    (swap! inbox assoc :thread-lines tl :thread-src src :thread-shown selected)
+    (swap! inbox assoc :thread-lines tl :thread-src src :thread-view vl :thread-shown selected)
     (when (or (window-of thread-buf) (current? thread-buf))
       (show! thread-buf (str/join "\n" (cons (str (or selected "") "   " thread-header) vl)) "org")
       (goto-line! thread-buf (inc (if before
@@ -244,7 +244,7 @@
   (let [{:keys [lines folds header] :as st} @inbox
         {vl :lines src :src} (v/fold-view lines folds)
         before (when (:outline-src st) (place (:outline-lines st) (:outline-src st) (dec (cursor-line outline-buf))))]
-    (swap! inbox assoc :outline-lines lines :outline-src src)
+    (swap! inbox assoc :outline-lines lines :outline-src src :outline-view vl)
     (show! outline-buf (str/join "\n" (cons header vl)) "org")
     (when before (goto-line! outline-buf (inc (land lines src before))))))
 
@@ -290,10 +290,13 @@
                       (let [was (:selected @inbox)]
                         (swap! inbox (fn [st] (let [st' (with-default-folds (cond-> (merge st (dissoc r :progress))
                                                                                (:selected st) (assoc-in [:progress (:selected st)] progress)))]
-                                                (assoc st' :selected (v/choose (:selected st) (shown-ids st) (shown-ids st') (set (waiting-ids-of st')))))))
+                                                ;; A goto's thread wins once the fetch shows it.
+                                                (assoc st' :selected (or (some #{(:thread (:jump st))} (shown-ids st'))
+                                                                         (v/choose (:selected st) (shown-ids st) (shown-ids st') (set (waiting-ids-of st'))))))))
                         (redraw!)
                         (let [now (:selected @inbox)]
-                          (when (and now (not= now was)) (select! now)))))
+                          (when (and now (not= now was)) (select! now)))
+                        (jump! again)))
                     (when again (refresh!))))))))
 
 ;;; Push: the controller connects to a registered port after each commit
@@ -908,11 +911,32 @@
 
 ;;; Going to a thread: from a notification's click or TERN_BBH.
 
+(defn jump!
+  "After a fetch, the cursor to the thread and ask goto! asked for, in the
+  window showing them, which becomes current, as eng/bbh-inbox--jump does.
+  While another fetch follows (AGAIN) and the ask is not drawn yet, it waits
+  for that one."
+  [again]
+  (when-let [{:keys [thread ask]} (:jump @inbox)]
+    (let [st @inbox
+          outline (= :outline (:view st))
+          buf (if outline outline-buf thread-buf)
+          vl (if outline (:outline-view st) (when (= thread (:thread-shown st)) (:thread-view st)))
+          i (when (seq vl) (v/jump-index vl thread ask outline))
+          found (and i (or (nil? ask) (v/ask-heading? (nth vl i) ask)))]
+      (when (or found (not again))
+        (swap! inbox dissoc :jump)
+        (when (seq vl)
+          (when-let [w (window-of buf)] (tern.core/select-window! (:index w)))
+          (when i (goto-line! buf (inc i)))
+          (tell-selection!))))))
+
 (defn goto!
-  "Show the Inbox at THREAD and its ASK."
+  "Show the Inbox at THREAD with the cursor on its ASK, once the fetch
+  bbh-inbox starts has drawn it."
   [thread ask]
   (when thread
-    (swap! inbox assoc :selected thread)
+    (swap! inbox assoc :selected thread :jump {:thread thread :ask ask})
     (t/run-command "bbh-inbox")
     (select! thread)))
 

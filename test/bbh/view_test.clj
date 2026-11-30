@@ -119,7 +119,7 @@
   (is (<= 1 (v/image-id "/a.png 1") 0xfffffe))
   (is (= "\u001b_Ga=T,U=1,q=2,f=100,t=f,i=7,c=2,r=1;L2EucG5n\u001b\\" (v/image-command "/a.png" 7 2 1)))
   (is (= 2 (count (v/image-lines 3 2))))
-  (is (= 3 (.codePointCount (first (v/image-lines 3 2)) 0 (count (first (v/image-lines 3 2))))))
+  (is (= 3 (count (re-seq #"(?s)." (first (v/image-lines 3 2)))))) ; code points: bb 1.13 has no String.codePointCount
   (is (= ["/x/y.png"] (v/png-paths "saved /x/y.png and /x/z.jpg"))))
 
 (deftest thread-list
@@ -131,6 +131,19 @@
     (is (= 40 (count (first lines))))
     (is (= "  ▸ 1 archived" (second lines)))))
 
+
+(deftest a-click-lands-on-the-ask
+  (testing "the outline: the ask under its thread, else the thread"
+    (is (= 1 (v/jump-index inbox "T258" "a225" true)))
+    (is (= 8 (v/jump-index inbox "T257" nil true)))
+    (is (= 8 (v/jump-index inbox "T257" "a225" true)) "an ask of another thread does not count")
+    (is (= 8 (v/jump-index inbox "T257" "a9" true)) "an ask that is gone leaves the thread")
+    (is (nil? (v/jump-index inbox "T25" nil true)) "T25 is not T258"))
+  (testing "the thread pane: its ask, else nil"
+    (let [pane (subvec inbox 0 8)]
+      (is (= 1 (v/jump-index pane "T258" "a225" false)))
+      (is (nil? (v/jump-index pane "T258" "a22" false)) "a22 is not a225")
+      (is (nil? (v/jump-index pane "T258" nil false))))))
 
 (deftest choose-keeps-or-replaces-the-selection
   (testing "a shown selection stays"

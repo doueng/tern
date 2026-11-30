@@ -248,3 +248,26 @@
               (re-matches #"(/|~/)\S+" w) {:path w}
               (re-matches #"\[\[file:([^\]]+)\]\[.*" w) {:path (second (re-matches #"\[\[file:([^\]]+)\]\[.*" w))}
               :else nil)))))
+
+(defn ask-heading?
+  "Whether view line L is ASK's heading."
+  [l ask]
+  (boolean (re-find (re-pattern (str "^\\*\\* " (java.util.regex.Pattern/quote ask) "(\\s|$)")) l)))
+
+(defn jump-index
+  "Where a notification's click puts the cursor in view lines VL: on ASK's
+  heading, else, in the OUTLINE (every thread), on THREAD's; in the
+  OUTLINE only an ask of THREAD counts. Nil when neither shows."
+  [vl thread ask outline]
+  (let [idx (map-indexed vector vl)
+        thread-heading? #(re-find #"^\* " %)
+        start (if outline
+                (some (fn [[i l]] (when (re-find (re-pattern (str "^\\* \\S+ " (java.util.regex.Pattern/quote thread) "(\\s|$)")) l) i)) idx)
+                0)]
+    (when start
+      (or (when ask
+            (some (fn [[i l]] (when (ask-heading? l ask) i))
+                  (if outline
+                    (take-while (fn [[_ l]] (not (thread-heading? l))) (drop (inc start) idx))
+                    idx)))
+          (when outline start)))))

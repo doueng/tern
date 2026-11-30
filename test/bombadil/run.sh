@@ -24,7 +24,7 @@ HOME="$root/home" TERN_LEADER=/dev/null bombadil terminal test \
   || { tail -60 "$root/bombadil.log"; echo "bombadil failed; log and trace in $root"; exit 1; }
 # Which modes the run reached, and how many states were inside an s or S
 # jump, from each state's view snapshot.
-bombadil trace --json "$root/trace.bin" | bb -i '(let [vs (keep #(some-> % (cheshire.core/parse-string true) :metadata :snapshots first :value) *input*)
+bombadil trace --json "$root/trace.bin" | bb -e '(let [vs (keep #(some-> % (cheshire.core/parse-string true) :metadata :snapshots first :value) (line-seq (clojure.java.io/reader *in*)))
       ms (keep :mode vs)]
   (println "states" (count ms) "by mode" (into (sorted-map) (frequencies ms))
            "in a jump" (count (filter :jumping vs)) "jump prompts" (into (sorted-map) (frequencies (keep #(re-find #"^(?:char [12]|jump)" (:bottom % "")) vs)))))'
