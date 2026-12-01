@@ -131,6 +131,14 @@
 (press "M-h")
 (check :item-outdent-back (= before (text)))
 
+; M-h on a table row's closing bar, past its last cell, moves nothing and
+; does not throw (Bombadil found it reading a cell past the end).
+(at! "| Tern")
+(press "$")
+(let [before (text) errs (atom [])]
+  (with-redefs [tern.core/error-message #(swap! errs conj %)] (press "M-h"))
+  (check :metaleft-past-last-cell (and (empty? @errs) (= before (text)))))
+
 ; TODO keywords and checkboxes.
 (at! "* TODO First")
 (press "S-<right>")

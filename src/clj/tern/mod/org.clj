@@ -259,7 +259,7 @@
         lead (re-find #"^[ \t]*" (first rows))
         c' (+ c d)
         n (apply max (map #(count (table-row-cells %)) rows))]
-    (when (and (<= 0 c') (< c' n))
+    (when (and (< c n) (<= 0 c') (< c' n))
       (let [swap (fn [v] (let [v (into v (repeat (- n (count v)) ""))] (assoc v c (v c') c' (v c))))
             new (mapv (fn [s] (if (re-find #"^[ \t]*\|-" s) s (str lead "| " (str/join " | " (swap (table-row-cells s))) " |"))) rows)]
         (replace-lines! a b (tern.core/org-align-table new))
