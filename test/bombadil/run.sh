@@ -21,6 +21,8 @@ if [ "${2:-}" = org ]; then
   cp test/org/sample.org "$sample"
 else
   cp src/clj/tern/default.clj "$sample"
+  # A long line of words, for soft wrap (SPC t w) to fold.
+  printf ';; %s\n' "$(printf 'wrap me %.0s' $(seq 400))" >> "$sample"
 fi
 mkdir -p "$root/home"
 HOME="$root/home" TERN_LEADER=/dev/null bombadil terminal test \
@@ -39,5 +41,6 @@ bombadil trace --json "$root/trace.bin" | bb -e '(let [ss (keep #(some-> % (ches
       ms (keep :mode vs)]
   (println "states" (count ms) "by mode" (into (sorted-map) (frequencies ms))
            "in a jump" (count (filter :jumping vs)) "jump prompts" (into (sorted-map) (frequencies (keep #(re-find #"^(?:char [12]|jump)" (:bottom % "")) vs)))
+           "wrap toggles" (count (filter #(re-find #"^wrap here" (:bottom % "")) vs))
            "with a fold" (count (filter (fn [s] (some #(-> % :value :folded) s)) ss))))'
 rm -rf "$root"

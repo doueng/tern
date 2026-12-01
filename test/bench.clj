@@ -58,6 +58,25 @@
                      (ms t0 (now)))))
                (range 500))))
 (def jump-landed (tern.core/cursor))
+; Soft wrap: j and k by visual rows, each drawn, over a 1 MB line of words
+; (from its start, middle and end) and prose lines around it.
+(spit "/tmp/tern-bench-wrap.txt"
+      (str (apply str (repeat 200 "a line of prose that is long enough to wrap twice at eighty columns, or so it seems\n"))
+           (apply str (repeat 200000 "word ")) "\n"
+           (apply str (repeat 200 "more prose after the long line, wrapping again and again on word boundaries\n"))))
+(tern.core/open! "/tmp/tern-bench-wrap.txt")
+(t/wrap! true :local)
+(def wrap-lat
+  (vec (mapcat (fn [start]
+                 (tern.core/feed-keys start)
+                 (tern.core/redraw)
+                 (for [i (range 300)]
+                   (let [k (tern.core/parse-key (if (< (mod i 100) 50) "j" "k"))
+                         t0 (now)]
+                     (tern.main/handle-key k)
+                     (tern.core/redraw)
+                     (ms t0 (now)))))
+               ["gg" "201G" "201G$" "201G500000|" "G"])))
 ; A runaway hook is stopped by the 50 ms deadline.
 (t/add-hook! :bench ::runaway (fn [] (loop [i 0] (recur (inc i)))))
 (def t-hook (let [t0 (now)] (t/run-hook :bench) (ms t0 (now))))
@@ -73,6 +92,7 @@
              :normal-key-p50-ms (pct keys-lat 0.5) :normal-key-p99-ms (pct keys-lat 0.99)
              :typed-letter-p50-ms (pct typing 0.5) :typed-letter-p99-ms (pct typing 0.99)
              :jump-key-p50-ms (pct jump-lat 0.5) :jump-key-p99-ms (pct jump-lat 0.99) :jump-landed jump-landed
+             :wrap-key-p50-ms (pct wrap-lat 0.5) :wrap-key-p99-ms (pct wrap-lat 0.99)
              :runaway-hook-stopped-after-ms t-hook
              :draw-100mb-end-ms t-draw-big
              :rss-mb-with-21-buffers (/ rss-kb 1024.0)})

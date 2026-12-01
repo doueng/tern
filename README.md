@@ -24,7 +24,8 @@ other gates (TERN_BENCH_TTY=1 in a terminal includes drawing).
 runs against Tern's binary. specs/quint holds Quint specs of the modes
 and the undo tree; `test/bombadil/run.sh 60` sends Bombadil's random keys
 at rel/tern; `python3 -I test/compare.py FILE rel/tern` times Tern
-against Neovim and Doom Emacs. `./check.sh` runs all of these but the
+against Neovim and Doom Emacs. `python3 -I test/screen.py wrap rel/tern` reads Tern's screen
+through a pty. `./check.sh` runs all of these but the
 comparison, which `COMPARE=1 ./check.sh` adds.
 
 ## Using it
@@ -67,7 +68,10 @@ Parinfer runs after every edit in Clojure, Scheme and Emacs Lisp buffers
 auto-save-visited) and the cursor's place in each file is remembered.
 Line numbers are off: SPC t l cycles this buffer's (absolute, relative,
 off), SPC t L every buffer's, and (t/line-numbers! :relative) in init.clj
-turns them on everywhere.
+turns them on everywhere. Long lines run past the window's edge: SPC t w
+wraps this buffer's at word boundaries (Doom's visual-line-mode), and j and
+k then move by visual rows; SPC t W, or (t/wrap! true) in init.clj, wraps
+every buffer's. Wrapping only changes the display, never the file.
 
 ## Config
 

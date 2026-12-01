@@ -54,6 +54,55 @@ test "line numbers: off by default, :set global, :setlocal per buffer" {
     try std.testing.expect(ed.numbers(a).number and !ed.numbers(o).number and !ed.numbers(o).relative);
 }
 
+fn feed(v: *engine.Vim, ks: []const u8) !void {
+    var list: std.ArrayList(@import("../keys.zig").Key) = .empty;
+    defer list.deinit(gpa);
+    try @import("../keys.zig").parseVim(ks, &list, gpa);
+    for (list.items) |k| try v.feed(k, false, false);
+}
+
+// Soft wrap (decisions 59): off by default; with it on, bare j and k move by
+// visual rows and keep their column on the row; an operator's j stays
+// linewise; the text never changes.
+test "wrap: j and k by visual rows, dj by lines" {
+    const ed = try gpa.create(Editor);
+    defer gpa.destroy(ed);
+    ed.* = .{};
+    try ed.init();
+    ed.arrange();
+    var v = engine.Vim{ .ed = ed };
+    try headless.run(ed, &v, "the quick brown fox jumps\nend\n", "");
+    try std.testing.expect(!ed.wraps(ed.curSlot()));
+    ed.win().w = 10 + ed.gutter(ed.curSlot());
+    try feed(&v, "5lj");
+    try std.testing.expectEqual(@as(u64, 28), ed.win().cursor); // no wrap: line 2's last character
+    try feed(&v, "gg0");
+    try ex.run(&v, "setlocal wrap");
+    try std.testing.expect(ed.wraps(ed.curSlot()) and !ed.opts.wrap);
+    // Rows: "the quick " "brown fox " "jumps" "end".
+    try feed(&v, "5lj");
+    try std.testing.expectEqual(@as(u64, 15), ed.win().cursor);
+    try feed(&v, "j");
+    try std.testing.expectEqual(@as(u64, 24), ed.win().cursor); // the s of jumps
+    try feed(&v, "j");
+    try std.testing.expectEqual(@as(u64, 28), ed.win().cursor); // the d of end
+    try feed(&v, "kk");
+    try std.testing.expectEqual(@as(u64, 15), ed.win().cursor); // back on column 5
+    try feed(&v, "5gk");
+    try std.testing.expectEqual(@as(u64, 5), ed.win().cursor); // as far as the first row
+    try feed(&v, "gk");
+    try std.testing.expectEqual(@as(u64, 5), ed.win().cursor); // none above it
+    try feed(&v, "G$k");
+    try std.testing.expectEqual(@as(u64, 24), ed.win().cursor); // $ aims at each row's end
+    try feed(&v, "ggdj");
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    try headless.json(ed, &v, &out);
+    try std.testing.expectEqualStrings("{\"lines\":[\"\"],\"line\":1,\"col\":0,\"mode\":\"normal\"}", out.items);
+    try ex.run(&v, "setlocal wrap<");
+    try std.testing.expect(!ed.wraps(ed.curSlot()));
+}
+
 test "dw, cw, dd, p" {
     try check("one two three\n", "dw", "{\"lines\":[\"two three\"],\"line\":1,\"col\":0,\"mode\":\"normal\"}");
     try check("one two three\n", "wcwX<Esc>", "{\"lines\":[\"one X three\"],\"line\":1,\"col\":4,\"mode\":\"normal\"}");

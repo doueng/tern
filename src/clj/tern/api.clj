@@ -151,6 +151,14 @@
      (when-not v (throw (ex-info (str "line-numbers!: " (pr-str mode) " is not :absolute, :relative or :off") {:mode mode})))
      (ex! (str (if (= scope :local) "setlocal " "set ") v)))))
 
+(defn wrap!
+  "Soft wrap at the window's edge on word boundaries, display only, on or
+  off for every buffer (the default, off at start), or with :local for
+  this buffer only. With it on, j and k move by visual rows."
+  ([on?] (wrap! on? :global))
+  ([on? scope]
+   (ex! (str (if (= scope :local) "setlocal " "set ") (if on? "wrap" "nowrap")))))
+
 (defn project-root
   "The nearest directory at or above dir with .jj or .git."
   ([] (project-root (or (some-> (buffer-path) java.io.File. .getParent) (tern.core/cwd))))

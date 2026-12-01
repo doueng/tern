@@ -17,6 +17,8 @@ const search = @import("search.zig");
 const ex = @import("ex.zig");
 const jump = @import("jump.zig");
 const fold = @import("../core/fold.zig");
+const wrap = @import("../core/wrap.zig");
+const org = @import("../syntax/org.zig");
 
 const gpa = std.heap.page_allocator;
 
@@ -594,7 +596,8 @@ pub const Vim = struct {
     /// What the current window shows, as draw.zig lays it out.
     fn jumpView(v: *Vim) jump.View {
         const w = v.ed.win();
-        return .{ .top = w.top, .rows = w.h -| 1, .left = w.left, .cols = w.w -| v.ed.gutter(v.ed.curSlot()), .tabstop = v.ts(), .hidden = v.ed.hidden(w.buf) };
+        const skip = if (w.skip_line == w.top) w.top_skip else 0;
+        return .{ .top = w.top, .rows = w.h -| 1, .left = w.left, .cols = w.w -| v.ed.gutter(v.ed.curSlot()), .tabstop = v.ts(), .hidden = v.ed.hidden(w.buf), .wrap = v.ed.wraps(v.ed.curSlot()), .skip = skip };
     }
 
     fn jumpKey(v: *Vim, k: Key) !void {
@@ -746,6 +749,7 @@ pub const Vim = struct {
             'b', '-' => w.top = (line + 1) -| h,
             else => {},
         }
+        w.top_skip = 0;
         if (k == keys.enter or k == '.' or k == '-') v.setCur(text.firstNonBlank(v.buf(), line));
         v.reset();
     }
@@ -900,8 +904,10 @@ pub const Vim = struct {
                 return .{ .pos = if (op_pending) text.lastChar(b, l) else q, .kind = .inclusive, .want = std.math.maxInt(u64) };
             },
             '|' => return .{ .pos = text.atColumn(b, line, n - 1, v.ts(), false), .kind = .exclusive, .want = n - 1 },
-            'j', keys.down, keys.ctrlKey('n'), keys.ctrlKey('j') => return v.vertical(@intCast(n), false),
-            'k', keys.up, keys.ctrlKey('p') => return v.vertical(-@as(i64, @intCast(n)), false),
+            // With wrap on, bare j and k move by visual rows; an operator
+            // keeps Vim's linewise j (dj deletes two lines).
+            'j', keys.down, keys.ctrlKey('n'), keys.ctrlKey('j') => return v.vertical(@intCast(n), !op_pending),
+            'k', keys.up, keys.ctrlKey('p') => return v.vertical(-@as(i64, @intCast(n)), !op_pending),
             '+', keys.enter, keys.ctrlKey('m') => {
                 if (line + n > last) return null;
                 return .{ .pos = text.firstNonBlank(b, line + n), .kind = .linewise };
@@ -1031,7 +1037,7 @@ pub const Vim = struct {
     }
 
     fn vertical(v: *Vim, delta: i64, screen: bool) ?Mot {
-        _ = screen;
+        if (screen and v.ed.wraps(v.ed.curSlot())) return v.verticalRows(delta);
         const b = v.buf();
         const line = text.lineOf(b, v.cur());
         const last = text.lastLine(b);
@@ -1049,6 +1055,36 @@ pub const Vim = struct {
         }
         const past = v.isVisual() and v.ed.win().curswant == std.math.maxInt(u64);
         return .{ .pos = text.atColumn(b, l, v.ed.win().curswant, v.ts(), past), .kind = .linewise, .keep_want = true };
+    }
+
+    /// j and k on visual rows when wrap is on (evil-respect-visual-line-mode
+    /// in the person's Doom config): the column on the row is kept across
+    /// a run of them, as curswant is across lines.
+    fn verticalRows(v: *Vim, delta: i64) ?Mot {
+        const b = v.buf();
+        const w = v.ed.win();
+        var r = wrap.Rows.init(gpa, b, w.w -| v.ed.gutter(v.ed.curSlot()), v.ts());
+        defer r.deinit();
+        r.hidden = v.ed.hidden(w.buf);
+        // Rows as drawn: Org links concealed off the cursor's line.
+        if (v.ed.curSlot().lang == .org) {
+            r.conceal = org.concealLinks;
+            r.reveal = text.lineOf(b, v.cur());
+        }
+        const p = v.cur();
+        r.at(p) catch return null;
+        const want = if (w.curswant == std.math.maxInt(u64)) w.curswant else if (w.vwant_at == p) w.vwant else r.colOf(p);
+        var moved: u64 = 0;
+        const n: u64 = @abs(delta);
+        while (moved < n) : (moved += 1) {
+            const ok = (if (delta > 0) r.next() else r.prev()) catch false;
+            if (!ok) break;
+        }
+        if (moved == 0) return null;
+        const q = r.atCol(want, v.isVisual() and want == std.math.maxInt(u64));
+        w.vwant = want;
+        w.vwant_at = q;
+        return .{ .pos = q, .kind = .exclusive, .keep_want = true };
     }
 
     fn markPos(v: *Vim, c: u21) ?u64 {
@@ -1921,6 +1957,7 @@ pub const Vim = struct {
             w.top -|= n;
             line = @min(line, w.top + h -| 1);
         }
+        w.top_skip = 0;
         v.setCur(text.firstNonBlank(b, line));
     }
 

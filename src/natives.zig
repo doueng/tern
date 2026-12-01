@@ -337,6 +337,7 @@ fn bufInfo(h: ed_mod.Handle) E!Value {
         try api.ns.kw("dirty"),  Value.bool_(b.dirty()),
         try api.ns.kw("scratch"), Value.bool_(s.scratch),
         try api.ns.kw("line-numbers"), try api.ns.kw(lineNumbers(ed.numbers(s))),
+        try api.ns.kw("wrap"), Value.bool_(ed.wraps(s)),
     }, false);
 }
 

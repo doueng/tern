@@ -920,7 +920,7 @@ fn set(v: *Vim, arg: []const u8) !void {
     }
 }
 
-/// :setlocal: number and relativenumber for this buffer only (name<
+/// :setlocal: number, relativenumber and wrap for this buffer only (name<
 /// returns it to the global value); other options are global, as :set.
 fn setlocal(v: *Vim, arg: []const u8) !void {
     const s = v.ed.curSlot();
@@ -945,11 +945,11 @@ fn setlocal(v: *Vim, arg: []const u8) !void {
             mode = .toggle;
             name = name[3..];
         }
-        const ptr: *?bool = if (eqAny(name, &.{ "number", "nu" })) &s.number else if (eqAny(name, &.{ "relativenumber", "rnu" })) &s.relativenumber else {
+        const ptr: *?bool = if (eqAny(name, &.{ "number", "nu" })) &s.number else if (eqAny(name, &.{ "relativenumber", "rnu" })) &s.relativenumber else if (eqAny(name, &.{"wrap"})) &s.wrap else {
             try set(v, tok);
             continue;
         };
-        const now = if (ptr == &s.number) v.ed.numbers(s).number else v.ed.numbers(s).relative;
+        const now = if (ptr == &s.number) v.ed.numbers(s).number else if (ptr == &s.wrap) v.ed.wraps(s) else v.ed.numbers(s).relative;
         switch (mode) {
             .on => ptr.* = true,
             .off => ptr.* = false,
@@ -971,7 +971,7 @@ fn boolOpt(o: *ed_mod.Options, name: []const u8) ?*bool {
         .{ "smartcase", "scs", "smartcase" },    .{ "hlsearch", "hls", "hlsearch" },             .{ "incsearch", "is", "incsearch" },
         .{ "expandtab", "et", "expandtab" },     .{ "autoindent", "ai", "autoindent" },          .{ "cursorline", "cul", "cursorline" },
         .{ "list", "list", "list" },             .{ "parinfer", "pi", "parinfer" },              .{ "clipboard", "cb", "clipboard" },
-        .{ "wrapscan", "ws", "wrapscan" },       .{ "signcolumn", "scl", "signcolumn" },
+        .{ "wrapscan", "ws", "wrapscan" },       .{ "signcolumn", "scl", "signcolumn" },           .{ "wrap", "wrap", "wrap" },
     };
     inline for (map) |m| {
         if (std.mem.eql(u8, name, m[0]) or std.mem.eql(u8, name, m[1])) return &@field(o, m[2]);

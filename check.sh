@@ -39,6 +39,10 @@ TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/line_numbers.clj")'
 echo '== org (tern.mod.org through the keymaps)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/org/org_test.clj")' >/dev/null
 
+echo '== wrap (off by default, SPC t w, j by visual rows, t/wrap!)'
+TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/wrap.clj")'
+python3 -I test/screen.py wrap rel/tern
+
 echo '== gates'
 # Timings are the best of three runs, so a busy machine does not fail them.
 for i in 1 2 3; do
@@ -46,7 +50,7 @@ for i in 1 2 3; do
 done
 bb -e '(let [rs (for [i [1 2 3]] (dissoc (clojure.edn/read-string (slurp (str "/tmp/tern-check-bench-" i ".edn"))) :tty))
              r (apply merge-with min rs)
-             gates {:open-100mb-ms 20 :normal-key-p99-ms 1 :jump-key-p99-ms 1 :config-load-ms 10 :rss-mb-with-21-buffers 50}]
+             gates {:open-100mb-ms 20 :normal-key-p99-ms 1 :jump-key-p99-ms 1 :wrap-key-p99-ms 1 :config-load-ms 10 :rss-mb-with-21-buffers 50}]
          (doseq [[k limit] gates]
            (println (format "%-26s %10.3f  (limit %s)" (name k) (double (get r k)) limit))
            (when (> (get r k) limit) (println "FAIL" k) (System/exit 1)))

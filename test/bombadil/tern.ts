@@ -8,7 +8,7 @@ const ESC = "\x1b";
 const MODES = ["NORMAL", "REC", "INSERT", "REPLACE", "VISUAL", "V-LINE", "V-BLOCK", "COMMAND"];
 
 type View = { drawn: boolean; mode: string | null; key: string | null; lines: string[]; line: number; col: number; dirty: boolean;
-  bottom: string; jumping: boolean; escEndsVisualJump: boolean };
+  bottom: string; jumping: boolean; escEndsVisualJump: boolean; afterMacro: boolean; prompt: boolean };
 
 const VISUALS = ["VISUAL", "V-LINE", "V-BLOCK"];
 
@@ -21,6 +21,14 @@ let drawn = false;
 // The state before this one: Escape in a visual-mode jump ends only the jump.
 let prevJumping = false;
 let prevMode: string | null = null;
+// A surround key that waits for more (ds, dS, cs, ys) may leave keys
+// pending that the screen does not show, so the next keys mean something
+// else until Escape. A replayed macro (@a) may call itself and keep Tern
+// busy for millions of keys (natives.zig drain's guard), so after one the
+// rules about a key's immediate effect no longer hold for the run.
+let afterMacro = false;
+let macroPlayed = false;
+const PENDING = ["@a", "ds", "dS", "cs", "ys"];
 const view = extract((s): View => {
   const n = s.grid.size.rows;
   const lines: string[] = [];
@@ -37,6 +45,9 @@ const view = extract((s): View => {
   const escEndsVisualJump = key === ESC && prevJumping && VISUALS.includes(prevMode ?? "");
   prevJumping = jumping;
   prevMode = mode;
+  if (key === "@a") macroPlayed = true;
+  if (key !== null && PENDING.includes(key)) afterMacro = true;
+  else if (key === ESC && !macroPlayed) afterMacro = false;
   return {
     drawn,
     mode,
@@ -48,6 +59,9 @@ const view = extract((s): View => {
     bottom,
     jumping,
     escEndsVisualJump,
+    afterMacro,
+    // An M-x prompt above the status line reads keys while the mode stays.
+    prompt: lines.some((l) => /^\s*M-x /.test(l)),
   };
 });
 const v = () => view.current;
@@ -76,7 +90,16 @@ export const jumpHoldsCursor = always(() => {
 // s in normal mode, with nothing pending, prompts for the first character.
 export const jumpPrompts = always(() => {
   const was = v();
-  return next(() => !(v().key === "s" && was.mode === "NORMAL" && !was.jumping && was.key !== "q") || v().bottom.startsWith("char 1:"));
+  return next(() => !(v().key === "s" && was.mode === "NORMAL" && !was.jumping && was.key !== "q" && !was.afterMacro && !was.prompt) || v().bottom.startsWith("char 1:"));
+});
+
+// j and k move one line at most, by visual rows with wrap on or by lines
+// with it off; over a closed fold (org-ellipsis on screen) they skip its
+// lines, as in Vim.
+const folded = (s: View) => s.lines.some((l) => /\S \.\.\.\s*$/.test(l));
+export const jkMoveOneLine = always(() => {
+  const was = v();
+  return next(() => !(was.mode === "NORMAL" && !was.jumping && !was.afterMacro && !was.prompt && !folded(was) && (v().key === "j" || v().key === "k")) || Math.abs(v().line - was.line) <= 1);
 });
 
 // Line and column are 1-based and stay on the screen's scale.
@@ -90,7 +113,9 @@ export const typedWordShows = always(() => {
   const was = v().mode;
   return next(() => {
     const k = v().key;
-    return was !== "INSERT" || k === null || !/^[a-z]{3,6}$/.test(k) || v().lines.some((l) => l.includes(k));
+    // A view scrolled right (Vim's sidescroll 1) may hide the word's first
+    // letters, so its last two must show.
+    return was !== "INSERT" || k === null || !/^[a-z]{3,6}$/.test(k) || v().lines.some((l) => l.includes(k.slice(-2)));
   });
 });
 
@@ -106,6 +131,8 @@ export const inNormal = weighted([
   [1, actions(() => [key(":")])],
   [1, actions(() => [key(ESC)])],
   [2, actions(() => [key("s"), key("S"), key("ds"), key("dS"), key("cs"), key("ys")])],
+  // Soft wrap on and off (SPC t w), and visual-row moves while it is on.
+  [1, actions(() => [key(" tw"), key("gj"), key("gk"), key("5j")])],
 ]).when(() => (v().mode === "NORMAL" || v().mode === "REC") && !v().jumping);
 
 // Inside a jump: pairs the sample (default.clj) has many of, single

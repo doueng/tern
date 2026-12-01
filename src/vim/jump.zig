@@ -8,6 +8,7 @@ const std = @import("std");
 const text = @import("../core/text.zig");
 const Buffer = @import("../core/buffer.zig").Buffer;
 const folds = @import("../core/fold.zig");
+const wrap = @import("../core/wrap.zig");
 
 /// avy-keys' default, in avy's order.
 pub const label_keys = "asdfghjkl";
@@ -16,8 +17,10 @@ pub const depth_max = 8;
 
 /// What a window draws: text rows from line top, display columns from
 /// left (bytes on a line longer than text.long_line_bytes, as draw.zig).
-/// Lines in hidden are folded away and take no row (T262).
-pub const View = struct { top: u64, rows: u64, left: u64, cols: u64, tabstop: u64, hidden: []const folds.Range = &.{} };
+/// Lines in hidden are folded away and take no row (T262). With wrap,
+/// rows are visual rows (core/wrap.zig) from the one at byte skip of line
+/// top, and left is 0.
+pub const View = struct { top: u64, rows: u64, left: u64, cols: u64, tabstop: u64, hidden: []const folds.Range = &.{}, wrap: bool = false, skip: u64 = 0 };
 
 /// A match: where it starts, and the cell it is drawn at in the view.
 pub const Cand = struct { pos: u64, row: u32, col: u32 };
@@ -56,6 +59,7 @@ pub fn candidates(b: *const Buffer, view: View, cursor: u64, c1: u21, c2: u21, b
     out.clearRetainingCapacity();
     const f1 = fold(c1);
     const f2 = fold(c2);
+    if (view.wrap) return candidatesWrapped(b, view, cursor, f1, f2, back, out, a);
     const nlines = text.lines(b);
     var row: u64 = 0;
     var l: u64 = view.top;
@@ -96,6 +100,45 @@ pub fn candidates(b: *const Buffer, view: View, cursor: u64, c1: u21, c2: u21, b
             col += text.drawCells(ch.cp, col, view.tabstop);
             i += ch.len;
         }
+    }
+}
+
+/// candidates over visual rows: a row's characters from column 0, a
+/// line's newline on its last row.
+fn candidatesWrapped(b: *const Buffer, view: View, cursor: u64, f1: u21, f2: u21, back: bool, out: *std.ArrayList(Cand), a: std.mem.Allocator) !void {
+    var r = wrap.Rows.init(a, b, view.cols, view.tabstop);
+    defer r.deinit();
+    r.hidden = view.hidden;
+    const top = @min(view.top, text.lastLine(b));
+    try r.at(@min(text.start(b, top) + view.skip, text.nul(b, top)));
+    var row: u64 = 0;
+    while (row < view.rows) : (row += 1) {
+        if (back and r.start() >= cursor) break;
+        if (back or r.end() >= cursor) {
+            const s = r.bytesOf();
+            const nl = r.lastOfLine() and r.nul < b.len();
+            var col: u64 = 0;
+            var i: usize = 0;
+            while (i <= s.len and col < view.cols) {
+                const at_end = i == s.len;
+                if (at_end and !nl) break;
+                const ch = if (at_end) Char{ .cp = '\n', .len = 1 } else decode(s, i);
+                if (fold(ch.cp) == f1) {
+                    const pos = r.start() + i;
+                    const second: ?Char = if (at_end) firstOfNext(b, pos + 1) else if (pos + ch.len < r.nul) firstOfNext(b, pos + ch.len) else if (pos + ch.len < b.len()) Char{ .cp = '\n', .len = 1 } else null;
+                    if (second) |c| if (fold(c.cp) == f2) {
+                        const end = pos + ch.len + c.len;
+                        if ((!back and pos >= cursor) or (back and end <= cursor)) {
+                            try out.append(a, .{ .pos = pos, .row = @intCast(row), .col = @intCast(col) });
+                        }
+                    };
+                }
+                if (at_end) break;
+                col += text.drawCells(ch.cp, col, view.tabstop);
+                i += ch.len;
+            }
+        }
+        if (!try r.next()) break;
     }
 }
 

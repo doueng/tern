@@ -15,13 +15,17 @@ const screen = extract((s) => {
   const status = lines[n - 2] ?? "";
   const m = status.match(/^ ?([A-Z-]+) /);
   const body = lines.slice(0, n - 2);
-  return { lines: body, mode: m ? m[1] : null, folded: body.some((l) => /\S \.\.\.\s*$/.test(l)) };
+  // A row that runs to the right edge means a line wider than the window,
+  // so the view may be scrolled right and hide a heading's stars.
+  const cols = s.grid.size.columns;
+  const wide = body.some((l) => l.replace(/\s+$/, "").length >= cols - 1);
+  return { lines: body, mode: m ? m[1] : null, folded: body.some((l) => /\S \.\.\.\s*$/.test(l)), wide };
 });
 
 // org-ellipsis follows only a line a fold can hang on: a heading, a
 // block's first line or a drawer's.
 export const ellipsisOnlyOnFoldable = always(() =>
-  screen.current.lines.every((l) => !/\S \.\.\.\s*$/.test(l) || /(^|\s)\*+ |#\+begin_|:[A-Za-z_-]+:\s+\.\.\./i.test(l)));
+  screen.current.wide || screen.current.lines.every((l) => !/\S \.\.\.\s*$/.test(l) || /(^|\s)\*+ |#\+begin_|:[A-Za-z_-]+:\s+\.\.\./i.test(l)));
 
 export const inOrg = weighted([
   [6, actions(() => [key("\t"), key("\x1b[Z"), key("za"), key("zM"), key("zR"), key("zc"), key("zo")])],

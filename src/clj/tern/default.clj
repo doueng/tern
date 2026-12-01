@@ -194,6 +194,20 @@
     (t/line-numbers! m)
     (t/message "line numbers everywhere:" (name m) "(buffers with their own keep it)")))
 
+;; Soft wrap starts off (docs/decisions.edn, 59). SPC t w toggles this
+;; buffer's, as Doom's visual-line-mode; the -global command and
+;; (t/wrap! true) in init.clj set the default for every buffer.
+
+(defcommand toggle-wrap "Soft-wrap this buffer's lines at the window edge (visual-line-mode)." []
+  (let [on (not (:wrap (t/buffer)))]
+    (t/wrap! on :local)
+    (t/message "wrap here:" (if on "on" "off"))))
+
+(defcommand toggle-wrap-global "Soft-wrap every buffer's lines at the window edge." []
+  (let [on (not (tern.core/option "wrap"))]
+    (t/wrap! on)
+    (t/message "wrap everywhere:" (if on "on" "off") "(buffers with their own keep it)")))
+
 (defcommand toggle-parinfer "Parinfer on or off in Lisp buffers." [] (t/ex! "set parinfer!"))
 
 (defcommand show-diagnostic "Show the diagnostics on this line." []
@@ -250,7 +264,8 @@
    "eng/lsp-diagnostics" "lsp-diagnostics"
    "+ghostel/toggle" "terminal"
    "projectile-switch-project" "switch-project"
-   "doom/toggle-line-numbers" "toggle-line-numbers"})
+   "doom/toggle-line-numbers" "toggle-line-numbers"
+   "visual-line-mode" "toggle-wrap"})
 
 (def rex->tern
   {:mx/describe-command "describe-command"
@@ -301,6 +316,7 @@
                     ["SPC *" "search-project-at-point"] ["SPC p p" "switch-project"] ["SPC p f" "project-find-file"]
                     ["SPC h k" "describe-key"] ["SPC h f" "describe-command"] ["SPC h v" "describe-variable"]
                     ["SPC h m" "describe-module"] ["SPC h r r" "reload-config"] ["SPC t l" "toggle-line-numbers"] ["SPC t L" "toggle-line-numbers-global"]
+                    ["SPC t w" "toggle-wrap"] ["SPC t W" "toggle-wrap-global"]
                     ["SPC t p" "toggle-parinfer"] ["SPC q q" "quit"] ["SPC q Q" "quit-force"] ["SPC c x" "show-diagnostic"]]]
     (t/bind! [:normal :visual] ks cmd))
   ;; C-h C-j C-k C-l move between windows in every mode (the person's

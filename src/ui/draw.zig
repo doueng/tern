@@ -16,6 +16,7 @@ const lex = @import("../syntax/lex.zig");
 const jump = @import("../vim/jump.zig");
 const fold = @import("../core/fold.zig");
 const org = @import("../syntax/org.zig");
+const wrap = @import("../core/wrap.zig");
 
 const gpa = std.heap.page_allocator;
 
@@ -159,6 +160,76 @@ fn scroll(ed: *Editor, w: *ed_mod.Window, text_w: u16) void {
     if (col >= w.left + text_w) w.left = col + 1 - text_w;
 }
 
+/// The rows cursor drawing and scrolling share, reset for each window.
+var rows_cur: ?wrap.Rows = null;
+
+fn wrapRows(ed: *Editor, w: *const ed_mod.Window, b: *const Buffer, width: u64) *wrap.Rows {
+    if (rows_cur == null) rows_cur = wrap.Rows.init(gpa, b, width, ed.opts.tabstop);
+    const r = &rows_cur.?;
+    r.reset(b, width, ed.opts.tabstop);
+    r.hidden = ed.hidden(w.buf);
+    return r;
+}
+
+/// Org's links show only their description off the cursor's line and
+/// outside a jump (prepLine), so rows are laid out by what shows.
+fn concealRows(r: *wrap.Rows, ed: *Editor, w: *const ed_mod.Window, b: *const Buffer, active: bool, jumping: bool) void {
+    const s = ed.slot(w.buf) orelse return;
+    if (s.lang != .org or (active and jumping)) return;
+    r.conceal = org.concealLinks;
+    if (active) r.reveal = text.lineOf(b, @min(w.cursor, b.len()));
+}
+
+/// Where the first row of a wrapped window starts: in line top, or the
+/// heading above when a fold hides top.
+fn topPos(ed: *Editor, w: *ed_mod.Window, b: *const Buffer) u64 {
+    var top = @min(w.top, text.lastLine(b));
+    if (fold.at(ed.hidden(w.buf), top)) |r| top = r.a -| 1;
+    const skip = if (w.skip_line == top) w.top_skip else 0;
+    return @min(text.start(b, top) + skip, text.nul(b, top));
+}
+
+/// With wrap on: keeps the cursor's visual row on screen, scrolloff rows
+/// from the edges, as scroll does with lines; near the end scrolloff
+/// stops at the last row. Walks at most the window's rows, a block read
+/// each (core/wrap.zig).
+fn scrollWrap(ed: *Editor, w: *ed_mod.Window, text_w: u16, jumping: bool) void {
+    const b = ed.buffer(w.buf) orelse return;
+    const h: u64 = w.h -| 1;
+    if (h == 0) return;
+    const cur = @min(w.cursor, b.len());
+    // A cursor moved into a fold opens it, as org-reveal (T262).
+    ed.foldReveal(w.buf, text.lineOf(b, cur));
+    const so: u64 = @min(ed.opts.scrolloff, (h -| 1) / 2);
+    const r = wrapRows(ed, w, b, text_w);
+    concealRows(r, ed, w, b, w == ed.win(), jumping);
+    w.left = 0;
+    r.at(cur) catch return;
+    const cur_start = r.start();
+    var after: u64 = 0;
+    while (after < so and (r.next() catch false)) after += 1;
+    const top_pos = topPos(ed, w, b);
+    var target: ?u64 = null;
+    if (top_pos > cur_start) {
+        target = so;
+    } else {
+        r.at(top_pos) catch return;
+        var d: u64 = 0;
+        while (r.start() != cur_start and d <= h) : (d += 1) {
+            if (!(r.next() catch false)) break;
+        }
+        if (r.start() != cur_start or d + 1 + after > h) target = h - 1 - after else if (d < so) target = so;
+    }
+    if (target) |t| {
+        r.at(cur) catch return;
+        var k: u64 = 0;
+        while (k < t and (r.prev() catch false)) k += 1;
+    } else r.at(top_pos) catch return;
+    w.top = r.line;
+    w.top_skip = r.start() - r.ls;
+    w.skip_line = r.line;
+}
+
 var line_buf: std.ArrayList(u8) = .empty;
 var cls_buf: std.ArrayList(lex.Class) = .empty;
 var hl_buf: std.ArrayList(u8) = .empty;
@@ -198,165 +269,306 @@ fn lexState(slot: *ed_mod.BufSlot, b: *const Buffer, l: u64) lex.State {
 
 const Sel = struct { on: bool = false, r: engine.Region = undefined };
 
+/// What drawing one window's rows needs.
+const Ctx = struct {
+    ed: *Editor,
+    slot: *ed_mod.BufSlot,
+    b: *Buffer,
+    w: *ed_mod.Window,
+    gut: u16,
+    sign_w: u16,
+    num_w: u16,
+    text_w: u16,
+    relative: bool,
+    cur_line: u64,
+    active: bool,
+    jumping: bool,
+    sel: Sel,
+    re: ?*search.Regex,
+    ts: u64,
+    hid: []const fold.Range,
+};
+
 fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
     const w = &ed.wins[wi];
     const slot = ed.slot(w.buf) orelse return;
     const b = slot.buf orelse return;
-    const ts = ed.opts.tabstop;
-    const nlines = text.lines(b);
     const num_w = ed.numberWidth(slot);
-    const relative = ed.numbers(slot).relative;
     const sign_w = ed.signWidth();
     const gut = num_w + sign_w;
     const text_w = w.w -| gut;
+    const wrapped = ed.wraps(slot);
     // Every window keeps its cursor in view, as in Vim, so one that is not
     // current still follows its cursor: a bbh transcript above its input box
     // follows what append! adds (T258).
-    scroll(ed, w, text_w);
-    const h = w.h -| 1;
-    const cur_line = text.lineOf(b, @min(w.cursor, b.len()));
-    const sel: Sel = if (active and v.isVisual()) .{ .on = true, .r = v.selection() } else .{};
+    if (wrapped) scrollWrap(ed, w, text_w, v.pending == .jump) else scroll(ed, w, text_w);
     var re: ?search.Regex = null;
     defer if (re) |*r| r.deinit();
     if (ed.opts.hlsearch and !ed.hl_off and ed.search_len > 0) {
         re = search.compile(ed.search[0..ed.search_len], ed.opts.ignorecase, ed.opts.smartcase) catch null;
     }
-    const hid = ed.hidden(w.buf);
+    var c = Ctx{
+        .ed = ed,
+        .slot = slot,
+        .b = b,
+        .w = w,
+        .gut = gut,
+        .sign_w = sign_w,
+        .num_w = num_w,
+        .text_w = text_w,
+        .relative = ed.numbers(slot).relative,
+        .cur_line = text.lineOf(b, @min(w.cursor, b.len())),
+        .active = active,
+        .jumping = v.pending == .jump,
+        .sel = if (active and v.isVisual()) .{ .on = true, .r = v.selection() } else .{},
+        .re = if (re) |*r| r else null,
+        .ts = ed.opts.tabstop,
+        .hid = ed.hidden(w.buf),
+    };
+    if (wrapped) drawRows(&c) else drawLines(&c);
+    if (active and v.pending == .jump and v.jmp.phase == .label) drawLabels(v, w, gut, text_w);
+    drawStatus(ed, v, wi, active);
+}
+
+/// Without wrap: a row per visible line, from column w.left.
+fn drawLines(c: *Ctx) void {
+    const w = c.w;
+    const b = c.b;
+    const nlines = text.lines(b);
+    const h = w.h -| 1;
     var row: u16 = 0;
     var l: u64 = w.top;
     while (row < h) : ({
         row += 1;
-        l = fold.next(hid, l);
+        l = fold.next(c.hid, l);
     }) {
         const y = w.y + row;
-        const bg = face(.bg);
         if (l >= nlines) {
-            fill(y, w.x, w.x + w.w, bg);
-            put(y, w.x + gut, .{ .cp = '~', .fg = face(.nontext), .bg = bg });
+            tilde(c, y);
             continue;
         }
-        const on_cur = l == cur_line and active and ed.opts.cursorline;
-        const line_bg = if (on_cur) face(.cursorline) else bg;
+        const line_bg = lineBg(c, l);
         fill(y, w.x, w.x + w.w, line_bg);
-        // Signs: diagnostics first, then the jj gutter.
-        if (sign_w > 0) {
-            var sign: ?struct { cp: u21, f: Face } = null;
-            for (slot.gutter.items) |g| if (g.line == l) {
-                sign = .{ .cp = if (g.kind == '-') '_' else '│', .f = switch (g.kind) {
-                    '+' => .added,
-                    '-' => .removed,
-                    else => .changed,
-                } };
-            };
-            for (slot.diags.items) |d| if (d.line == l) {
-                sign = .{ .cp = if (d.severity <= 1) '●' else '◦', .f = if (d.severity <= 1) .err else if (d.severity == 2) .warn else .info };
-            };
-            if (sign) |s| put(y, w.x, .{ .cp = s.cp, .fg = face(s.f), .bg = line_bg });
-        }
-        if (num_w > 0) {
-            var nb: [24]u8 = undefined;
-            const n = if (relative and l != cur_line) (if (l > cur_line) l - cur_line else cur_line - l) else l + 1;
-            const s = std.fmt.bufPrint(&nb, "{d}", .{n}) catch "";
-            const x0 = w.x + sign_w + (num_w - 1) -| @as(u16, @intCast(s.len));
-            _ = str(y, x0, w.x + gut, s, face(if (l == cur_line) .linenr_cur else .linenr), line_bg, false);
-        }
+        drawGutter(c, y, l, line_bg, true);
         // The text: from column w.left, as far as the window shows.
         const ls = text.start(b, l);
         const llen = text.lineLen(b, l);
         const long = llen > text.long_line_bytes;
         // A long line is read from the byte the view starts at.
         const from: u64 = if (long) @min(w.left, llen) else 0;
-        const want: u64 = if (long) @as(u64, text_w) * 4 + 8 else llen;
-        const n = @min(llen - from, want);
-        line_buf.resize(gpa, n) catch return;
-        const s = b.read(ls + from, line_buf.items[0..n]);
-        const st: lex.State = if (!long and slot.lang != .text) lexState(slot, b, l) else 0;
-        cls_buf.resize(gpa, s.len) catch return;
-        if (!long and slot.lang != .text) {
-            const next = lex.line(slot.lang, s, st, cls_buf.items);
-            if (slot.lex.items.len > l + 1) {
-                if (slot.lex.items[l + 1] != next and slot.lex_valid > l) slot.lex_valid = l + 1;
-                slot.lex.items[l + 1] = next;
-            }
-        } else @memset(cls_buf.items, .text);
-        // Search matches on this line.
-        hl_buf.resize(gpa, s.len) catch return;
-        @memset(hl_buf.items, 0);
-        if (re) |*r| {
-            var at: usize = 0;
-            var guard: usize = 0;
-            while (r.find(s, at)) |m| : (guard += 1) {
-                if (guard > 1000) break;
-                @memset(hl_buf.items[m[0]..m[1]], 1);
-                at = if (m[1] > m[0]) m[1] else m[1] + 1;
-                if (at > s.len) break;
-            }
-        }
-        for (slot.diags.items) |d| if (d.line <= l and l <= d.end_line) {
-            const a = if (d.line == l) @min(d.col, s.len) else 0;
-            const z = if (d.end_line == l) @min(@max(d.end_col, a + 1), s.len) else s.len;
-            for (hl_buf.items[a..z]) |*x| x.* |= 2;
-        };
-        // Org links show only their description, as org-link-descriptive,
-        // except on the cursor's line and during a jump, whose labels
-        // count raw columns (Vim's conceallevel 2, T262).
-        if (slot.lang == .org and !long and !(active and (l == cur_line or v.pending == .jump))) org.concealLinks(s, hl_buf.items);
-        var img: ?ed_mod.ImageMark = null;
-        for (slot.images.items) |m| if (m.line == l) {
-            img = m;
-        };
+        const want: u64 = if (long) @as(u64, c.text_w) * 4 + 8 else llen;
+        const s = prepLine(c, l, ls, llen, from, @min(llen - from, want)) orelse return;
         var img_col: u16 = 0;
-        var col: u64 = if (long) w.left else 0;
-        var i: usize = 0;
-        while (i < s.len) {
-            const ch = std.unicode.utf8Decode(s[i..@min(i + text.seqLen(s[i]), s.len)]) catch s[i];
-            const blen: usize = @min(text.seqLen(s[i]), s.len - i);
-            if (hl_buf.items[i] & 4 != 0) {
-                i += @max(blen, 1);
-                continue;
-            }
-            const cw: u64 = text.drawCells(ch, col, ts);
-            if (col >= w.left + text_w) break;
-            const pos = ls + from + i;
-            var fg = face(classFace(cls_buf.items[i]));
-            var cbg = line_bg;
-            if (hl_buf.items[i] & 1 != 0) cbg = face(.search);
-            if (sel.on and inSel(sel.r, b, pos, l, col, ts)) cbg = face(.visual);
-            const style = classStyle(cls_buf.items[i]);
-            const under = hl_buf.items[i] & 2 != 0 or style.under;
-            if (ch == '\t' or ch < 0x20) fg = face(.nontext);
-            var k: u64 = 0;
-            while (k < @max(cw, 1)) : (k += 1) {
-                const cc = col + k;
-                if (cc < w.left or cc >= w.left + text_w) continue;
-                const x: u16 = w.x + gut + @as(u16, @intCast(cc - w.left));
-                const glyph: u21 = if (ch == '\t') (if (ed.opts.list and k == 0) '›' else ' ') else if (ch < 0x20) '?' else if (k == 0) ch else ' ';
-                if (img != null and ch == img_placeholder) {
-                    put(y, x, .{ .cp = ch, .fg = @intCast(img.?.id & 0xffffff), .bg = cbg, .img_row = img.?.row + 1, .img_col = img_col });
-                } else put(y, x, .{ .cp = glyph, .fg = fg, .bg = cbg, .under = under, .bold = style.bold, .italic = style.italic, .strike = style.strike, .cont = k > 0 and cw == 2 and ch != '\t' });
-            }
-            if (ch == img_placeholder) img_col += 1;
-            col += @max(cw, 1);
-            i += @max(blen, 1);
-        }
-        // A closed fold shows org-ellipsis after its line.
-        if (fold.at(hid, l + 1)) |r| if (r.a == l + 1 and col >= w.left) {
-            var x: u64 = col - w.left + 1;
-            for ("...") |c| {
-                if (x < text_w) put(y, w.x + gut + @as(u16, @intCast(x)), .{ .cp = c, .fg = face(.comment), .bg = line_bg });
-                x += 1;
-            }
-        };
+        const col = drawChars(c, y, s, 0, s.len, ls + from, l, if (long) w.left else 0, w.left, line_bg, imageOf(c, l), &img_col);
+        foldEllipsis(c, y, l, col, w.left, line_bg);
         // A selection that includes the newline shows one cell past it.
-        if (sel.on and sel.r.kind != .block and !long) {
-            const nulpos = ls + llen;
-            if (nulpos >= sel.r.from and nulpos < sel.r.to and col >= w.left and col < w.left + text_w) {
-                put(y, w.x + gut + @as(u16, @intCast(col - w.left)), .{ .bg = face(.visual) });
-            }
+        if (!long) newlineSel(c, y, ls + llen, col, w.left);
+    }
+}
+
+/// With wrap: rows of each visible line no wider than the text area, from
+/// the row at w.top_skip in line w.top (core/wrap.zig). The cursor's cell
+/// is left in w.cell_y and w.cell_x.
+fn drawRows(c: *Ctx) void {
+    const w = c.w;
+    const b = c.b;
+    const h = w.h -| 1;
+    const r = wrapRows(c.ed, w, b, c.text_w);
+    concealRows(r, c.ed, w, b, c.active, c.jumping);
+    r.at(topPos(c.ed, w, b)) catch return;
+    const cur = @min(w.cursor, b.len());
+    w.cell_y = w.y;
+    w.cell_x = w.x + c.gut;
+    var loaded: ?u64 = null;
+    var from: u64 = 0;
+    var s: []const u8 = &.{};
+    var img: ?ed_mod.ImageMark = null;
+    var img_col: u16 = 0;
+    var more = true;
+    var row: u16 = 0;
+    while (row < h) : (row += 1) {
+        const y = w.y + row;
+        if (!more) {
+            tilde(c, y);
+            continue;
+        }
+        const l = r.line;
+        const llen = r.nul - r.ls;
+        const long = llen > text.long_line_bytes;
+        // A line is read once for all its rows; a long one a block at a time.
+        if (loaded != l or (long and from != r.bs - r.ls)) {
+            from = if (long) r.bs - r.ls else 0;
+            s = prepLine(c, l, r.ls, llen, from, if (long) r.be - r.bs else llen) orelse return;
+            img = imageOf(c, l);
+            img_col = 0;
+            loaded = l;
+        }
+        const line_bg = lineBg(c, l);
+        fill(y, w.x, w.x + w.w, line_bg);
+        drawGutter(c, y, l, line_bg, r.firstOfLine());
+        const base = r.ls + from;
+        const col = drawChars(c, y, s, @intCast(r.start() - base), @intCast(r.end() - base), base, l, 0, 0, line_bg, img, &img_col);
+        if (r.holds(cur)) {
+            w.cell_y = y;
+            w.cell_x = w.x + c.gut + @as(u16, @intCast(@min(r.colOf(cur), c.text_w -| 1)));
+        }
+        if (r.lastOfLine()) {
+            foldEllipsis(c, y, l, col, 0, line_bg);
+            if (!long) newlineSel(c, y, r.nul, col, 0);
+        }
+        more = r.next() catch false;
+    }
+}
+
+fn tilde(c: *const Ctx, y: u16) void {
+    fill(y, c.w.x, c.w.x + c.w.w, face(.bg));
+    put(y, c.w.x + c.gut, .{ .cp = '~', .fg = face(.nontext), .bg = face(.bg) });
+}
+
+fn lineBg(c: *const Ctx, l: u64) Rgb {
+    return if (l == c.cur_line and c.active and c.ed.opts.cursorline) face(.cursorline) else face(.bg);
+}
+
+fn imageOf(c: *const Ctx, l: u64) ?ed_mod.ImageMark {
+    var img: ?ed_mod.ImageMark = null;
+    for (c.slot.images.items) |m| if (m.line == l) {
+        img = m;
+    };
+    return img;
+}
+
+/// Signs (diagnostics first, then the jj gutter) and, when number, the
+/// line's number; a wrapped line's later rows leave the gutter blank.
+fn drawGutter(c: *const Ctx, y: u16, l: u64, line_bg: Rgb, number: bool) void {
+    const w = c.w;
+    if (c.sign_w > 0 and number) {
+        var sign: ?struct { cp: u21, f: Face } = null;
+        for (c.slot.gutter.items) |g| if (g.line == l) {
+            sign = .{ .cp = if (g.kind == '-') '_' else '│', .f = switch (g.kind) {
+                '+' => .added,
+                '-' => .removed,
+                else => .changed,
+            } };
+        };
+        for (c.slot.diags.items) |d| if (d.line == l) {
+            sign = .{ .cp = if (d.severity <= 1) '●' else '◦', .f = if (d.severity <= 1) .err else if (d.severity == 2) .warn else .info };
+        };
+        if (sign) |s| put(y, w.x, .{ .cp = s.cp, .fg = face(s.f), .bg = line_bg });
+    }
+    if (c.num_w > 0 and number) {
+        var nb: [24]u8 = undefined;
+        const cl = c.cur_line;
+        const n = if (c.relative and l != cl) (if (l > cl) l - cl else cl - l) else l + 1;
+        const s = std.fmt.bufPrint(&nb, "{d}", .{n}) catch "";
+        const x0 = w.x + c.sign_w + (c.num_w - 1) -| @as(u16, @intCast(s.len));
+        _ = str(y, x0, w.x + c.gut, s, face(if (l == cl) .linenr_cur else .linenr), line_bg, false);
+    }
+}
+
+/// Reads n bytes of line l from byte from into line_buf, its classes into
+/// cls_buf (lexed when the line is short), and into hl_buf search matches
+/// (1), diagnostics (2) and concealed Org link text (4).
+fn prepLine(c: *Ctx, l: u64, ls: u64, llen: u64, from: u64, n: u64) ?[]const u8 {
+    const slot = c.slot;
+    const b = c.b;
+    const long = llen > text.long_line_bytes;
+    line_buf.resize(gpa, @intCast(n)) catch return null;
+    const s = b.read(ls + from, line_buf.items[0..@intCast(n)]);
+    const st: lex.State = if (!long and slot.lang != .text) lexState(slot, b, l) else 0;
+    cls_buf.resize(gpa, s.len) catch return null;
+    if (!long and slot.lang != .text) {
+        const next = lex.line(slot.lang, s, st, cls_buf.items);
+        if (slot.lex.items.len > l + 1) {
+            if (slot.lex.items[l + 1] != next and slot.lex_valid > l) slot.lex_valid = l + 1;
+            slot.lex.items[l + 1] = next;
+        }
+    } else @memset(cls_buf.items, .text);
+    // Search matches on this line.
+    hl_buf.resize(gpa, s.len) catch return null;
+    @memset(hl_buf.items, 0);
+    if (c.re) |r| {
+        var at: usize = 0;
+        var guard: usize = 0;
+        while (r.find(s, at)) |m| : (guard += 1) {
+            if (guard > 1000) break;
+            @memset(hl_buf.items[m[0]..m[1]], 1);
+            at = if (m[1] > m[0]) m[1] else m[1] + 1;
+            if (at > s.len) break;
         }
     }
-    if (active and v.pending == .jump and v.jmp.phase == .label) drawLabels(v, w, gut, text_w);
-    drawStatus(ed, v, wi, active);
+    for (slot.diags.items) |d| if (d.line <= l and l <= d.end_line) {
+        const a = if (d.line == l) @min(d.col, s.len) else 0;
+        const z = if (d.end_line == l) @min(@max(d.end_col, a + 1), s.len) else s.len;
+        for (hl_buf.items[a..z]) |*x| x.* |= 2;
+    };
+    // Org links show only their description, as org-link-descriptive,
+    // except on the cursor's line and during a jump, whose labels
+    // count raw columns (Vim's conceallevel 2, T262).
+    if (slot.lang == .org and !long and !(c.active and (l == c.cur_line or c.jumping))) org.concealLinks(s, hl_buf.items);
+    return s;
+}
+
+/// Draws s[from_i..to_i], bytes of line l with s[0] at buffer position
+/// base, at row y from display column col0, showing columns [left, left +
+/// text_w). Returns the column after the last one drawn.
+fn drawChars(c: *const Ctx, y: u16, s: []const u8, from_i: usize, to_i: usize, base: u64, l: u64, col0: u64, left: u64, line_bg: Rgb, img: ?ed_mod.ImageMark, img_col: *u16) u64 {
+    const w = c.w;
+    const ts = c.ts;
+    var col = col0;
+    var i = from_i;
+    const end = @min(to_i, s.len);
+    while (i < end) {
+        const ch = std.unicode.utf8Decode(s[i..@min(i + text.seqLen(s[i]), s.len)]) catch s[i];
+        const blen: usize = @min(text.seqLen(s[i]), s.len - i);
+        if (hl_buf.items[i] & 4 != 0) {
+            i += @max(blen, 1);
+            continue;
+        }
+        const cw: u64 = text.drawCells(ch, col, ts);
+        if (col >= left + c.text_w) break;
+        const pos = base + i;
+        var fg = face(classFace(cls_buf.items[i]));
+        var cbg = line_bg;
+        if (hl_buf.items[i] & 1 != 0) cbg = face(.search);
+        if (c.sel.on and inSel(c.sel.r, c.b, pos, l, col, ts)) cbg = face(.visual);
+        const style = classStyle(cls_buf.items[i]);
+        const under = hl_buf.items[i] & 2 != 0 or style.under;
+        if (ch == '\t' or ch < 0x20) fg = face(.nontext);
+        var k: u64 = 0;
+        while (k < @max(cw, 1)) : (k += 1) {
+            const cc = col + k;
+            if (cc < left or cc >= left + c.text_w) continue;
+            const x: u16 = w.x + c.gut + @as(u16, @intCast(cc - left));
+            const glyph: u21 = if (ch == '\t') (if (c.ed.opts.list and k == 0) '›' else ' ') else if (ch < 0x20) '?' else if (k == 0) ch else ' ';
+            if (img != null and ch == img_placeholder) {
+                put(y, x, .{ .cp = ch, .fg = @intCast(img.?.id & 0xffffff), .bg = cbg, .img_row = img.?.row + 1, .img_col = img_col.* });
+            } else put(y, x, .{ .cp = glyph, .fg = fg, .bg = cbg, .under = under, .bold = style.bold, .italic = style.italic, .strike = style.strike, .cont = k > 0 and cw == 2 and ch != '\t' });
+        }
+        if (ch == img_placeholder) img_col.* += 1;
+        col += @max(cw, 1);
+        i += @max(blen, 1);
+    }
+    return col;
+}
+
+/// A closed fold shows org-ellipsis after its line.
+fn foldEllipsis(c: *const Ctx, y: u16, l: u64, col: u64, left: u64, line_bg: Rgb) void {
+    if (fold.at(c.hid, l + 1)) |r| if (r.a == l + 1 and col >= left) {
+        var x: u64 = col - left + 1;
+        for ("...") |ch| {
+            if (x < c.text_w) put(y, c.w.x + c.gut + @as(u16, @intCast(x)), .{ .cp = ch, .fg = face(.comment), .bg = line_bg });
+            x += 1;
+        }
+    };
+}
+
+/// A selection that includes the newline at nulpos shows one cell past it.
+fn newlineSel(c: *const Ctx, y: u16, nulpos: u64, col: u64, left: u64) void {
+    const sel = c.sel;
+    if (!sel.on or sel.r.kind == .block) return;
+    if (nulpos >= sel.r.from and nulpos < sel.r.to and col >= left and col < left + c.text_w) {
+        put(y, c.w.x + c.gut + @as(u16, @intCast(col - left)), .{ .bg = face(.visual) });
+    }
 }
 
 /// The jump's labels over the text, avy's at-full style: what is left of
@@ -542,8 +754,9 @@ pub fn frame(ed: *Editor, v: *Vim) void {
     const gut = ed.gutter(ed.curSlot());
     const long = text.lineLen(b, line) > text.long_line_bytes;
     const col = if (long) w.cursor - text.start(b, line) else text.column(b, @min(w.cursor, b.len()), ts);
-    var cy: u16 = w.y + @as(u16, @intCast(@min(fold.count(ed.hidden(w.buf), w.top, line), w.h -| 1)));
-    var cx: u16 = w.x + gut + @as(u16, @intCast(@min(col -| w.left, w.w)));
+    const wrapped = ed.wraps(ed.curSlot());
+    var cy: u16 = if (wrapped) w.cell_y else w.y + @as(u16, @intCast(@min(fold.count(ed.hidden(w.buf), w.top, line), w.h -| 1)));
+    var cx: u16 = if (wrapped) w.cell_x else w.x + gut + @as(u16, @intCast(@min(col -| w.left, w.w)));
     const bottom = drawBottom(ed, v);
     drawPopup(ed, cy, cx);
     if (bottom) |x| {

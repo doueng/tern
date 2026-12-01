@@ -77,6 +77,9 @@ pub const BufSlot = struct {
     /// generation in hidden_key (T262).
     hidden: std.ArrayList(fold.Range) = .empty,
     hidden_key: [2]u64 = .{ std.math.maxInt(u64), 0 },
+    /// This buffer's own soft wrap (:setlocal wrap, SPC t w); null follows
+    /// the global option.
+    wrap: ?bool = null,
 };
 
 /// The line numbers a buffer shows: its own setting, else the global one.
@@ -98,6 +101,17 @@ pub const Window = struct {
     curswant: u64 = 0,
     top: u64 = 0,
     left: u64 = 0,
+    /// With wrap on: the byte offset in line top of the first row drawn,
+    /// valid while skip_line == top (code that sets top alone resets it).
+    top_skip: u64 = 0,
+    skip_line: u64 = 0,
+    /// With wrap on: the column j and k aim for on a visual row, while
+    /// the cursor stays at vwant_at, where the last of them left it.
+    vwant: u64 = 0,
+    vwant_at: u64 = std.math.maxInt(u64),
+    /// The cursor's cell, set by drawing when wrap is on.
+    cell_y: u16 = 0,
+    cell_x: u16 = 0,
     // Set by layout before each draw.
     x: u16 = 0,
     y: u16 = 0,
@@ -155,6 +169,9 @@ pub const Options = struct {
     clipboard: bool = false,
     wrapscan: bool = true,
     signcolumn: bool = true,
+    /// Soft wrap at the window's edge on word boundaries, display only
+    /// (core/wrap.zig). Off by default (docs/decisions.edn, 59).
+    wrap: bool = false,
 };
 
 pub const Popup = struct {
@@ -249,6 +266,7 @@ pub const Editor = struct {
         s.last_cursor = 0;
         s.number = null;
         s.relativenumber = null;
+        s.wrap = null;
         return .{ .slot = i, .gen = s.gen };
     }
 
@@ -347,6 +365,11 @@ pub const Editor = struct {
 
     /// Columns of a window showing s taken by line numbers, a space after
     /// them, and the sign column, before the text starts.
+    /// Whether a buffer's lines wrap: its own setting, else the global one.
+    pub fn wraps(ed: *const Editor, s: *const BufSlot) bool {
+        return s.wrap orelse ed.opts.wrap;
+    }
+
     pub fn numberWidth(ed: *const Editor, s: *const BufSlot) u16 {
         const n = ed.numbers(s);
         if (!n.number and !n.relative) return 0;
