@@ -719,8 +719,11 @@
     (draw-transcript! name)
     (t/ex! "only")
     (tern.core/show-buffer! (handle-of name))
-    ;; At the end, so it follows what comes.
+    ;; At the end, so it follows what comes (append! keeps a window there
+    ;; at the end, and leaves one scrolled up where it is).
     (tern.core/set-cursor! (tern.core/buf-len))
+    ;; The input box under it, as a chat's; i, a or C-n go there.
+    (compose! {:kind :say :to target} {:focus false})
     (t/every! ::tail 500 tail-all!)
     name))
 
@@ -773,28 +776,43 @@
   (let [{:keys [conv title target]} (get @transcripts (:name (t/buffer)))]
     (when conv (open-transcript! conv title target))))
 
-;;; The composer: a small buffer under the view; C-n sends.
+;;; The composer: a box of compose-rows under the view, as a chat's input
+;;; (T258); C-n sends.
 
 (def compose-buf "*bbh write*")
+(def compose-rows "The composer's height, its mode line included." 6)
 (defonce composing (atom nil))
+
+(defn- same-target? [a b]
+  (= (select-keys a [:kind :to :thread :ask]) (select-keys b [:kind :to :thread :ask])))
 
 (defn compose!
   "Write to TARGET: {:kind :say} to the Router or a thread's Worker,
-  {:kind :answer :thread :ask}, {:kind :note :thread}."
-  [{:keys [kind thread ask text] :as target}]
-  (reset! composing target)
-  (when-not (window-of compose-buf)
-    (t/ex! "split"))
-  (tern.core/scratch! compose-buf (or text ""))
-  (tern.core/readonly! false)
-  (tern.core/set-lang! "markdown")
+  {:kind :answer :thread :ask}, {:kind :note :thread}. The composer is a
+  box at the bottom of the current window, as a chat's input; what it holds
+  stays while the target does. With :focus false it shows without taking
+  the cursor, as when a transcript opens."
+  [{:keys [kind thread ask text] :as target} & [{:keys [focus] :or {focus true}}]]
+  (let [keep? (and (nil? text) (handle-of compose-buf) (same-target? target @composing))
+        back (tern.core/window)]
+    (reset! composing target)
+    (if-let [w (window-of compose-buf)]
+      (tern.core/select-window! (:index w))
+      (tern.core/split-below! compose-rows))
+    (if keep?
+      (tern.core/show-buffer! (handle-of compose-buf))
+      (tern.core/scratch! compose-buf (or text "")))
+    (tern.core/readonly! false)
+    (tern.core/set-lang! "markdown")
+    (if focus
+      (do (tern.core/set-cursor! (tern.core/buf-len))
+          (when-not (= :insert (tern.core/mode)) (t/keys! "A")))
+      (tern.core/select-window! back)))
   (t/message (case kind
                :say (if (= :router (:to target)) "To the Router: C-n sends, C-c C-k discards"
                         (str "To " (:to target) "'s Worker: C-n sends, C-c C-k discards"))
                :answer (str "Answer " thread " " ask ": C-n sends, C-c C-c keeps it as a draft, C-c C-k discards")
-               :note (str thread "'s note: C-n sends with the picks, C-c C-c keeps it, C-c C-k discards")))
-  (tern.core/set-cursor! (tern.core/buf-len))
-  (t/keys! "A"))
+               :note (str thread "'s note: C-n sends with the picks, C-c C-c keeps it, C-c C-k discards"))))
 
 (defn- composed-text []
   (if-let [h (handle-of compose-buf)]
@@ -811,6 +829,11 @@
       (tern.core/select-window! (:index w))
       (t/ex! "close"))
     (tern.core/kill-buffer! h)))
+
+(defn- chat?
+  "A transcript shows, so the composer is its input box and stays."
+  []
+  (some window-of (keys @transcripts)))
 
 (defn say!
   "TEXT to the Router, or about thread TO to its Worker (the controller
@@ -837,7 +860,10 @@
       (nil? kind) (t/message "nothing to send")
       (and (= :say kind) (str/blank? text)) (t/message "write something first")
       :else
-      (do (close-composer!)
+      (do (if (and (= :say kind) (chat?))
+            ;; As a chat: the box empties and keeps the cursor for what comes next.
+            (tern.core/scratch! compose-buf "")
+            (close-composer!))
           (case kind
             :say (async! #(say! text to) #(t/message (sent-message %)))
             :answer (act! #(do ((pane 'answer!) thread ask text) ((pane 'send!) thread)) (str "sent " thread))
@@ -852,8 +878,8 @@
       :note (act! #((pane 'note!) thread text) (str "kept as " thread "'s note"))
       (t/message "discarded: only answers and notes keep a draft"))))
 
-(defcommand bbh-compose-discard "Close the composer without sending (C-c C-k)." []
-  (close-composer!)
+(defcommand bbh-compose-discard "Close the composer without sending (C-c C-k); under a transcript, empty it." []
+  (if (chat?) (tern.core/scratch! compose-buf "") (close-composer!))
   (t/message "discarded"))
 
 (defcommand bbh-write "Write to this view's Router or Worker; C-n sends." []

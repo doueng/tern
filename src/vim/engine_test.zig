@@ -161,6 +161,48 @@ test "property: a jump lands on the match its label names; d with it deletes thr
     }
 }
 
+// The bbh composer's box (T258): split-below keeps the new window at the
+// bottom, its height fixed as the screen resizes, and a close gives the
+// rest back.
+test "splitBelow: a fixed box under the window, through resizes and close" {
+    const ed = try gpa.create(Editor);
+    defer gpa.destroy(ed);
+    ed.* = .{};
+    try ed.init();
+    const top = ed.cur;
+    try ed.splitBelow(6);
+    const box = ed.cur;
+    try std.testing.expect(box != top);
+    ed.arrange();
+    // 24 rows, the last the command line: 17 above, 6 in the box.
+    try std.testing.expectEqual(@as(u16, 0), ed.wins[top].y);
+    try std.testing.expectEqual(@as(u16, 17), ed.wins[top].h);
+    try std.testing.expectEqual(@as(u16, 17), ed.wins[box].y);
+    try std.testing.expectEqual(@as(u16, 6), ed.wins[box].h);
+    ed.rows = 60;
+    ed.arrange();
+    try std.testing.expectEqual(@as(u16, 53), ed.wins[top].h);
+    try std.testing.expectEqual(@as(u16, 6), ed.wins[box].h);
+    try std.testing.expectEqual(@as(u16, 59), ed.wins[box].y + ed.wins[box].h);
+    // A screen too small for both keeps two rows above.
+    ed.rows = 7;
+    ed.arrange();
+    try std.testing.expectEqual(@as(u16, 2), ed.wins[top].h);
+    try std.testing.expectEqual(@as(u16, 4), ed.wins[box].h);
+    // A plain split above the box halves only the window it splits.
+    ed.rows = 24;
+    ed.cur = top;
+    try ed.split(.rows);
+    ed.arrange();
+    try std.testing.expectEqual(@as(u16, 6), ed.wins[box].h);
+    try std.testing.expectEqual(@as(u16, 17), ed.wins[ed.cur].h + ed.wins[top].h);
+    try std.testing.expect(ed.closeWindow());
+    ed.cur = box;
+    try std.testing.expect(ed.closeWindow());
+    ed.arrange();
+    try std.testing.expectEqual(@as(u16, 23), ed.wins[ed.cur].h);
+}
+
 test "ex substitute and global" {
     try check("foo bar foo\nfoo\n", ":%s/foo/x/g<CR>", "{\"lines\":[\"x bar x\",\"x\"],\"line\":2,\"col\":0,\"mode\":\"normal\"}");
     try check("a1\nb\na2\n", ":g/a/d<CR>", "{\"lines\":[\"b\"],\"line\":1,\"col\":0,\"mode\":\"normal\"}");

@@ -595,7 +595,10 @@ fn termWrite(args: []Value) E!Value {
     return .nil;
 }
 
-/// (windows): each window as {:index :buffer :cursor :w :h}, in slot order.
+/// (windows): each window as {:index :buffer :cursor :w :h :y :top :line
+/// :last}, in slot order: :top its first line shown, :line the cursor's,
+/// :last its buffer's last line (0-based), so a test can tell whether it
+/// shows the end.
 fn windowList(args: []Value) E!Value {
     try arity(args, 0, "windows");
     var vs: [ed_mod.wins_max]Value = undefined;
@@ -607,10 +610,24 @@ fn windowList(args: []Value) E!Value {
             try api.ns.kw("cursor"), fixV(w.cursor),
             try api.ns.kw("w"),      fixV(w.w),
             try api.ns.kw("h"),      fixV(w.h),
+            try api.ns.kw("y"),      fixV(w.y),
+            try api.ns.kw("top"),    fixV(w.top),
+            try api.ns.kw("line"),   if (ed.buffer(w.buf)) |b| fixV(text.lineOf(b, @min(w.cursor, b.len()))) else .nil,
+            try api.ns.kw("last"),   if (ed.buffer(w.buf)) |b| fixV(text.lastLine(b)) else .nil,
         }, false);
         n += 1;
     };
     return api.coll.vectorFrom(vs[0..n]);
+}
+
+/// (split-below! rows): the current window split with a new one under
+/// it, rows high (mode line included) as the screen resizes; the new one is
+/// current and shows the same buffer. A chat's input box (T258).
+fn splitBelow(args: []Value) E!Value {
+    try arity(args, 1, "split-below!");
+    const rows = try uint(args[0], "split-below!");
+    ed.splitBelow(@intCast(@min(rows, 1000))) catch return fail("split-below!: too many windows", .{});
+    return .nil;
 }
 
 /// (select-window! i): window i becomes the current one.
@@ -792,6 +809,7 @@ const entries = [_]Entry{
     .{ .name = "set-lang!", .f = setLang },
     .{ .name = "windows", .f = windowList },
     .{ .name = "select-window!", .f = selectWindow },
+    .{ .name = "split-below!", .f = splitBelow },
     .{ .name = "diags-here", .f = diagsAt },
     .{ .name = "deadline!", .f = deadline },
     .{ .name = "leave-terminal!", .f = leaveTerminal },

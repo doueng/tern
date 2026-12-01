@@ -113,6 +113,10 @@ pub const LayoutNode = struct {
     b: u16 = 0,
     parent: u16 = none16,
     used: bool = false,
+    /// Rows split: b keeps this many rows (its mode line included) and a
+    /// takes the rest, as a chat's input under its conversation (T258);
+    /// 0 halves them.
+    fixed: u16 = 0,
 };
 pub const none16 = std.math.maxInt(u16);
 
@@ -408,7 +412,21 @@ pub const Editor = struct {
         ed.layout[leaf].kind = kind;
         ed.layout[leaf].a = a;
         ed.layout[leaf].b = b;
+        ed.layout[leaf].fixed = 0;
         ed.cur = wi;
+    }
+
+    /// Splits the current window into rows with the new one below it,
+    /// `rows` high (mode line included) however the screen resizes; the
+    /// window above keeps the rest. The new window is current.
+    pub fn splitBelow(ed: *Editor, rows: u16) !void {
+        try ed.split(.rows);
+        const leaf = ed.layout[ed.leafOf(ed.cur)].parent;
+        const p = &ed.layout[leaf];
+        const top = p.a;
+        p.a = p.b;
+        p.b = top;
+        p.fixed = @max(rows, 2);
     }
 
     pub fn windowCount(ed: *Editor) usize {
@@ -431,6 +449,7 @@ pub const Editor = struct {
         p.win = s.win;
         p.a = s.a;
         p.b = s.b;
+        p.fixed = s.fixed;
         if (s.kind != .leaf) {
             ed.layout[s.a].parent = parent;
             ed.layout[s.b].parent = parent;
@@ -471,7 +490,7 @@ pub const Editor = struct {
                 win_.h = @max(h, 2);
             },
             .rows => {
-                const top = h / 2;
+                const top = if (node.fixed > 0) h -| @min(node.fixed, h -| 2) else h / 2;
                 ed.place(node.a, x, y, w, top, depth + 1);
                 ed.place(node.b, x, y + top, w, h - top, depth + 1);
             },

@@ -112,8 +112,10 @@ fn scroll(ed: *Editor, w: *ed_mod.Window, text_w: u16) void {
     const line = text.lineOf(b, @min(w.cursor, b.len()));
     const so: u64 = @min(ed.opts.scrolloff, (h -| 1) / 2);
     if (line < w.top + so) w.top = line -| so;
-    if (line + so >= w.top + h) w.top = line + so + 1 -| h;
     const last = text.lastLine(b);
+    // scrolloff near the end stops at the last line, as in Vim, so a view
+    // that follows its end (a transcript) shows no empty rows under it.
+    if (line + so >= w.top + h) w.top = @min(line + so + 1 -| h, (last + 1) -| h);
     if (w.top > last) w.top = last;
     const col = if (text.lineLen(b, line) > text.long_line_bytes) w.cursor - text.start(b, line) else text.column(b, @min(w.cursor, b.len()), ed.opts.tabstop);
     if (col < w.left) w.left = col;
@@ -170,7 +172,10 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
     const sign_w = ed.signWidth();
     const gut = num_w + sign_w;
     const text_w = w.w -| gut;
-    if (active) scroll(ed, w, text_w);
+    // Every window keeps its cursor in view, as in Vim, so one that is not
+    // current still follows its cursor: a bbh transcript above its input box
+    // follows what append! adds (T258).
+    scroll(ed, w, text_w);
     const h = w.h -| 1;
     const cur_line = text.lineOf(b, @min(w.cursor, b.len()));
     const sel: Sel = if (active and v.isVisual()) .{ .on = true, .r = v.selection() } else .{};
