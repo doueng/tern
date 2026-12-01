@@ -50,13 +50,15 @@
 
 (defn async!
   "F on another fiber, then (DONE result) on the main loop; a failure is a
-  message, not a stopped editor."
+  message, not a stopped editor, after (FAILED) when given."
   ([f] (async! f (fn [_])))
-  ([f done]
+  ([f done] (async! f done nil))
+  ([f done failed]
    (future
      (try (let [r (f)] (t/post! #(done r)))
           (catch Throwable e
-            (t/post! #(t/error-message (str "bbh: " (or (ex-message e) e)))))))))
+            (t/post! #(do (when failed (failed))
+                          (t/error-message (str "bbh: " (or (ex-message e) e))))))))))
 
 (defn act!
   "F, a call to bbh, then MSG and a reload of the Inbox."
@@ -865,7 +867,10 @@
             (tern.core/scratch! compose-buf "")
             (close-composer!))
           (case kind
-            :say (async! #(say! text to) #(t/message (sent-message %)))
+            ;; A refused message goes back into the box, unless something was typed since.
+            :say (async! #(say! text to) #(t/message (sent-message %))
+                         #(when-let [h (handle-of compose-buf)]
+                            (when (str/blank? (composed-text)) (tern.core/set-text! h text))))
             :answer (act! #(do ((pane 'answer!) thread ask text) ((pane 'send!) thread)) (str "sent " thread))
             :note (act! #(do ((pane 'note!) thread text) ((pane 'send!) thread)) (str "sent " thread)))))))
 
@@ -994,7 +999,9 @@
    ["S-TAB" "bbh-inbox-fold-all"] ["n" "bbh-inbox-note"] ["q" "bbh-inbox-quit"]])
 
 (def list-keys
-  [["j" "bbh-threads-next"] ["k" "bbh-threads-previous"] ["n" "bbh-threads-next"] ["p" "bbh-threads-previous"]
+  ;; The list's header names 1-9, . and s, so they act on the selected thread's newest ask here too (T265).
+  [["." "bbh-inbox-pick-recommended"] ["s" "bbh-inbox-send"]
+   ["j" "bbh-threads-next"] ["k" "bbh-threads-previous"] ["n" "bbh-threads-next"] ["p" "bbh-threads-previous"]
    ["<down>" "bbh-threads-next"] ["<up>" "bbh-threads-previous"]
    ["] t" "bbh-inbox-next-waiting"] ["[ t" "bbh-inbox-previous-waiting"] ["o" "bbh-inbox-other-pane"]
    ["TAB" "bbh-inbox-other-pane"] ["i" "bbh-inbox-answer"] ["RET" "bbh-inbox-ret"] ["A" "bbh-inbox-approve"]
@@ -1023,7 +1030,7 @@
           [k c] inbox-keys]
     (t/bind! [:buffer b] k c))
   (doseq [n (range 1 10)
-          b [outline-buf thread-buf]]
+          b [outline-buf thread-buf list-buf]]
     (t/bind! [:buffer b] (str n) (str "bbh-inbox-pick-" n)))
   (doseq [[k c] list-keys] (t/bind! [:buffer list-buf] k c))
   (doseq [[k c] [["C-n" "bbh-compose-send"] ["C-c C-c" "bbh-compose-keep"] ["C-c C-k" "bbh-compose-discard"]]]
