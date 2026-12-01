@@ -203,10 +203,12 @@ pub const Store = struct {
         return .{ .block = @intCast(bi), .start = @intCast(start) };
     }
 
-    /// Whether p ends exactly where the add buffer will write next, so
-    /// typing after it can grow p instead of adding a piece.
-    pub fn atTail(s: *const Store, p: Piece) bool {
-        return p.block == s.blocks.items.len - 1 and p.block != 0 and p.start + p.len == s.used;
+    /// Whether p ends exactly where the add buffer will write next n
+    /// bytes, so typing them after it can grow p instead of adding a piece.
+    /// Not when they do not fit: append would start a new block (T265).
+    pub fn atTail(s: *const Store, p: Piece, n: usize) bool {
+        const last = s.blocks.items.len - 1;
+        return p.block == last and p.block != 0 and p.start + p.len == s.used and s.used + n <= s.blocks.items[last].len;
     }
 };
 
@@ -341,7 +343,7 @@ pub const Tree = struct {
             for (node.kids.pieces[0..node.n]) |p| {
                 if (!done and pos <= acc + p.len) {
                     const off: u32 = @intCast(pos - acc);
-                    if (off == p.len and t.store.atTail(p) and p.len + text.len <= piece_bytes_max) {
+                    if (off == p.len and t.store.atTail(p, text.len) and p.len + text.len <= piece_bytes_max) {
                         const w = try t.store.append(text);
                         assert(w.start == p.start + p.len);
                         const c = count(text);
@@ -849,6 +851,43 @@ test "large original splits and rebalances" {
         _ = try t.height(root, 0);
     }
     try testing.expectEqual(len, t.length(root));
+    pool.release(root);
+    try testing.expectEqual(@as(usize, 0), pool.live);
+}
+
+test "typing on across the end of an add block keeps every byte" {
+    // Typing grows the piece that ends at the add buffer's tail in place
+    // (T265). When the text does not fit in the block, append starts a new
+    // one, so that piece cannot grow: Bombadil hit this as a panic.
+    var pool = Pool{};
+    var orig_text = "start\n".*;
+    var store = try Store.init(&orig_text, false);
+    defer store.deinit();
+    const t = Tree{ .pool = &pool, .store = &store };
+    var root = try t.fromOriginal();
+    var model: std.ArrayList(u8) = .empty;
+    defer model.deinit(testing.allocator);
+    try model.appendSlice(testing.allocator, &orig_text);
+    var got: std.ArrayList(u8) = .empty;
+    defer got.deinit(testing.allocator);
+    var prng = std.Random.DefaultPrng.init(265);
+    const r = prng.random();
+    var at: usize = model.items.len;
+    var buf: [700]u8 = undefined;
+    while (store.add_bytes < 4 * block_bytes_min) {
+        // Mostly typing on where the last insert ended, sometimes elsewhere.
+        if (r.uintLessThan(u8, 8) == 0) at = r.uintAtMost(usize, model.items.len);
+        const n = 1 + r.uintLessThan(usize, buf.len);
+        for (buf[0..n]) |*c| c.* = 'a' + r.uintLessThan(u8, 26);
+        const nr = try t.insert(root, at, buf[0..n]);
+        pool.release(root);
+        root = nr;
+        try model.insertSlice(testing.allocator, at, buf[0..n]);
+        at += n;
+        _ = try t.check(root, true, 0);
+        try collect(t, root, &got);
+        try testing.expectEqualStrings(model.items, got.items);
+    }
     pool.release(root);
     try testing.expectEqual(@as(usize, 0), pool.live);
 }
