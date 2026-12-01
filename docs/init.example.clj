@@ -2,8 +2,10 @@
 (ns user.config
   (:require [tern.api :as t :refer [defcommand]]))
 
-; Options, as Vim's :set.
-(t/ex! "set relativenumber scrolloff=5")
+; Options, as Vim's :set. Line numbers are off until you turn them on:
+; :absolute, :relative or :off; SPC t l toggles them in one buffer.
+(t/line-numbers! :relative)
+(t/ex! "set scrolloff=5")
 
 ; A command: M-x finds it, SPC h f describes it.
 (defcommand insert-date "Insert today's date at the cursor." []
@@ -17,7 +19,7 @@
 
 ; Hooks: :startup, :quit, :buffer-visited, :after-command, :file-changed.
 ; Each runs with a 50 ms limit, so a mistake cannot hang the editor.
-(t/add-hook! :buffer-visited ::greet (fn [b] (when (= :markdown (:lang b)) (t/ex! "set nonumber"))))
+(t/add-hook! :buffer-visited ::greet (fn [b] (when (= :markdown (:lang b)) (t/line-numbers! :off :local))))
 
 ; Faces, as RGB (Doom One by default).
 (tern.core/set-face! "comment" 0x7f848e)

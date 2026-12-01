@@ -316,6 +316,11 @@ fn commit(args: []Value) E!Value {
     return .nil;
 }
 
+/// The line numbers a buffer shows, as current-buffer's :line-numbers.
+fn lineNumbers(n: ed_mod.Numbers) []const u8 {
+    return if (n.relative) "relative" else if (n.number) "absolute" else "off";
+}
+
 fn bufInfo(h: ed_mod.Handle) E!Value {
     const s = ed.slot(h) orelse return .nil;
     const b = s.buf orelse return .nil;
@@ -326,6 +331,7 @@ fn bufInfo(h: ed_mod.Handle) E!Value {
         try api.ns.kw("lang"),   try api.ns.kw(@tagName(s.lang)),
         try api.ns.kw("dirty"),  Value.bool_(b.dirty()),
         try api.ns.kw("scratch"), Value.bool_(s.scratch),
+        try api.ns.kw("line-numbers"), try api.ns.kw(lineNumbers(ed.numbers(s))),
     }, false);
 }
 

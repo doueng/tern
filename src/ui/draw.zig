@@ -165,7 +165,8 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
     const b = slot.buf orelse return;
     const ts = ed.opts.tabstop;
     const nlines = text.lines(b);
-    const num_w = ed.numberWidth(b);
+    const num_w = ed.numberWidth(slot);
+    const relative = ed.numbers(slot).relative;
     const sign_w = ed.signWidth();
     const gut = num_w + sign_w;
     const text_w = w.w -| gut;
@@ -208,7 +209,7 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
         }
         if (num_w > 0) {
             var nb: [24]u8 = undefined;
-            const n = if (ed.opts.relativenumber and l != cur_line) (if (l > cur_line) l - cur_line else cur_line - l) else l + 1;
+            const n = if (relative and l != cur_line) (if (l > cur_line) l - cur_line else cur_line - l) else l + 1;
             const s = std.fmt.bufPrint(&nb, "{d}", .{n}) catch "";
             const x0 = w.x + sign_w + (num_w - 1) -| @as(u16, @intCast(s.len));
             _ = str(y, x0, w.x + gut, s, face(if (l == cur_line) .linenr_cur else .linenr), line_bg, false);
@@ -475,7 +476,7 @@ pub fn frame(ed: *Editor, v: *Vim) void {
     const b = ed.curBuf();
     const line = text.lineOf(b, @min(w.cursor, b.len()));
     const ts = ed.opts.tabstop;
-    const gut = ed.gutter(b);
+    const gut = ed.gutter(ed.curSlot());
     const long = text.lineLen(b, line) > text.long_line_bytes;
     const col = if (long) w.cursor - text.start(b, line) else text.column(b, @min(w.cursor, b.len()), ts);
     var cy: u16 = w.y + @as(u16, @intCast(@min(line -| w.top, w.h -| 1)));

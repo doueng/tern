@@ -177,10 +177,22 @@
 (defcommand next-window "The next window." [] (tern.core/feed-keys "<C-w>w"))
 (defcommand balance-windows "Make the windows the same size (they always are)." [] (t/message "windows split evenly"))
 
-(defcommand toggle-line-numbers "Line numbers: absolute, relative, off." []
-  (cond (tern.core/option "relativenumber") (t/ex! "set nonumber norelativenumber")
-        (tern.core/option "number") (t/ex! "set relativenumber")
-        :else (t/ex! "set number norelativenumber")))
+;; Line numbers start off (docs/decisions.edn, 41). SPC t l cycles this
+;; buffer's, as Doom's doom/toggle-line-numbers does; the -global command
+;; and (t/line-numbers! ...) in init.clj set the default for every buffer.
+
+(def ^:private next-numbers {:off :absolute :absolute :relative :relative :off})
+
+(defcommand toggle-line-numbers "This buffer's line numbers: absolute, relative, off." []
+  (let [m (next-numbers (:line-numbers (t/buffer)))]
+    (t/line-numbers! m :local)
+    (t/message "line numbers here:" (name m))))
+
+(defcommand toggle-line-numbers-global "Every buffer's line numbers: absolute, relative, off." []
+  (let [now (cond (tern.core/option "relativenumber") :relative (tern.core/option "number") :absolute :else :off)
+        m (next-numbers now)]
+    (t/line-numbers! m)
+    (t/message "line numbers everywhere:" (name m) "(buffers with their own keep it)")))
 
 (defcommand toggle-parinfer "Parinfer on or off in Lisp buffers." [] (t/ex! "set parinfer!"))
 
@@ -237,7 +249,8 @@
    "eng/lsp-code-actions" "lsp-code-action"
    "eng/lsp-diagnostics" "lsp-diagnostics"
    "+ghostel/toggle" "terminal"
-   "projectile-switch-project" "switch-project"})
+   "projectile-switch-project" "switch-project"
+   "doom/toggle-line-numbers" "toggle-line-numbers"})
 
 (def rex->tern
   {:mx/describe-command "describe-command"
@@ -287,7 +300,7 @@
                     ["SPC s b" "search-buffer"] ["SPC s p" "search-project"] ["SPC s d" "search-directory"] ["SPC /" "search-project"]
                     ["SPC *" "search-project-at-point"] ["SPC p p" "switch-project"] ["SPC p f" "project-find-file"]
                     ["SPC h k" "describe-key"] ["SPC h f" "describe-command"] ["SPC h v" "describe-variable"]
-                    ["SPC h m" "describe-module"] ["SPC h r r" "reload-config"] ["SPC t l" "toggle-line-numbers"]
+                    ["SPC h m" "describe-module"] ["SPC h r r" "reload-config"] ["SPC t l" "toggle-line-numbers"] ["SPC t L" "toggle-line-numbers-global"]
                     ["SPC t p" "toggle-parinfer"] ["SPC q q" "quit"] ["SPC q Q" "quit-force"] ["SPC c x" "show-diagnostic"]]]
     (t/bind! [:normal :visual] ks cmd))
   ;; C-h C-j C-k C-l move between windows in every mode (the person's

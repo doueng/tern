@@ -134,7 +134,7 @@ const cmds = [_]Cmd{
     .{ .name = "new", .min = 3 },       .{ .name = "vnew", .min = 3 },    .{ .name = "only", .min = 2 },     .{ .name = "close", .min = 3 },
     .{ .name = "substitute", .min = 1 }, .{ .name = "global", .min = 1 },  .{ .name = "vglobal", .min = 1 },  .{ .name = "delete", .min = 1 },
     .{ .name = "yank", .min = 1 },      .{ .name = "move", .min = 1 },    .{ .name = "copy", .min = 2 },     .{ .name = "t", .min = 1 },
-    .{ .name = "join", .min = 1 },      .{ .name = "normal", .min = 4 },  .{ .name = "set", .min = 2 },      .{ .name = "nohlsearch", .min = 3 },
+    .{ .name = "join", .min = 1 },      .{ .name = "normal", .min = 4 },  .{ .name = "set", .min = 2 },      .{ .name = "setlocal", .min = 4 }, .{ .name = "nohlsearch", .min = 3 },
     .{ .name = "sort", .min = 3 },      .{ .name = "read", .min = 1 },    .{ .name = "undo", .min = 1 },     .{ .name = "redo", .min = 3 },
     .{ .name = "cd", .min = 2 },        .{ .name = "pwd", .min = 2 },     .{ .name = "registers", .min = 3 }, .{ .name = "display", .min = 2 },
     .{ .name = "marks", .min = 5 },     .{ .name = "saveas", .min = 3 },  .{ .name = "update", .min = 2 },   .{ .name = "put", .min = 2 },
@@ -351,6 +351,7 @@ fn runOne(v: *Vim, line: []const u8) !void {
     }
     if (eql(u8, full, "normal")) return normal(v, r, arg);
     if (eql(u8, full, "set")) return set(v, arg);
+    if (eql(u8, full, "setlocal")) return setlocal(v, arg);
     if (eql(u8, full, "nohlsearch")) {
         ed.hl_off = true;
         return;
@@ -916,6 +917,46 @@ fn set(v: *Vim, arg: []const u8) !void {
             continue;
         }
         v.ed.errorMsg("E518: Unknown option: {s}", .{name});
+    }
+}
+
+/// :setlocal: number and relativenumber for this buffer only (name<
+/// returns it to the global value); other options are global, as :set.
+fn setlocal(v: *Vim, arg: []const u8) !void {
+    const s = v.ed.curSlot();
+    var it = std.mem.tokenizeScalar(u8, arg, ' ');
+    while (it.next()) |tok| {
+        var name = tok;
+        var mode: enum { on, off, toggle, query, global } = .on;
+        if (std.mem.endsWith(u8, name, "!")) {
+            mode = .toggle;
+            name = name[0 .. name.len - 1];
+        } else if (std.mem.endsWith(u8, name, "?")) {
+            mode = .query;
+            name = name[0 .. name.len - 1];
+        } else if (std.mem.endsWith(u8, name, "<")) {
+            mode = .global;
+            name = name[0 .. name.len - 1];
+        }
+        if (mode == .on and std.mem.startsWith(u8, name, "no")) {
+            mode = .off;
+            name = name[2..];
+        } else if (mode == .on and std.mem.startsWith(u8, name, "inv")) {
+            mode = .toggle;
+            name = name[3..];
+        }
+        const ptr: *?bool = if (eqAny(name, &.{ "number", "nu" })) &s.number else if (eqAny(name, &.{ "relativenumber", "rnu" })) &s.relativenumber else {
+            try set(v, tok);
+            continue;
+        };
+        const now = if (ptr == &s.number) v.ed.numbers(s).number else v.ed.numbers(s).relative;
+        switch (mode) {
+            .on => ptr.* = true,
+            .off => ptr.* = false,
+            .toggle => ptr.* = !now,
+            .global => ptr.* = null,
+            .query => v.ed.message("{s}{s}", .{ if (now) "" else "no", name }),
+        }
     }
 }
 

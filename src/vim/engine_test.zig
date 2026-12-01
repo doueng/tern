@@ -5,6 +5,7 @@ const headless = @import("../headless.zig");
 const Editor = @import("../editor.zig").Editor;
 const engine = @import("engine.zig");
 const jump = @import("jump.zig");
+const ex = @import("ex.zig");
 const gpa = std.heap.page_allocator;
 
 fn check(contents: []const u8, ks: []const u8, want: []const u8) !void {
@@ -19,6 +20,38 @@ fn check(contents: []const u8, ks: []const u8, want: []const u8) !void {
     defer out.deinit(gpa);
     try headless.json(ed, &v, &out);
     try std.testing.expectEqualStrings(want, out.items);
+}
+
+// Line numbers start off (decisions 41); :set changes the default for
+// every buffer, :setlocal one buffer's, and name< returns it to the default.
+test "line numbers: off by default, :set global, :setlocal per buffer" {
+    const ed = try gpa.create(Editor);
+    defer gpa.destroy(ed);
+    ed.* = .{};
+    try ed.init();
+    ed.arrange();
+    var v = engine.Vim{ .ed = ed };
+    try headless.run(ed, &v, "a\nb\n", "");
+    const a = ed.curSlot();
+    const sign = ed.signWidth();
+    try std.testing.expectEqual(sign, ed.gutter(a));
+    try ex.run(&v, "setlocal number");
+    try std.testing.expectEqual(sign + 4, ed.gutter(a));
+    try std.testing.expect(!ed.opts.number);
+    // Another buffer follows the global default, still off.
+    const h2 = try ed.scratch("*other*", "x\n");
+    const o = ed.slot(h2).?;
+    try std.testing.expectEqual(sign, ed.gutter(o));
+    try ex.run(&v, "set relativenumber");
+    try std.testing.expect(ed.numbers(o).relative);
+    try std.testing.expect(ed.numbers(a).relative);
+    try ex.run(&v, "setlocal nornu");
+    try std.testing.expect(!ed.numbers(a).relative and ed.numbers(a).number);
+    try ex.run(&v, "setlocal number< rnu<");
+    try std.testing.expectEqual(@as(?bool, null), a.number);
+    try std.testing.expect(ed.numbers(a).relative and !ed.numbers(a).number);
+    try ex.run(&v, "setl nu! | set nornu");
+    try std.testing.expect(ed.numbers(a).number and !ed.numbers(o).number and !ed.numbers(o).relative);
 }
 
 test "dw, cw, dd, p" {

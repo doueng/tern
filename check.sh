@@ -22,6 +22,9 @@ bb -cp src/clj test/bbh/view_test.clj
 echo '== release build'
 zig build -p rel --release -Dstrip=true
 
+echo '== line numbers (off by default, SPC t l, M-x, t/line-numbers!)'
+TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/line_numbers.clj")'
+
 echo '== gates'
 # Timings are the best of three runs, so a busy machine does not fail them.
 for i in 1 2 3; do

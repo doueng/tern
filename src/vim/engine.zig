@@ -593,7 +593,7 @@ pub const Vim = struct {
     /// What the current window shows, as draw.zig lays it out.
     fn jumpView(v: *Vim) jump.View {
         const w = v.ed.win();
-        return .{ .top = w.top, .rows = w.h -| 1, .left = w.left, .cols = w.w -| v.ed.gutter(v.buf()), .tabstop = v.ts() };
+        return .{ .top = w.top, .rows = w.h -| 1, .left = w.left, .cols = w.w -| v.ed.gutter(v.ed.curSlot()), .tabstop = v.ts() };
     }
 
     fn jumpKey(v: *Vim, k: Key) !void {

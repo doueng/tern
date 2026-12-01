@@ -67,7 +67,14 @@ pub const BufSlot = struct {
     /// Lines drawn as part of a picture: their Kitty placeholder cells
     /// (U+10EEEE) get the image id as colour and row diacritics (T258).
     images: std.ArrayList(ImageMark) = .empty,
+    /// This buffer's own number and relativenumber (:setlocal); null
+    /// follows the global option, as Vim's global-local options do.
+    number: ?bool = null,
+    relativenumber: ?bool = null,
 };
+
+/// The line numbers a buffer shows: its own setting, else the global one.
+pub const Numbers = struct { number: bool, relative: bool };
 
 /// Line `line` shows row `row` of Kitty image `id`, placed by the
 /// terminal from a virtual placement made with (tern.core/term-write! ...).
@@ -118,7 +125,9 @@ pub const Reg = struct {
 };
 
 pub const Options = struct {
-    number: bool = true,
+    /// Off by default, as in Doom with display-line-numbers-type nil
+    /// (docs/decisions.edn, 41); SPC t l turns them on in a buffer.
+    number: bool = false,
     relativenumber: bool = false,
     ignorecase: bool = true,
     smartcase: bool = true,
@@ -228,6 +237,8 @@ pub const Editor = struct {
         s.diags.clearRetainingCapacity();
         s.gutter.clearRetainingCapacity();
         s.last_cursor = 0;
+        s.number = null;
+        s.relativenumber = null;
         return .{ .slot = i, .gen = s.gen };
     }
 
@@ -318,10 +329,16 @@ pub const Editor = struct {
         return &ed.wins[ed.cur];
     }
 
-    /// Columns of a window showing b taken by line numbers, a space after
+    pub fn numbers(ed: *const Editor, s: *const BufSlot) Numbers {
+        return .{ .number = s.number orelse ed.opts.number, .relative = s.relativenumber orelse ed.opts.relativenumber };
+    }
+
+    /// Columns of a window showing s taken by line numbers, a space after
     /// them, and the sign column, before the text starts.
-    pub fn numberWidth(ed: *const Editor, b: *const Buffer) u16 {
-        if (!ed.opts.number and !ed.opts.relativenumber) return 0;
+    pub fn numberWidth(ed: *const Editor, s: *const BufSlot) u16 {
+        const n = ed.numbers(s);
+        if (!n.number and !n.relative) return 0;
+        const b = s.buf orelse return 0;
         var d: u16 = 1;
         var x = text.lines(b);
         while (x >= 10) : (x /= 10) d += 1;
@@ -330,8 +347,8 @@ pub const Editor = struct {
     pub fn signWidth(ed: *const Editor) u16 {
         return if (ed.opts.signcolumn) 2 else 0;
     }
-    pub fn gutter(ed: *const Editor, b: *const Buffer) u16 {
-        return ed.numberWidth(b) + ed.signWidth();
+    pub fn gutter(ed: *const Editor, s: *const BufSlot) u16 {
+        return ed.numberWidth(s) + ed.signWidth();
     }
 
     pub fn curBuf(ed: *Editor) *Buffer {

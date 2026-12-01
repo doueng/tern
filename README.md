@@ -49,6 +49,9 @@ Hyprland windows at the edge.
 Parinfer runs after every edit in Clojure, Scheme and Emacs Lisp buffers
 (SPC t p toggles it). Changed files are saved after 5 s (Doom's
 auto-save-visited) and the cursor's place in each file is remembered.
+Line numbers are off: SPC t l cycles this buffer's (absolute, relative,
+off), SPC t L every buffer's, and (t/line-numbers! :relative) in init.clj
+turns them on everywhere.
 
 ## Config
 

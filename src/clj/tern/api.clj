@@ -141,6 +141,16 @@
 (defn ex! [s] (tern.core/ex s))
 (defn keys! [s] (tern.core/feed-keys s))
 
+(defn line-numbers!
+  "Line numbers :absolute, :relative or :off, for every buffer (the
+  default, off at start), or with :local for this buffer only. In init.clj,
+  (t/line-numbers! :relative) turns them on everywhere."
+  ([mode] (line-numbers! mode :global))
+  ([mode scope]
+   (let [v ({:absolute "number norelativenumber" :relative "number relativenumber" :off "nonumber norelativenumber"} mode)]
+     (when-not v (throw (ex-info (str "line-numbers!: " (pr-str mode) " is not :absolute, :relative or :off") {:mode mode})))
+     (ex! (str (if (= scope :local) "setlocal " "set ") v)))))
+
 (defn project-root
   "The nearest directory at or above dir with .jj or .git."
   ([] (project-root (or (some-> (buffer-path) java.io.File. .getParent) (tern.core/cwd))))
