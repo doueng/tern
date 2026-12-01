@@ -16,10 +16,11 @@
    :zig [["zls"]]
    :nix [["nil"]]
    :c [["clangd"]]
-   :quint [["quint-language-server" "--stdio"]]})
+   :quint [["quint-language-server" "--stdio"]]
+   :rust [["rust-analyzer"]]})
 
 (def lang-ids {:clojure "clojure" :go "go" :python "python" :js "javascript" :sh "shellscript"
-               :zig "zig" :nix "nix" :c "c" :quint "quint"})
+               :zig "zig" :nix "nix" :c "c" :quint "quint" :rust "rust"})
 
 (defn- on-path? [exe]
   (some #(.canExecute (java.io.File. (str % "/" exe)))
@@ -34,13 +35,21 @@
 (defn uri [path] (str "file://" path))
 (defn path-of [u] (when (and u (str/starts-with? u "file://")) (java.net.URLDecoder/decode (subs u 7) "UTF-8")))
 
-(defn- write-msg! [srv msg]
-  (let [body (.getBytes (json/generate-string (assoc msg :jsonrpc "2.0")) "UTF-8")
-        head (.getBytes (str "Content-Length: " (alength body) "\r\n\r\n") "UTF-8")
-        out (:in srv)]
-    (.write out head)
-    (.write out body)
-    (.flush out)))
+(defn- write-msg!
+  "Sends msg on a fiber of its own, after the one before it, so a server
+  slow to read its stdin does not stall the main loop."
+  [srv msg]
+  (let [prev @(:last-write srv)]
+    (reset! (:last-write srv)
+            (future
+              (when prev @prev)
+              (let [body (.getBytes (json/generate-string (assoc msg :jsonrpc "2.0")) "UTF-8")
+                    head (.getBytes (str "Content-Length: " (alength body) "\r\n\r\n") "UTF-8")
+                    out (:in srv)]
+                (try (.write out head)
+                     (.write out body)
+                     (.flush out)
+                     (catch Throwable _ nil)))))))
 
 (defn- read-msg
   "One message from the server's stdout, or nil at its end."
@@ -69,7 +78,7 @@
     (let [p (apply (requiring-resolve 'babashka.process/process) {:dir root :err :discard} cmd)
           k [lang root]
           srv {:proc p :in (:in p) :out (:out p) :next-id (atom 0) :pending (atom {}) :ready (atom false)
-               :queue (atom []) :caps (atom nil) :name (first cmd)}]
+               :queue (atom []) :caps (atom nil) :name (first cmd) :last-write (atom nil)}]
       (swap! servers assoc k srv)
       (future
         (loop []
@@ -87,6 +96,17 @@
     (swap! (:pending srv) assoc id on-result)
     (write-msg! srv {:id id :method method :params params})))
 
+(defn- here [] [(t/buffer-path) (tern.core/cursor) (tern.core/edits) (tern.core/mode) (tern.core/state)])
+
+(defn ask!
+  "request! for a command at the cursor: the answer is dropped when the
+  cursor, the text, the mode or a pending key (an s jump's prompt) changed
+  while it was on its way, so a late picker, edit or message never lands
+  on what the person went on to do."
+  [srv method params on-result]
+  (let [at (here)]
+    (request! srv method params (fn [r] (when (= at (here)) (on-result r))))))
+
 (defn notify! [srv method params]
   (write-msg! srv {:method method :params params}))
 
@@ -101,6 +121,7 @@
                                            :publishDiagnostics {:relatedInformation false}
                                            :hover {:contentFormat ["plaintext" "markdown"]}
                                            :completion {:completionItem {:snippetSupport false}}
+                                           :signatureHelp {:signatureInformation {:documentationFormat ["plaintext"]}}
                                            :definition {} :references {} :rename {} :codeAction {}}
                             :workspace {:applyEdit true :workspaceEdit {:documentChanges true}}}}
             (fn [res]
@@ -172,6 +193,25 @@
   (let [[l c] (tern.core/line-col)]
     {:textDocument (doc-id) :position {:line l :character (tern.core/utf16-col l c)}}))
 
+(defn- incremental?
+  "Whether srv takes changed ranges (TextDocumentSyncKind 2)."
+  [srv]
+  (let [s (:textDocumentSync @(:caps srv))]
+    (= 2 (if (map? s) (:change s) s))))
+
+(defn- change
+  "What changed since the last sync: the lines replaced, as an LSP range
+  over the text the server has (its lines), or the whole text. Only the
+  changed lines are copied out of the buffer and encoded."
+  [srv lines]
+  (let [ch (tern.core/take-change!)]
+    (when ch
+      (let [[from to n] ch]
+        (if (and lines (incremental? srv) (< to n))
+          {:range {:start {:line from :character 0} :end {:line (- lines (- n to)) :character 0}}
+           :text (tern.core/text (tern.core/pos from 0) (tern.core/pos to 0))}
+          {:text (tern.core/text 0 (tern.core/buf-len))})))))
+
 (defn sync!
   "Opens or updates the current buffer at its server."
   []
@@ -179,16 +219,21 @@
     (let [p (t/buffer-path)
           u (uri p)
           e (tern.core/edits)
-          [last-srv last-e ver] (get @synced u)]
-      (when (or (not= last-srv (:name srv)) (not= last-e e))
-        (let [text (tern.core/text 0 (tern.core/buf-len))
-              ver (inc (or ver 0))]
-          (swap! synced assoc u [(:name srv) e ver])
-          (when-ready! srv
-                       #(if (= last-srv (:name srv))
-                          (notify! srv "textDocument/didChange" {:textDocument {:uri u :version ver}
-                                                                 :contentChanges [{:text text}]})
-                          (notify! srv "textDocument/didOpen" {:textDocument {:uri u :languageId (lang-ids (t/lang)) :version ver :text text}}))))))))
+          [last-srv last-e ver lines] (get @synced u)]
+      (cond
+        (not= last-srv (:name srv))
+        (let [_ (tern.core/take-change!)
+              text (tern.core/text 0 (tern.core/buf-len))
+              lang-id (lang-ids (t/lang))]
+          (swap! synced assoc u [(:name srv) e 1 (tern.core/line-count)])
+          (when-ready! srv #(notify! srv "textDocument/didOpen" {:textDocument {:uri u :languageId lang-id :version 1 :text text}})))
+
+        (not= last-e e)
+        (let [c (change srv lines)
+              ver (inc ver)]
+          (swap! synced assoc u [(:name srv) e (if c ver (dec ver)) (tern.core/line-count)])
+          (when c
+            (when-ready! srv #(notify! srv "textDocument/didChange" {:textDocument {:uri u :version ver} :contentChanges [c]}))))))))
 
 ;; Commands.
 
@@ -208,15 +253,15 @@
       (t/message "not found"))))
 
 (defcommand lsp-definition "Go to the definition at the cursor (gd)." []
-  (with-server (fn [srv] (request! srv "textDocument/definition" (pos-params)
+  (with-server (fn [srv] (ask! srv "textDocument/definition" (pos-params)
                                    (fn [r] (if (or (nil? r) (and (sequential? r) (empty? r))) (t/message "no definition") (goto-location! r)))))))
 
 (defcommand lsp-declaration "Go to the declaration at the cursor (gD)." []
-  (with-server (fn [srv] (request! srv "textDocument/declaration" (pos-params)
+  (with-server (fn [srv] (ask! srv "textDocument/declaration" (pos-params)
                                    (fn [r] (if (seq r) (goto-location! r) (t/message "no declaration")))))))
 
 (defcommand lsp-references "Pick one of the references to the symbol at the cursor." []
-  (with-server (fn [srv] (request! srv "textDocument/references" (assoc (pos-params) :context {:includeDeclaration true})
+  (with-server (fn [srv] (ask! srv "textDocument/references" (assoc (pos-params) :context {:includeDeclaration true})
                                    (fn [r] (when-let [loc (t/select "References: " r
                                                                     :display (fn [l] (str (path-of (:uri l)) ":" (inc (get-in l [:range :start :line])))))]
                                              (goto-location! loc)))))))
@@ -233,11 +278,11 @@
   (tern.core/commit!))
 
 (defn apply-workspace-edit! [we]
-  (let [changes (concat (for [[u es] (:changes we)] [(name u) es])
+  (let [changes (concat (for [[u es] (:changes we)] [(if (keyword? u) (subs (str u) 1) u) es])
                         (for [dc (:documentChanges we) :when (:textDocument dc)] [(get-in dc [:textDocument :uri]) (:edits dc)]))
         here (t/buffer-path)]
     (doseq [[u es] changes]
-      (when-let [p (path-of (if (keyword? u) (subs (str u) 1) u))]
+      (when-let [p (path-of u)]
         (when (not= p (t/buffer-path)) (tern.core/open! p))
         (apply-text-edits! es)))
     (when (and here (not= here (t/buffer-path))) (tern.core/open! here))
@@ -247,7 +292,7 @@
   (with-server (fn [srv]
                  (tern.core/feed-keys "\"zyiw")
                  (when-let [n (t/read-line* "Rename to: " (tern.core/register "z"))]
-                   (request! srv "textDocument/rename" (assoc (pos-params) :newName n) apply-workspace-edit!)))))
+                   (ask! srv "textDocument/rename" (assoc (pos-params) :newName n) apply-workspace-edit!)))))
 
 (defn- hover-text [c]
   (cond (string? c) c
@@ -255,18 +300,50 @@
         (sequential? c) (str/join "\n" (map hover-text c))
         :else ""))
 
-(defcommand lsp-hover "Show the documentation of the symbol at the cursor (K)." []
-  (with-server (fn [srv] (request! srv "textDocument/hover" (pos-params)
+(defn- hover! [show]
+  (with-server (fn [srv] (ask! srv "textDocument/hover" (pos-params)
                                    (fn [r] (let [s (str/trim (hover-text (:contents r)))]
-                                             (if (str/blank? s) (t/message "no documentation")
-                                                 (t/show-text! "*hover*" s))))))))
+                                             (if (str/blank? s) (t/message "no documentation") (show s))))))))
+
+(defcommand lsp-hover "Show the documentation of the symbol at the cursor (K)." []
+  (hover! (fn [s]
+            (let [ls (str/split-lines s)]
+              (t/tip! (if (or (> (count ls) 10) (some #(> (count %) 58) ls))
+                        (str/join "\n" (concat (take 9 ls) ["(SPC c k: all of it)"]))
+                        s))))))
+
+(defcommand lsp-hover-buffer "Show the documentation of the symbol at the cursor in *hover*." []
+  (hover! #(t/show-text! "*hover*" %)))
+
+;; Signature help, in the echo area as Doom's eldoc shows it: asked for
+;; when a trigger character is typed in Insert mode, and shown even when
+;; typing went on (only a message, it cannot take keys).
+
+(defn- signature-text [{:keys [signatures activeSignature]}]
+  (when (seq signatures)
+    (:label (nth signatures (min (or activeSignature 0) (dec (count signatures)))))))
+
+(defcommand lsp-signature-help "Show the signature of the call around the cursor." []
+  (with-server (fn [srv] (request! srv "textDocument/signatureHelp" (pos-params)
+                                   (fn [r] (when-let [s (signature-text r)] (t/message s)))))))
+
+(defn- trigger-chars [srv]
+  (set (or (get-in @(:caps srv) [:signatureHelpProvider :triggerCharacters]) ["(" ","])))
+
+(defn on-insert-char
+  "After a typed character: signature help when it is a trigger."
+  [k]
+  (when-let [srv (and (server-cmds (t/lang)) (get @servers [(t/lang) (t/project-root)]))]
+    (when (and @(:caps srv) (get-in @(:caps srv) [:signatureHelpProvider])
+               (< k 0x110000) (contains? (trigger-chars srv) (String. (Character/toChars k))))
+      (t/run-command "lsp-signature-help"))))
 
 (defcommand lsp-code-action "Pick a code action for the cursor's line." []
   (with-server (fn [srv]
                  (let [[l c] (tern.core/line-col)
                        ds (filterv #(<= (get-in % [:range :start :line]) l (get-in % [:range :end :line]))
                                    (get @diags (uri (t/buffer-path))))]
-                   (request! srv "textDocument/codeAction"
+                   (ask! srv "textDocument/codeAction"
                              {:textDocument (doc-id) :range {:start {:line l :character 0} :end {:line l :character (tern.core/utf16-col l c)}}
                               :context {:diagnostics ds}}
                              (fn [r] (when-let [a (t/select "Code action: " r :display :title)]
@@ -275,26 +352,90 @@
                                          (request! srv "workspace/executeCommand" (if (map? c) (select-keys c [:command :arguments]) a) (fn [_] nil))))))))))
 
 (defcommand lsp-format "Format this buffer with its language server." []
-  (with-server (fn [srv] (request! srv "textDocument/formatting" {:textDocument (doc-id) :options {:tabSize 2 :insertSpaces true}}
+  (with-server (fn [srv] (ask! srv "textDocument/formatting" {:textDocument (doc-id) :options {:tabSize 2 :insertSpaces true}}
                                    (fn [r] (when (seq r) (apply-text-edits! r)))))))
 
+(defn- word-re [] (if (#{:clojure :scheme :elisp} (t/lang)) #"[\w\-\.\*\?!<>=/:+]" #"\w"))
+
+(def ^:private complete-keys
+  (delay {:next #{(tern.core/parse-key "C-n") (tern.core/parse-key "<down>")}
+          :prev #{(tern.core/parse-key "C-p") (tern.core/parse-key "<up>")}
+          :take #{(tern.core/parse-key "TAB") (tern.core/parse-key "RET")}
+          :del (tern.core/parse-key "DEL")}))
+
+(defn- complete-item! [it l start c]
+  (let [txt (or (get-in it [:textEdit :newText]) (:insertText it) (:label it))]
+    (tern.core/delete! (tern.core/pos l start) (- c start))
+    (tern.core/insert! (tern.core/pos l start) txt)
+    (tern.core/set-cursor! (+ (tern.core/pos l start) (count (.getBytes txt "UTF-8"))))))
+
+(defn completing!
+  "Doom's company popup at the cursor: the items whose label holds what was
+  typed after start. Letters typed go into the buffer and narrow the list;
+  C-n and C-p choose, TAB or RET takes one; any other key closes it and goes
+  on to the editor, as does a list narrowed to nothing."
+  [items l start]
+  (let [{nxt :next prv :prev take :take del :del} @complete-keys
+        handle-key (requiring-resolve 'tern.main/handle-key)
+        detail (fn [i] (let [d (or (:detail i) "")] (subs d 0 (min 30 (count d)))))
+        close! #(tern.core/popup! nil [] nil false)]
+    (loop [sel 0]
+      (let [[cl c] (tern.core/line-col)
+            q (when (and (= cl l) (>= c start)) (str/lower-case (subs (tern.core/line-text l) start c)))
+            shown (when q (filterv #(str/includes? (str/lower-case (:label %)) q) items))]
+        (if (empty? shown)
+          (close!)
+          (let [sel (max 0 (min sel (dec (count shown))))]
+            (tern.core/popup! "" (mapv #(str (:label %) "  " (detail %)) shown) sel true)
+            (tern.core/redraw)
+            (let [k (tern.core/read-key -1)]
+              (cond
+                (nil? k) (recur sel)
+                (nxt k) (recur (inc sel))
+                (prv k) (recur (dec sel))
+                (take k) (do (close!) (complete-item! (nth shown sel) l start c))
+                (or (= k del) (and (< k 0x110000) (re-matches (word-re) (String. (Character/toChars k)))))
+                (do (handle-key k) (recur sel))
+                :else (do (close!) (handle-key k))))))))))
+
 (defcommand lsp-complete "Complete the symbol before the cursor." []
-  (with-server (fn [srv] (request! srv "textDocument/completion" (pos-params)
-                                   (fn [r] (let [items (if (map? r) (:items r) r)]
-                                             (when-let [it (t/select "Complete: " (take 500 items) :display (fn [i] (str (:label i) "  " (or (:detail i) ""))))]
-                                               (let [txt (or (get-in it [:textEdit :newText]) (:insertText it) (:label it))
-                                                     [l c] (tern.core/line-col)
-                                                     line (tern.core/line-text l)
-                                                     start (loop [i c] (if (and (pos? i) (re-matches #"[\w\-\.\*\?!<>=/:+]" (subs line (dec i) i))) (recur (dec i)) i))]
-                                                 (tern.core/delete! (tern.core/pos l start) (- c start))
-                                                 (tern.core/insert! (tern.core/pos l start) txt)
-                                                 (tern.core/set-cursor! (+ (tern.core/pos l start) (count (.getBytes txt "UTF-8"))))))))))))
+  (with-server (fn [srv] (ask! srv "textDocument/completion" (pos-params)
+                                   (fn [r] (let [items (vec (take 500 (if (map? r) (:items r) r)))
+                                                 [l c] (tern.core/line-col)
+                                                 line (tern.core/line-text l)
+                                                 start (or (some-> (first items) (get-in [:textEdit :range :start :character]) (->> (tern.core/byte-col l)))
+                                                           (loop [i c] (if (and (pos? i) (re-matches (word-re) (subs line (dec i) i))) (recur (dec i)) i)))]
+                                             (completing! items l start)))))))
+
+(defn- diag-line [d] (str (inc (get-in d [:range :start :line])) ": " (:message d)))
+
+(defcommand lsp-diagnostics-all "Pick one of every open project's diagnostics." []
+  (let [ds (for [[u xs] (sort-by key @diags) d xs] (assoc d :uri u))]
+    (if (empty? ds)
+      (t/message "no diagnostics")
+      (when-let [d (t/select "Diagnostics: " ds :display (fn [d] (str (path-of (:uri d)) ":" (diag-line d))))]
+        (goto-location! d)))))
+
+;; The message of the diagnostic under the cursor, echoed once the cursor
+;; rests on it in Normal mode (flycheck's display at point); while typing,
+;; the echo area is signature help's.
+(defonce echoed (atom nil))
+
+(defn echo-diag! []
+  (let [[l _] (tern.core/line-col)
+        d (first (filter #(<= (get-in % [:range :start :line]) l (get-in % [:range :end :line]))
+                         (get @diags (some-> (t/buffer-path) uri))))
+        here [(t/buffer-path) l (:message d)]]
+    (when (not= here @echoed)
+      (reset! echoed here)
+      (when d
+        (t/message (str (case (:severity d) 1 "error: " 2 "warning: " "") (str/replace (:message d) #"\n" " ")))))))
 
 (defcommand lsp-diagnostics "Pick one of this buffer's diagnostics." []
   (let [ds (get @diags (some-> (t/buffer-path) uri))]
     (if (empty? ds)
       (t/message "no diagnostics")
-      (when-let [d (t/select "Diagnostics: " ds :display (fn [d] (str (inc (get-in d [:range :start :line])) ": " (:message d))))]
+      (when-let [d (t/select "Diagnostics: " ds :display diag-line)]
         (let [{:keys [line character]} (get-in d [:range :start])]
           (tern.core/set-cursor! (tern.core/pos line (tern.core/byte-col line character))))))))
 
@@ -308,11 +449,15 @@
 
 (defn init! []
   (doseq [[ks cmd] [["SPC c d" "lsp-definition"] ["SPC c D" "lsp-references"] ["SPC c r" "lsp-rename"]
-                    ["SPC c a" "lsp-code-action"] ["SPC c f" "lsp-format"] ["SPC c k" "lsp-hover"]
-                    ["SPC c x" "lsp-diagnostics"] ["SPC c R" "lsp-restart"] ["K" "lsp-hover"]]]
+                    ["SPC c a" "lsp-code-action"] ["SPC c f" "lsp-format"]
+                    ["SPC c x" "lsp-diagnostics"] ["SPC c X" "lsp-diagnostics-all"] ["SPC c R" "lsp-restart"]
+                    ["SPC c k" "lsp-hover-buffer"] ["K" "lsp-hover"]]]
     (t/bind! [:normal] ks cmd))
   (t/bind! [:insert] "C-SPC" "lsp-complete")
-  (t/every! ::sync 400 #(when (and (t/buffer-path) (server-cmds (t/lang))) (sync!)))
+  (t/add-hook! :insert-char ::signature on-insert-char)
+  (t/every! ::sync 400 #(when (and (t/buffer-path) (server-cmds (t/lang)))
+                           (sync!)
+                           (when (= :normal (tern.core/mode)) (echo-diag!))))
   (t/add-hook! :buffer-visited ::diags (fn [_] (apply-diags!) (when (server-cmds (t/lang)) (sync!)))))
 
 (t/module! :lsp "Language servers: diagnostics, definition, references, rename, hover, code actions, format, completion." init!)

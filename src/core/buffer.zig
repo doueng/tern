@@ -56,6 +56,11 @@ pub const Buffer = struct {
     edits: u64 = 0,
     /// The lowest line changed since the lexer last caught up.
     dirty_line: u64 = 0,
+    /// What changed since a language server last took it (takeChange):
+    /// bytes before change_lo and the last change_tail bytes are as it
+    /// was sent. A new buffer has all of it changed.
+    change_lo: u64 = 0,
+    change_tail: u64 = 0,
     mtime_ns: i128 = 0,
     readonly: bool = false,
     /// Line anchors for :g, moved by edits like marks; a deleted line's
@@ -170,14 +175,19 @@ pub const Buffer = struct {
         b.dirty_line = @min(b.dirty_line, b.lineOf(@min(pos, b.len())));
     }
 
+    /// A read-only buffer refuses edits, undo and redo (Vim's E21); the
+    /// views that write one (append!, set-text!) lift it for their write.
     pub fn insert(b: *Buffer, pos: u64, text: []const u8) !void {
         if (text.len == 0) return;
+        if (b.readonly) return error.ReadOnly;
         assert(pos <= b.len());
         // An insert that starts with a newline changes the lines after it.
         b.touch(if (text[0] == '\n') pos + 1 else pos);
         const r = try b.tree().insert(b.root, pos, text);
         b.pool.release(b.root);
         b.root = r;
+        b.change_lo = @min(b.change_lo, pos);
+        b.change_tail = @min(b.change_tail, b.len() - (pos + text.len));
         // A mark at pos moves when the text inserted there ends a line:
         // the mark's line moved down.
         const nl_end = text[text.len - 1] == '\n';
@@ -194,11 +204,14 @@ pub const Buffer = struct {
 
     pub fn delete(b: *Buffer, pos: u64, n: u64) !void {
         if (n == 0) return;
+        if (b.readonly) return error.ReadOnly;
         assert(pos + n <= b.len());
         b.touch(if (b.byteAt(pos) == '\n') pos + 1 else pos);
         const r = try b.tree().delete(b.root, pos, n);
         b.pool.release(b.root);
         b.root = r;
+        b.change_lo = @min(b.change_lo, pos);
+        b.change_tail = @min(b.change_tail, b.len() - pos);
         for (&b.marks) |*m| {
             if (!m.set or m.pos <= pos) continue;
             m.pos = if (m.pos < pos + n) pos else m.pos - n;
@@ -237,6 +250,19 @@ pub const Buffer = struct {
         b.head = idx;
         b.edits += 1;
         b.dirty_line = 0;
+        b.change_lo = 0;
+        b.change_tail = 0;
+    }
+
+    /// The changed bytes since the last call, [lo, len - tail), or null;
+    /// then nothing counts as changed.
+    pub fn takeChange(b: *Buffer) ?[2]u64 {
+        if (b.change_lo == std.math.maxInt(u64)) return null;
+        const lo = @min(b.change_lo, b.len());
+        const hi = b.len() - @min(b.change_tail, b.len() - lo);
+        b.change_lo = std.math.maxInt(u64);
+        b.change_tail = std.math.maxInt(u64);
+        return .{ lo, hi };
     }
 
     pub const Step = struct { at: u64, line: u64, col: u64 };
@@ -244,6 +270,7 @@ pub const Buffer = struct {
     /// Back one version; where the undone change began and the cursor it
     /// started from, or null at the oldest version.
     pub fn undo(b: *Buffer) !?Step {
+        if (b.readonly) return error.ReadOnly;
         try b.commit();
         const v = b.versions.items[b.head];
         if (v.parent == none) return null;
@@ -253,6 +280,7 @@ pub const Buffer = struct {
     }
 
     pub fn redo(b: *Buffer) !?Step {
+        if (b.readonly) return error.ReadOnly;
         try b.commit();
         const next = b.versions.items[b.head].redo;
         if (next == none) return null;

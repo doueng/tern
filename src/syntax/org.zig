@@ -453,7 +453,7 @@ pub fn srcLang(name: []const u8) Lang {
         .{ "python", Lang.python },   .{ "py", Lang.python },     .{ "go", Lang.go },             .{ "js", Lang.js },           .{ "javascript", Lang.js },
         .{ "ts", Lang.js },           .{ "typescript", Lang.js }, .{ "zig", Lang.zig },           .{ "c", Lang.c },             .{ "cpp", Lang.c },
         .{ "nix", Lang.nix },         .{ "json", Lang.json },     .{ "quint", Lang.quint },       .{ "html", Lang.html },       .{ "css", Lang.css },
-        .{ "toml", Lang.toml },       .{ "yaml", Lang.yaml },     .{ "yml", Lang.yaml },          .{ "markdown", Lang.markdown }, .{ "md", Lang.markdown },
+        .{ "toml", Lang.toml },       .{ "yaml", Lang.yaml },     .{ "yml", Lang.yaml },          .{ "markdown", Lang.markdown }, .{ "md", Lang.markdown }, .{ "rust", Lang.rust }, .{ "rs", Lang.rust },
     };
     inline for (map) |m| if (std.ascii.eqlIgnoreCase(name, m[0])) return m[1];
     return .text;

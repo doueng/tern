@@ -58,6 +58,7 @@ fn arity(args: []Value, n: usize, name: []const u8) E!void {
 }
 
 fn engineError(e: anyerror) void {
+    if (e == error.ReadOnly) return ed.errorMsg("E21: Cannot make changes, the buffer is read-only", .{});
     ed.errorMsg("error: {s}", .{@errorName(e)});
 }
 
@@ -281,6 +282,22 @@ fn bufLen(args: []Value) E!Value {
     return fixV(ed.curBuf().len());
 }
 
+/// (take-change!): the current buffer's lines changed since the last call,
+/// for a language server's incremental sync: [from to count], where the
+/// lines from from were replaced by the lines now there up to to, and
+/// count is the line count now (to = count: the change reaches the end);
+/// nil when nothing changed.
+fn takeChange(args: []Value) E!Value {
+    try arity(args, 0, "take-change!");
+    const b = ed.curBuf();
+    const c = b.takeChange() orelse return .nil;
+    // Line to starts after the newline that ends the change's last line;
+    // that newline is unchanged, so it starts a line in the old text too.
+    const from = text.lineOf(b, c[0]);
+    const to = text.lineOf(b, c[1]) + 1;
+    return api.coll.vectorFrom(&.{ fixV(from), fixV(to), fixV(text.lines(b)) });
+}
+
 fn lineCount(args: []Value) E!Value {
     try arity(args, 0, "line-count");
     return fixV(text.lines(ed.curBuf()));
@@ -453,7 +470,7 @@ fn popup(args: []Value) E!Value {
     p.selected = if (args[2].isFix()) @intCast(args[2].fix()) else -1;
     p.at_cursor = args[3].truthy();
     // Keep the selection in view.
-    const room: u32 = @max(1, ed.rows -| 6);
+    const room: u32 = p.room(ed.rows);
     if (p.selected >= 0) {
         const s: u32 = @intCast(p.selected);
         if (s < p.top) p.top = s;
@@ -541,6 +558,9 @@ fn appendText(args: []Value) E!Value {
     const h = try handleArg(args[0], "append!");
     const b = ed.buffer(h).?;
     const s = try bytes(args[1], "append!");
+    const ro = b.readonly;
+    b.readonly = false;
+    defer b.readonly = ro;
     const last = text.lastLine(b);
     var follow: [ed_mod.wins_max]bool = undefined;
     for (&ed.wins, 0..) |*w, i| follow[i] = w.used and w.buf.int() == h.int() and text.lineOf(b, @min(w.cursor, b.len())) >= last;
@@ -561,6 +581,9 @@ fn setText(args: []Value) E!Value {
     const h = try handleArg(args[0], "set-text!");
     const b = ed.buffer(h).?;
     const s = try bytes(args[1], "set-text!");
+    const ro = b.readonly;
+    b.readonly = false;
+    defer b.readonly = ro;
     b.delete(0, b.len()) catch |e| engineError(e);
     b.insert(0, s) catch |e| engineError(e);
     b.markClean();
@@ -927,6 +950,7 @@ const entries = [_]Entry{
     .{ .name = "buf-len", .f = bufLen },
     .{ .name = "edits", .f = editCount },
     .{ .name = "line-count", .f = lineCount },
+    .{ .name = "take-change!", .f = takeChange },
     .{ .name = "line-text", .f = lineText },
     .{ .name = "insert!", .f = insertText },
     .{ .name = "delete!", .f = deleteText },

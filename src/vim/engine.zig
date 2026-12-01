@@ -201,11 +201,16 @@ pub const Vim = struct {
             v.jmp.used = false;
         }
         if (v.idle()) v.startCommand();
-        switch (v.mode) {
-            .insert, .replace => try v.insertKey(k),
-            .cmdline => try v.cmdlineKey(k),
-            else => try v.normalKey(k),
-        }
+        const r: anyerror!void = switch (v.mode) {
+            .insert, .replace => v.insertKey(k),
+            .cmdline => v.cmdlineKey(k),
+            else => v.normalKey(k),
+        };
+        // An edit a read-only buffer refused ends the command, as a beep.
+        r catch |e| {
+            if (e == error.ReadOnly) v.fail();
+            return e;
+        };
         if (v.edited and v.after_edit != null and ed_mod.isLisp(v.ed.curSlot().lang)) {
             v.edited = false;
             try v.after_edit.?(v);
@@ -2781,7 +2786,7 @@ fn blockEnd(b: *const Buffer, line: u64, c2: u64, tabstop: u64) u64 {
 pub fn commentString(l: ed_mod.Lang) []const u8 {
     return switch (l) {
         .clojure, .scheme, .elisp => ";; ",
-        .zig, .go, .js, .c, .quint, .css => "// ",
+        .zig, .go, .js, .c, .quint, .css, .rust => "// ",
         .python, .sh, .nix, .toml, .yaml, .text, .markdown, .json => "# ",
         .html => "<!-- ",
         .org => "# ",

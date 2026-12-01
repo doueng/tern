@@ -42,7 +42,9 @@ Hyprland windows at the edge.
     SPC /  / SPC s p    search the project (rg)             SPC p p  switch project
     SPC g g             jj status (r d n c s u D RET q)     SPC g d/l/b  diff, log, annotate
     SPC c d/D/r/a/f/x   LSP definition, references, rename, code action, format, diagnostics
-    K, gd, C-SPC        hover, definition, completion
+    SPC c X / SPC c k   every open file's diagnostics / the documentation in *hover*
+    K, gd, gr, C-SPC    hover at the cursor, definition, references, completion popup (C-n C-p TAB)
+    (  in Insert mode   the call's signature, in the echo area
     s / S               jump: two characters, then a home-row label (avy, below / above)
     SPC o t / SPC o g   a shell or jjui in a Rex pane       SPC i  bbh Inbox
     > ) < ) > ( < (     slurp and barf in Lisp buffers; M-r raise, M-s splice, M-h M-l drag

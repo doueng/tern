@@ -8,7 +8,7 @@ const ESC = "\x1b";
 const MODES = ["NORMAL", "REC", "INSERT", "REPLACE", "VISUAL", "V-LINE", "V-BLOCK", "COMMAND"];
 
 type View = { drawn: boolean; mode: string | null; key: string | null; lines: string[]; line: number; col: number; dirty: boolean;
-  bottom: string; jumping: boolean; escEndsVisualJump: boolean; afterMacro: boolean; prompt: boolean };
+  bottom: string; jumping: boolean; escEndsVisualJump: boolean; afterMacro: boolean; prompt: boolean; readonly: boolean };
 
 const VISUALS = ["VISUAL", "V-LINE", "V-BLOCK"];
 
@@ -56,12 +56,16 @@ const view = extract((s): View => {
     line: lc ? parseInt(lc[1], 10) : 0,
     col: lc ? parseInt(lc[2], 10) : 0,
     dirty: / ●/.test(status),
+    // A read-only buffer (*hover*) refuses typing with E21.
+    readonly: / \[RO\]/.test(status),
     bottom,
     jumping,
     escEndsVisualJump,
     afterMacro,
-    // An M-x prompt above the status line reads keys while the mode stays.
-    prompt: lines.some((l) => /^\s*M-x /.test(l)),
+    // A prompt above the status line reads keys while the mode stays: M-x,
+    // any picker ("References: query_   3/40") and LSP rename. Its title
+    // row starts at column 1, where text rows have the gutter's 2 columns.
+    prompt: lines.some((l) => /^\s*M-x /.test(l)) || /^ [A-Z][\w -]*: /.test(lines[n - 3] ?? ""),
   };
 });
 const v = () => view.current;
@@ -108,14 +112,15 @@ export const positionSane = always(() => v().line >= 1 && v().col >= 1);
 // Tern never shows a Zig panic or a Clojure stack trace.
 export const noCrash = always(() => !v().lines.some((l) => /panic|reached unreachable|Exception|integer overflow/.test(l)));
 
-// A word typed in insert mode shows on the screen.
+// A word typed in insert mode shows on the screen, unless the buffer is
+// read-only.
 export const typedWordShows = always(() => {
   const was = v().mode;
   return next(() => {
     const k = v().key;
     // A view scrolled right (Vim's sidescroll 1) may hide the word's first
     // letters, so its last two must show.
-    return was !== "INSERT" || k === null || !/^[a-z]{3,6}$/.test(k) || v().lines.some((l) => l.includes(k.slice(-2)));
+    return was !== "INSERT" || v().readonly || k === null || !/^[a-z]{3,6}$/.test(k) || v().lines.some((l) => l.includes(k.slice(-2)));
   });
 });
 

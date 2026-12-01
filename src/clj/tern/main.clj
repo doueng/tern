@@ -19,7 +19,9 @@
                :cmdline []
                [:normal :motion])]
     (concat [[:buffer (:name b)]]
-            (when (str/starts-with? (str (:name b)) "*") [[:buffer "*"]])
+            ;; q and the like for every *buffer*, as Emacs's special-mode:
+            ;; not while typing in one (*scratch*).
+            (when (and (str/starts-with? (str (:name b)) "*") (not (#{:insert :replace} m))) [[:buffer "*"]])
             (map (fn [x] [:lang-mode (:lang b) x]) base)
             [[:lang (:lang b)]]
             base
@@ -80,6 +82,9 @@
   "One key typed: keymaps apply when the engine waits for a new command
   (or in Insert mode); otherwise the key is the engine's."
   [k]
+  (when @t/tip
+    (reset! t/tip false)
+    (tern.core/popup! nil [] nil false))
   (let [m (tern.core/mode)
         ours? (or (seq @pending)
                   (#{:insert :replace} m)
@@ -91,7 +96,8 @@
         (cond
           (and exact (not prefix?)) (do (reset! pending []) (tern.core/popup! nil [] nil false) (run-target exact) (t/run-hook :after-command))
           prefix? (reset! pending ks)
-          :else (do (reset! pending []) (tern.core/popup! nil [] nil false) (flush-to-engine! ks)))))))
+          :else (do (reset! pending []) (tern.core/popup! nil [] nil false) (flush-to-engine! ks)
+                    (when (= :insert m) (t/run-hook :insert-char k))))))))
 
 (defn- timeout-pending!
   "A prefix waited long enough: an exact binding on it runs."

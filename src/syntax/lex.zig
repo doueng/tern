@@ -16,6 +16,8 @@ pub const st_block: State = 2;
 pub const st_triple: State = 3;
 pub const st_triple1: State = 4;
 pub const st_fence: State = 5;
+/// HTML: inside a tag, where attributes run on to the next line.
+pub const st_tag: State = 6;
 
 const kw = struct {
     const zig = [_][]const u8{ "const", "var", "fn", "pub", "return", "if", "else", "while", "for", "switch", "break", "continue", "try", "catch", "defer", "errdefer", "struct", "enum", "union", "error", "orelse", "and", "or", "comptime", "inline", "test", "export", "extern", "packed", "usingnamespace", "anytype", "unreachable", "noreturn", "callconv", "threadlocal", "align", "opaque", "suspend", "resume", "nosuspend", "asm", "volatile", "linksection", "allowzero" };
@@ -27,6 +29,7 @@ const kw = struct {
     const nix = [_][]const u8{ "let", "in", "with", "rec", "inherit", "if", "then", "else", "assert", "import" };
     const quint = [_][]const u8{ "module", "import", "const", "var", "val", "def", "pure", "action", "temporal", "run", "type", "if", "else", "all", "any", "nondet", "export", "from", "as", "and", "or", "not", "iff", "implies", "match" };
     const lisp = [_][]const u8{ "def", "defn", "defn-", "defmacro", "defmulti", "defmethod", "defonce", "defprotocol", "defrecord", "deftype", "deftest", "fn", "let", "letfn", "loop", "recur", "if", "if-let", "if-not", "when", "when-let", "when-not", "when-some", "if-some", "cond", "condp", "case", "do", "doseq", "dotimes", "for", "try", "catch", "finally", "throw", "ns", "require", "import", "quote", "var", "binding", "and", "or", "not", "->", "->>", "some->", "cond->", "as->", "doto", "define", "lambda", "let*", "letrec", "begin", "set!", "defun", "defvar", "setq", "progn", "use-modules", "define-module", "define-public", "unless" };
+    const rust = [_][]const u8{ "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "static", "struct", "super", "trait", "type", "unsafe", "use", "where", "while", "Self" };
     const constants = [_][]const u8{ "true", "false", "nil", "null", "None", "True", "False", "undefined", "NaN", "self" };
 };
 
@@ -40,6 +43,7 @@ fn keywords(l: Lang) []const []const u8 {
         .c => &kw.c,
         .nix => &kw.nix,
         .quint => &kw.quint,
+        .rust => &kw.rust,
         .clojure, .scheme, .elisp => &kw.lisp,
         else => &.{},
     };
@@ -51,7 +55,7 @@ fn isLispLang(l: Lang) bool {
 
 fn lineComment(l: Lang) []const u8 {
     return switch (l) {
-        .zig, .go, .js, .c, .quint, .css => "//",
+        .zig, .go, .js, .c, .quint, .rust => "//",
         .python, .sh, .nix, .toml, .yaml => "#",
         .clojure, .scheme, .elisp => ";",
         else => "",
@@ -59,7 +63,7 @@ fn lineComment(l: Lang) []const u8 {
 }
 
 fn hasBlock(l: Lang) bool {
-    return l == .go or l == .js or l == .c or l == .css or l == .nix or l == .quint;
+    return l == .go or l == .js or l == .c or l == .css or l == .nix or l == .quint or l == .rust;
 }
 
 fn isWord(c: u8) bool {
@@ -81,7 +85,9 @@ pub fn line(lang: Lang, s: []const u8, start_state: State, cls: []Class) State {
     @memset(cls[0..s.len], .text);
     if (lang == .markdown) return markdown(s, start_state, cls);
     if (lang == .org) return org(s, start_state, cls);
-    if (lang == .text or lang == .html) return st_normal;
+    if (lang == .text) return st_normal;
+    if (lang == .html) return html(s, start_state, cls);
+    defer if (lang == .json) jsonKeys(s, cls);
     var st = start_state;
     var i: usize = 0;
     const lc = lineComment(lang);
@@ -141,6 +147,28 @@ pub fn line(lang: Lang, s: []const u8, start_state: State, cls: []Class) State {
             cls[i] = .string;
             i += 1;
             st = st_string;
+            continue;
+        }
+        if (lang == .rust and c == '\'' and !(i + 2 < s.len and (s[i + 1] == '\\' or s[i + 2] == '\''))) {
+            // A lifetime ('a), not a character.
+            const b = i;
+            i += 1;
+            while (i < s.len and isWord(s[i])) i += 1;
+            @memset(cls[b..i], .constant);
+            continue;
+        }
+        if (lang == .rust and c == '#' and i + 1 < s.len and (s[i + 1] == '[' or s[i + 1] == '!')) {
+            // An attribute, #[derive(Debug)], to its closing bracket.
+            const e = std.mem.indexOfScalarPos(u8, s, i, ']') orelse s.len - 1;
+            @memset(cls[i .. e + 1], .builtin);
+            i = e + 1;
+            continue;
+        }
+        if (lang == .css and c == '#' and i + 1 < s.len and std.ascii.isHex(s[i + 1])) {
+            const b = i;
+            i += 1;
+            while (i < s.len and std.ascii.isAlphanumeric(s[i])) i += 1;
+            @memset(cls[b..i], .number);
             continue;
         }
         if (c == '\'' and !lisp and lang != .zig and lang != .nix and lang != .toml) {
@@ -221,7 +249,7 @@ pub fn line(lang: Lang, s: []const u8, start_state: State, cls: []Class) State {
         if (isWord(c) or c == '@' or (c == '#' and lang == .c)) {
             const b = i;
             i += 1;
-            while (i < s.len and isWord(s[i])) i += 1;
+            while (i < s.len and (isWord(s[i]) or (lang == .css and s[i] == '-'))) i += 1;
             const w = s[b..i];
             if (prev_word_def) {
                 @memset(cls[b..i], .def);
@@ -232,6 +260,11 @@ pub fn line(lang: Lang, s: []const u8, start_state: State, cls: []Class) State {
             } else if (member(w, &kw.constants)) {
                 @memset(cls[b..i], .constant);
             } else if (w[0] == '@') {
+                @memset(cls[b..i], .builtin);
+            } else if (lang == .rust and i < s.len and s[i] == '!') {
+                @memset(cls[b .. i + 1], .builtin);
+                i += 1;
+            } else if (lang == .css and cssProperty(s, b, i)) {
                 @memset(cls[b..i], .builtin);
             } else if (std.ascii.isUpper(w[0])) {
                 @memset(cls[b..i], .type_);
@@ -244,7 +277,90 @@ pub fn line(lang: Lang, s: []const u8, start_state: State, cls: []Class) State {
         i += 1;
     }
     // A string runs on in Lisps, shell, Nix and Go raw; elsewhere it ends.
-    if (st == st_string and !(lisp or lang == .sh or lang == .nix or lang == .toml or lang == .python)) st = st_normal;
+    if (st == st_string and !(lisp or lang == .sh or lang == .nix or lang == .toml or lang == .python or lang == .rust)) st = st_normal;
+    return st;
+}
+
+/// A CSS property: the first word of a declaration, before its colon.
+fn cssProperty(s: []const u8, b: usize, e: usize) bool {
+    var k = b;
+    while (k > 0 and (s[k - 1] == ' ' or s[k - 1] == '\t')) k -= 1;
+    if (!(k == 0 or s[k - 1] == '{' or s[k - 1] == ';')) return false;
+    var j = e;
+    while (j < s.len and s[j] == ' ') j += 1;
+    return j < s.len and s[j] == ':';
+}
+
+/// JSON: a string before a colon is a key.
+fn jsonKeys(s: []const u8, cls: []Class) void {
+    var i: usize = 0;
+    while (i < s.len) : (i += 1) {
+        if (s[i] != ':' or cls[i] == .string) continue;
+        var e = i;
+        while (e > 0 and (s[e - 1] == ' ' or s[e - 1] == '\t')) e -= 1;
+        if (e == 0 or s[e - 1] != '"' or cls[e - 1] != .string) continue;
+        var b = e - 1;
+        while (b > 0 and cls[b - 1] == .string) b -= 1;
+        @memset(cls[b..e], .keyword);
+    }
+}
+
+/// HTML: tag names, attribute names and values, entities and comments.
+/// A comment (st_block) or a tag (st_tag) runs on to later lines.
+fn html(s: []const u8, start_state: State, cls: []Class) State {
+    var st = start_state;
+    var i: usize = 0;
+    while (i < s.len) {
+        if (st == st_block) {
+            const b = i;
+            const e = std.mem.indexOfPos(u8, s, i, "-->");
+            i = if (e) |x| x + 3 else s.len;
+            if (e != null) st = st_normal;
+            @memset(cls[b..i], .comment);
+            continue;
+        }
+        const c = s[i];
+        if (st == st_tag) {
+            if (c == '>' or (c == '/' and i + 1 < s.len and s[i + 1] == '>')) {
+                const e = if (c == '/') i + 2 else i + 1;
+                @memset(cls[i..e], .punct);
+                i = e;
+                st = st_normal;
+            } else if (c == '"' or c == '\'') {
+                const e = std.mem.indexOfScalarPos(u8, s, i + 1, c) orelse s.len - 1;
+                @memset(cls[i .. e + 1], .string);
+                i = e + 1;
+            } else if (isWord(c)) {
+                const b = i;
+                while (i < s.len and (isWord(s[i]) or s[i] == '-' or s[i] == ':')) i += 1;
+                @memset(cls[b..i], .type_);
+            } else i += 1;
+            continue;
+        }
+        if (std.mem.startsWith(u8, s[i..], "<!--")) {
+            st = st_block;
+            continue;
+        }
+        if (c == '<' and i + 1 < s.len and (isWord(s[i + 1]) or s[i + 1] == '/' or s[i + 1] == '!')) {
+            const b = i;
+            i += 1;
+            if (s[i] == '/' or s[i] == '!') i += 1;
+            cls[b] = .punct;
+            const n = i;
+            while (i < s.len and (isWord(s[i]) or s[i] == '-')) i += 1;
+            @memset(cls[n..i], .keyword);
+            st = st_tag;
+            continue;
+        }
+        if (c == '&') {
+            if (std.mem.indexOfScalarPos(u8, s, i, ';')) |e| if (e - i < 10) {
+                @memset(cls[i .. e + 1], .constant);
+                i = e + 1;
+                continue;
+            };
+        }
+        i += 1;
+    }
     return st;
 }
 
@@ -343,4 +459,41 @@ test "lexers" {
     try std.testing.expectEqual(Class.comment, cls[15]);
     try std.testing.expectEqual(st_string, line(.clojure, "(def s \"abc", st_normal, &cls));
     try std.testing.expectEqual(st_block, line(.c, "x /* y", st_normal, &cls));
+    // Rust: a lifetime is not a character; macros and attributes.
+    const r = "fn f<'a>(x: &'a str) -> char { println!(\"{}\", 'c'); }";
+    _ = line(.rust, r, st_normal, &cls);
+    try std.testing.expectEqual(Class.keyword, cls[0]);
+    try std.testing.expectEqual(Class.def, cls[3]);
+    try std.testing.expectEqual(Class.constant, cls[5]);
+    try std.testing.expectEqual(Class.text, cls[18]);
+    try std.testing.expectEqual(Class.builtin, cls[33]);
+    try std.testing.expectEqual(Class.string, cls[48]);
+    _ = line(.rust, "#[derive(Debug)] struct S;", st_normal, &cls);
+    try std.testing.expectEqual(Class.builtin, cls[8]);
+    try std.testing.expectEqual(Class.keyword, cls[17]);
+    // HTML: a tag's attributes run on to the next line; comments too.
+    const h = line(.html, "<a href=\"x\" &amp; <!-- c", st_normal, &cls);
+    try std.testing.expectEqual(Class.keyword, cls[1]);
+    try std.testing.expectEqual(Class.type_, cls[3]);
+    try std.testing.expectEqual(Class.string, cls[8]);
+    try std.testing.expectEqual(st_tag, h);
+    try std.testing.expectEqual(st_normal, line(.html, "class=b>x &amp; y", h, &cls));
+    try std.testing.expectEqual(Class.type_, cls[0]);
+    try std.testing.expectEqual(Class.constant, cls[11]);
+    try std.testing.expectEqual(st_block, line(.html, "<p>x</p> <!-- c", st_normal, &cls));
+    try std.testing.expectEqual(st_normal, line(.html, "c --> <br/>", st_block, &cls));
+    try std.testing.expectEqual(Class.comment, cls[0]);
+    try std.testing.expectEqual(Class.keyword, cls[7]);
+    // CSS: properties, hex colours, comments.
+    _ = line(.css, "a { background-color: #fff; } /* c */", st_normal, &cls);
+    try std.testing.expectEqual(Class.builtin, cls[4]);
+    try std.testing.expectEqual(Class.builtin, cls[15]);
+    try std.testing.expectEqual(Class.number, cls[22]);
+    try std.testing.expectEqual(Class.comment, cls[32]);
+    // JSON: keys apart from values.
+    _ = line(.json, "{\"k\": \"v\", \"n\" : 1}", st_normal, &cls);
+    try std.testing.expectEqual(Class.keyword, cls[2]);
+    try std.testing.expectEqual(Class.string, cls[7]);
+    try std.testing.expectEqual(Class.keyword, cls[12]);
+    try std.testing.expectEqual(Class.number, cls[17]);
 }

@@ -247,6 +247,16 @@
          (char-key? k) (recur (str s (key-char k)))
          :else (recur s))))))
 
+;; A tip: up to 10 lines at the cursor (hover), gone at the next key.
+
+(defonce tip (atom false))
+
+(defn tip!
+  "Shows s at the cursor until the next key."
+  [s]
+  (tern.core/popup! "" (vec (take 10 (str/split-lines s))) nil true)
+  (reset! tip true))
+
 (defn yes? [prompt]
   (= "yes" (select (str prompt " ") ["yes" "no"])))
 

@@ -450,7 +450,10 @@ fn drawGutter(c: *const Ctx, y: u16, l: u64, line_bg: Rgb, number: bool) void {
                 else => .changed,
             } };
         };
-        for (c.slot.diags.items) |d| if (d.line == l) {
+        // The most severe diagnostic on the line gives the sign.
+        var worst: u8 = 255;
+        for (c.slot.diags.items) |d| if (d.line == l and d.severity < worst) {
+            worst = d.severity;
             sign = .{ .cp = if (d.severity <= 1) '●' else '◦', .f = if (d.severity <= 1) .err else if (d.severity == 2) .warn else .info };
         };
         if (sign) |s| put(y, w.x, .{ .cp = s.cp, .fg = face(s.f), .bg = line_bg });
@@ -663,13 +666,17 @@ fn drawPopup(ed: *Editor, cursor_y: u16, cursor_x: u16) void {
     if (!p.visible) return;
     const n: u16 = @intCast(@min(p.lines.items.len, rows -| 4));
     if (p.at_cursor) {
+        // Completion and hover: below the cursor, or above when there is
+        // no room, at most p.room rows.
+        const m: u16 = @intCast(@min(p.lines.items.len, p.room(rows)));
         var wmax: u16 = 10;
-        for (p.lines.items[0..n]) |l| wmax = @max(wmax, @as(u16, @intCast(@min(l.len + 2, 60))));
-        const below = cursor_y + 1 + n < rows - 1;
-        const y0: u16 = if (below) cursor_y + 1 else cursor_y -| n;
+        const lo = @min(p.top, p.lines.items.len);
+        for (p.lines.items[lo..@min(lo + m, p.lines.items.len)]) |l| wmax = @max(wmax, @as(u16, @intCast(@min(l.len + 2, 60))));
+        const below = cursor_y + 1 + m < rows - 1;
+        const y0: u16 = if (below) cursor_y + 1 else cursor_y -| m;
         const x0: u16 = @min(cursor_x, cols -| wmax);
         var i: u16 = 0;
-        while (i < n) : (i += 1) {
+        while (i < m) : (i += 1) {
             const sel = @as(i32, i) + @as(i32, @intCast(p.top)) == p.selected;
             const bg = face(if (sel) .popup_sel else .popup);
             fill(y0 + i, x0, x0 + wmax, bg);

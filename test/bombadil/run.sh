@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Bombadil over Tern: random Vim keys in a 100x30 terminal, checking
-# test/bombadil/tern.ts on every screen. Args: [SECONDS] [org]; with org,
-# Org's keys over a copy of test/org/sample.org, checking org.ts (T262). Bombadil picks
+# test/bombadil/tern.ts on every screen. Args: [SECONDS] [org|lsp]; with org,
+# Org's keys over a copy of test/org/sample.org, checking org.ts (T262);
+# with lsp, LSP keys over a Rust file served by test/lsp/fake_server.clj,
+# checking lsp.ts (T252). Bombadil picks
 # its own keys; a failure leaves its trace for --reproduce.
 # Tern runs on a scratch copy of a Clojure file with no user config.
 set -euo pipefail
@@ -19,6 +21,14 @@ if [ "${2:-}" = org ]; then
   spec=test/bombadil/org.ts
   sample="$root/sample.org"
   cp test/org/sample.org "$sample"
+elif [ "${2:-}" = lsp ]; then
+  spec=test/bombadil/lsp.ts
+  mkdir -p "$root/proj/.git"
+  sample="$root/proj/main.rs"
+  for i in $(seq 40); do
+    printf 'fn add(a: i32, b: i32) -> i32 { a + b }\nfn main() {\n    let x = add(1, 2); // BAD %d\n}\n' "$i"
+  done > "$sample"
+  PATH="$PWD/test/lsp/bin:$PATH"
 else
   cp src/clj/tern/default.clj "$sample"
   # A long line of words, for soft wrap (SPC t w) to fold.
@@ -42,5 +52,7 @@ bombadil trace --json "$root/trace.bin" | bb -e '(let [ss (keep #(some-> % (ches
   (println "states" (count ms) "by mode" (into (sorted-map) (frequencies ms))
            "in a jump" (count (filter :jumping vs)) "jump prompts" (into (sorted-map) (frequencies (keep #(re-find #"^(?:char [12]|jump)" (:bottom % "")) vs)))
            "wrap toggles" (count (filter #(re-find #"^wrap here" (:bottom % "")) vs))
+           "hover tips" (count (filter (fn [v] (some #(re-find #"doc for " %) (:lines v))) vs))
+           "pickers" (count (filter :prompt vs))
            "with a fold" (count (filter (fn [s] (some #(-> % :value :folded) s)) ss))))'
 rm -rf "$root"

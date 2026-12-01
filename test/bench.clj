@@ -77,6 +77,43 @@
                      (tern.core/redraw)
                      (ms t0 (now)))))
                ["gg" "201G" "201G$" "201G500000|" "G"])))
+; Colours on a large file: a 200,000-line C file, typing in its middle
+; with each letter drawn; /* opens a comment that colours every line below.
+(spit "/tmp/tern-bench-big.c" (apply str (repeat 200000 "int add(int a, int b) { return a + b; } /* sum */ \"s\"\n")))
+(tern.core/open! "/tmp/tern-bench-big.c")
+(def t-hl-mid (let [t0 (now)] (tern.core/feed-keys "100000G") (tern.core/redraw) (ms t0 (now))))
+(def hl-typing
+  (do (tern.core/feed-keys "O")
+      (vec (for [c (concat "/* " (repeat 297 \a))]
+             (let [t0 (now)]
+               (tern.core/feed (int c))
+               (tern.core/redraw)
+               (ms t0 (now)))))))
+(tern.core/feed-keys "<Esc>")
+; Typing with a language server attached (test/lsp/fake_server.clj as
+; rust-analyzer, when test/lsp/bin is on PATH) in a 1.2 MB file: each change
+; is sent as the lines it touched, not the whole text.
+(require '[tern.mod.lsp :as lsp])
+(def lsp-typing
+  (when (lsp/server-cmds :rust)
+    (.mkdirs (java.io.File. "/tmp/tern-bench-lsp/.git"))
+    (spit "/tmp/tern-bench-lsp/big.rs" (apply str (repeat 20000 "fn add(a: i32, b: i32) -> i32 { a + b } // some words here\n")))
+    (tern.core/open! "/tmp/tern-bench-lsp/big.rs")
+    (lsp/sync!)
+    (let [end (+ (System/currentTimeMillis) 5000)]
+      (while (and (< (System/currentTimeMillis) end) (not (seq (get @lsp/diags (lsp/uri "/tmp/tern-bench-lsp/big.rs")))))
+        (#'tern.main/run-posted!)
+        (Thread/sleep 20)))
+    (tern.core/feed-keys "o")
+    (let [ts (vec (for [_ (range 300)]
+                    (let [t0 (now)]
+                      (tern.main/handle-key (int \a))
+                      (lsp/sync!)
+                      (#'tern.main/run-posted!)
+                      (tern.core/redraw)
+                      (let [t (ms t0 (now))] (Thread/sleep 5) t))))]
+      (tern.core/feed-keys "<Esc>")
+      (when (seq (get @lsp/servers [:rust "/tmp/tern-bench-lsp"])) ts))))
 ; A runaway hook is stopped by the 50 ms deadline.
 (t/add-hook! :bench ::runaway (fn [] (loop [i 0] (recur (inc i)))))
 (def t-hook (let [t0 (now)] (t/run-hook :bench) (ms t0 (now))))
@@ -93,6 +130,9 @@
              :typed-letter-p50-ms (pct typing 0.5) :typed-letter-p99-ms (pct typing 0.99)
              :jump-key-p50-ms (pct jump-lat 0.5) :jump-key-p99-ms (pct jump-lat 0.99) :jump-landed jump-landed
              :wrap-key-p50-ms (pct wrap-lat 0.5) :wrap-key-p99-ms (pct wrap-lat 0.99)
+             :highlight-jump-to-middle-ms t-hl-mid
+             :highlight-typed-p50-ms (pct hl-typing 0.5) :highlight-typed-p99-ms (pct hl-typing 0.99)
+             :lsp-typed-p50-ms (some-> lsp-typing (pct 0.5)) :lsp-typed-p99-ms (some-> lsp-typing (pct 0.99))
              :runaway-hook-stopped-after-ms t-hook
              :draw-100mb-end-ms t-draw-big
              :rss-mb-with-21-buffers (/ rss-kb 1024.0)})

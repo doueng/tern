@@ -26,7 +26,7 @@ pub const Handle = packed struct(u32) {
     }
 };
 
-pub const Lang = enum { text, clojure, scheme, elisp, zig, python, go, js, sh, markdown, c, nix, json, quint, html, css, toml, yaml, org };
+pub const Lang = enum { text, clojure, scheme, elisp, zig, python, go, js, sh, markdown, c, nix, json, quint, html, css, toml, yaml, org, rust };
 
 pub fn langOf(path: []const u8) Lang {
     const base = std.fs.path.basename(path);
@@ -38,7 +38,7 @@ pub fn langOf(path: []const u8) Lang {
         .{ ".jsx", Lang.js },      .{ ".sh", Lang.sh },        .{ ".bash", Lang.sh },      .{ ".fish", Lang.sh },     .{ ".md", Lang.markdown },
         .{ ".c", Lang.c },         .{ ".h", Lang.c },          .{ ".nix", Lang.nix },      .{ ".json", Lang.json },   .{ ".qnt", Lang.quint },
         .{ ".html", Lang.html },   .{ ".css", Lang.css },      .{ ".toml", Lang.toml },    .{ ".yml", Lang.yaml },    .{ ".yaml", Lang.yaml },
-        .{ ".org", Lang.org },
+        .{ ".org", Lang.org },     .{ ".rs", Lang.rust },
     };
     inline for (map) |m| if (std.mem.eql(u8, ext, m[0])) return m[1];
     if (std.mem.eql(u8, base, "bb.edn")) return .clojure;
@@ -183,6 +183,12 @@ pub const Popup = struct {
     at_cursor: bool = false,
     visible: bool = false,
     top: u32 = 0,
+
+    /// The rows of lines it shows at most, in a screen of rows.
+    pub fn room(p: *const Popup, rows: u16) u16 {
+        const r: u16 = @max(1, rows -| 6);
+        return if (p.at_cursor) @min(r, 10) else r;
+    }
 };
 
 pub const Editor = struct {
