@@ -134,6 +134,8 @@
 
 (defn load-config! []
   (let [p (str (config-dir) "/init.clj")]
+    ;; Watched even while missing, so the first one loads once saved.
+    (swap! watched update p identity)
     (when (.exists (java.io.File. p))
       (let [t0 (System/nanoTime)]
         (try (load-file p)

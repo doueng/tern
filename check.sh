@@ -38,6 +38,11 @@ zig build -p rel --release -Dstrip=true
 echo '== line numbers (off by default, SPC t l, M-x, t/line-numbers!)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/line_numbers.clj")'
 
+echo '== config reload (init.clj, the first one too, loads when saved)'
+cfg=$(mktemp -d)
+XDG_CONFIG_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/config_reload.clj")'
+rm -rf "$cfg"
+
 echo '== org (tern.mod.org through the keymaps)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/org/org_test.clj")' >/dev/null
 
