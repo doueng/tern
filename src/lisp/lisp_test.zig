@@ -30,6 +30,15 @@ test "parinfer closes what you type" {
     try check("(defn f []\n  (g x)\n  (h y))\n", "Gdd", "{\"lines\":[\"(defn f []\",\"  (g x))\"],\"line\":2,\"col\":2,\"mode\":\"normal\"}");
 }
 
+test "a new line takes the indent its parens give it (T265)" {
+    // o after a closed top-level form opens a sibling at column 0, not inside it.
+    try check("(defn add [a b]\n  (+ a b))\n", "jo(defn sq [x]<Esc>", "{\"lines\":[\"(defn add [a b]\",\"  (+ a b))\",\"(defn sq [x])\"],\"line\":3,\"col\":11,\"mode\":\"normal\"}");
+    // Enter inside a defn indents its body by two.
+    try check("", "i(defn f [x]<CR>x<Esc>", "{\"lines\":[\"(defn f [x]\",\"  x)\"],\"line\":2,\"col\":2,\"mode\":\"normal\"}");
+    // o on a line inside a let opens one more binding-level line under its body.
+    try check("(let [a 1]\n  a)\n", "o(inc a)<Esc>", "{\"lines\":[\"(let [a 1]\",\"  (inc a)\",\"  a)\"],\"line\":2,\"col\":8,\"mode\":\"normal\"}");
+}
+
 test "structural commands" {
     try check("(a b) c\n", "l:sexp-slurp-forward<CR>", "{\"lines\":[\"(a b c)\"],\"line\":1,\"col\":1,\"mode\":\"normal\"}");
     try check("(a b c)\n", "l:sexp-barf-forward<CR>", "{\"lines\":[\"(a b) c\"],\"line\":1,\"col\":1,\"mode\":\"normal\"}");

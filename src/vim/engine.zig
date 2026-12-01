@@ -116,6 +116,9 @@ pub const Vim = struct {
     op_g: bool = false,
     /// Re-indents lines (the = operator); lisp.zig sets it for Lisps.
     indent_fn: ?*const fn (*Vim, u64, u64) anyerror!void = null,
+    /// The indent of a new line whose text follows byte pos, or null for
+    /// autoindent's copy; lisp.zig sets it so o and Enter follow the parens.
+    newline_indent_fn: ?*const fn (*Vim, u64) anyerror!?u64 = null,
     textwidth: u64 = 80,
     visual_op: bool = false,
     /// s or S under way: its characters, then its candidates and labels.
@@ -2274,11 +2277,24 @@ pub const Vim = struct {
         if (kind != .open_below and kind != .open_above and kind != .change) v.ai_line = null;
     }
 
+    /// The indent for a new line after byte pos: a Lisp's from its parens
+    /// (newline_indent_fn), else autoindent's copy of LINE's up to col max.
+    fn newIndent(v: *Vim, line: u64, pos: u64, max: u64) ![]u8 {
+        const b = v.buf();
+        if (!v.ed.opts.autoindent) return gpa.alloc(u8, 0);
+        if (v.newline_indent_fn) |f| if (ed_mod.isLisp(v.ed.curSlot().lang)) if (try f(v, pos)) |n| {
+            const s = try gpa.alloc(u8, n);
+            @memset(s, ' ');
+            return s;
+        };
+        return text.dupe(gpa, b, text.start(b, line), text.start(b, line) + @min(text.indentLen(b, line), max));
+    }
+
     /// o and O: a new line below or above with the current line's indent.
     fn openLine(v: *Vim, above: bool) !void {
         const b = v.buf();
         const line = text.lineOf(b, v.cur());
-        const ind = if (v.ed.opts.autoindent) try text.dupe(gpa, b, text.start(b, line), text.start(b, line) + text.indentLen(b, line)) else try gpa.alloc(u8, 0);
+        const ind = try v.newIndent(line, if (above) (if (line == 0) 0 else text.start(b, line) - 1) else text.nul(b, line), std.math.maxInt(u64));
         defer gpa.free(ind);
         if (above) {
             const s = text.start(b, line);
@@ -2325,8 +2341,7 @@ pub const Vim = struct {
             const p = v.cur();
             const line = text.lineOf(b, p);
             if (v.mode == .replace) try v.replaced.append(gpa, 0);
-            const ind_len = if (v.ed.opts.autoindent) text.indentLen(b, line) else 0;
-            const ind = try text.dupe(gpa, b, text.start(b, line), text.start(b, line) + @min(ind_len, p - text.start(b, line)));
+            const ind = try v.newIndent(line, p, p - text.start(b, line));
             defer gpa.free(ind);
             // An indent nobody typed after is removed on leaving the line.
             if (v.ai_line) |al| if (al == line and text.firstNonBlank(b, line) == text.nul(b, line)) {

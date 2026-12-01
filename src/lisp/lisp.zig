@@ -22,6 +22,7 @@ pub const region_lines_max: u64 = 5000;
 pub fn install(v: *Vim) void {
     v.after_edit = afterEdit;
     v.indent_fn = indentLines;
+    v.newline_indent_fn = newlineIndent;
 }
 
 // The region: the top-level forms around the cursor.
@@ -385,6 +386,25 @@ fn wantIndent(a: std.mem.Allocator, s: []const u8, ns: []const Node, ls: usize) 
         if (second.start < ls and lineStartOf(s, second.start) == lineStartOf(s, head.start)) return colOf(s, second.start);
     }
     return ocol + 1;
+}
+
+/// The indent of a new line whose text follows byte pos (o, O and Enter),
+/// from the forms before it; null in a string or with parinfer off.
+pub fn newlineIndent(v: *Vim, pos: u64) anyerror!?u64 {
+    if (!v.ed.opts.parinfer) return null;
+    const b = v.buf();
+    if (pos == 0 or b.len() == 0) return 0;
+    const line = text.lineOf(b, @min(pos, b.len() - 1));
+    const r = regionFor(b, line, line) orelse return null;
+    if (pos <= r.from) return 0;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const before = try text.dupe(a, b, r.from, @min(pos, r.to));
+    const s = try std.mem.concat(a, u8, &.{ before, "\n" });
+    const ns = try scan(a, s);
+    for (ns) |n| if (n.kind == .string and n.start < s.len and (s.len < n.end or !n.closed)) return null;
+    return try wantIndent(a, s, ns, s.len);
 }
 
 /// = on lines l1..l2: re-indent, then let paren mode put the parens back.
