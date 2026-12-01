@@ -1,4 +1,4 @@
-;; bbh super's frontend in Tern (T258): the Inbox (the thread list beside the
+;; bbh super's frontend in Tern (T258): the Inbox (the thread list over the
 ;; selected thread, or every thread in one outline), the Router's and each
 ;; Worker's transcript as it grows, a composer that sends with C-n, the Docs
 ;; list and generated images. bbh's own code runs in this process (its
@@ -10,7 +10,7 @@
             [tern.api :as t :refer [defcommand]]
             [tern.bbh.view :as v]))
 
-(declare transcript-keys! open-worker! draw-list! refresh! compose! goto! select! jump! tell-selection!)
+(declare transcript-keys! open-worker! draw-list! refresh! compose! goto! select! jump! tell-selection! redraw! other-pane!)
 
 ;;; bbh's code, loaded from its checkout the first time it is needed.
 
@@ -119,6 +119,11 @@
 (def list-buf "*bbh threads*")
 (def thread-buf "*bbh thread*")
 (def outline-buf "*bbh inbox*")
+
+(defonce config
+  ;; :list-rows, the thread list's height over the selected thread, its mode
+  ;; line included; list-rows! sets it from init.clj.
+  (atom {:list-rows 10}))
 
 (defonce inbox
   (atom {:view :split      ; or :outline, as gv switches
@@ -387,30 +392,58 @@
 
 (defn select!
   "Thread ID becomes the selected one: the list's cursor goes to it and the
-  right side shows it, its progress fetched."
+  pane under the list shows it, its progress fetched."
   [id]
   (swap! inbox assoc :selected id)
   (draw-thread!)
   (async! #(fetch-progress id) (fn [p] (swap! inbox assoc-in [:progress id] p) (when (= id (:selected @inbox)) (draw-thread!)))))
 
+(defn follow-list!
+  "In the thread list: whatever moved its cursor (j, k, gg, G, a search,
+  C-d), the thread it lands on shows under the list. Bound keys run it
+  after their command; the engine's own motions (gg, a search) run no
+  hook, so a timer runs it too, and tells bbh the selection for voice."
+  []
+  (when (current? list-buf)
+    (let [{:keys [thread]} (here)]
+      (when (and thread (not= thread (:selected @inbox)))
+        (select! thread)))))
+
 ;;; Views.
 
-(defn layout-split! []
+(defn layout-split!
+  "The thread list on top, list-rows high whatever the screen's size, and
+  the selected thread under it in the rest; the list is current."
+  []
   (t/ex! "only")
   (show! thread-buf "" "org")
   (display! thread-buf)
-  ;; :vsplit puts the new window on the left, and it is current: the list.
-  (t/ex! "vsplit")
+  ;; split-above! puts the new window on top, and it is current: the list.
+  (tern.core/split-above! (:list-rows @config))
   (show! list-buf "" "org")
   (display! list-buf))
 
-(defcommand bbh-inbox "bbh's Inbox: the thread list beside the selected thread (gv: one outline)." []
+(defcommand bbh-inbox "bbh's Inbox: the thread list over the selected thread (gv: one outline)." []
   (listen!)
   (if (= :split (:view @inbox))
     (layout-split!)
     (do (t/ex! "only") (show! outline-buf "" "org") (display! outline-buf)))
   (redraw!)
   (refresh!))
+
+(defn list-rows!
+  "The thread list's height in the Inbox, its mode line included: 10 by
+  default, so about nine threads show and the selected one gets the rest.
+  In init.clj, (tern.mod.bbh/list-rows! 14). A shown Inbox lays out again."
+  [n]
+  (when-not (and (int? n) (<= 3 n 200))
+    (throw (ex-info (str "list-rows!: " (pr-str n) " is not a whole number of rows from 3 to 200") {:rows n})))
+  (swap! config assoc :list-rows n)
+  (when (and (= :split (:view @inbox)) (window-of list-buf))
+    (let [in-list (current? list-buf)]
+      (layout-split!)
+      (redraw!)
+      (when-not in-list (other-pane!)))))
 
 (defcommand bbh-inbox-toggle-view "Switch between the split view and the one-buffer outline." []
   (swap! inbox (fn [st] (-> st (update :view {:split :outline :outline :split}) (assoc :seen-keys #{} :folds nil) with-default-folds)))
@@ -448,9 +481,12 @@
 (defcommand bbh-inbox-next-waiting "Next thread waiting on you." [] (step-waiting! 1))
 (defcommand bbh-inbox-previous-waiting "Previous thread waiting on you." [] (step-waiting! -1))
 
-(defcommand bbh-inbox-other-pane "Move between the thread list and the selected thread." []
+(defn other-pane! []
   (let [target (if (current? list-buf) thread-buf list-buf)]
     (if-let [w (window-of target)] (tern.core/select-window! (:index w)) (t/message "o: only in the split view"))))
+
+(defcommand bbh-inbox-other-pane "Move between the thread list and the selected thread (o, TAB in the list)." []
+  (other-pane!))
 
 (defcommand bbh-inbox-fold "Fold or unfold the heading here (TAB); on a tool result, show it whole." []
   (let [{:keys [key]} (here)]
@@ -795,6 +831,9 @@
   stays while the target does. With :focus false it shows without taking
   the cursor, as when a transcript opens."
   [{:keys [kind thread ask text] :as target} & [{:keys [focus] :or {focus true}}]]
+  ;; From the list, the box opens under the selected thread, so the list keeps its rows.
+  (when-let [w (and (current? list-buf) (not (window-of compose-buf)) (window-of thread-buf))]
+    (tern.core/select-window! (:index w)))
   (let [keep? (and (nil? text) (handle-of compose-buf) (same-target? target @composing))
         back (tern.core/window)]
     (reset! composing target)
@@ -1051,6 +1090,8 @@
 
 (defn init! []
   (bind-keys!)
+  (t/add-hook! :after-command ::follow follow-list!)
+  (t/every! ::follow 150 #(do (follow-list!) (tell-selection!)))
   (t/add-hook! :after-command ::selection tell-selection!)
   (t/add-hook! :startup ::env start-from-env!)
   (t/add-hook! :quit ::listener unlisten!))

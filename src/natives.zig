@@ -659,6 +659,16 @@ fn splitBelow(args: []Value) E!Value {
     return .nil;
 }
 
+/// (split-above! rows): the current window split with a new one over
+/// it, rows high (mode line included) as the screen resizes; the new one is
+/// current and shows the same buffer. bbh's thread list (T258).
+fn splitAbove(args: []Value) E!Value {
+    try arity(args, 1, "split-above!");
+    const rows = try uint(args[0], "split-above!");
+    ed.splitAbove(@intCast(@min(rows, 1000))) catch return fail("split-above!: too many windows", .{});
+    return .nil;
+}
+
 /// (select-window! i): window i becomes the current one.
 fn selectWindow(args: []Value) E!Value {
     try arity(args, 1, "select-window!");
@@ -978,6 +988,7 @@ const entries = [_]Entry{
     .{ .name = "windows", .f = windowList },
     .{ .name = "select-window!", .f = selectWindow },
     .{ .name = "split-below!", .f = splitBelow },
+    .{ .name = "split-above!", .f = splitAbove },
     .{ .name = "diags-here", .f = diagsAt },
     .{ .name = "deadline!", .f = deadline },
     .{ .name = "leave-terminal!", .f = leaveTerminal },

@@ -252,6 +252,52 @@ test "splitBelow: a fixed box under the window, through resizes and close" {
     try std.testing.expectEqual(@as(u16, 23), ed.wins[ed.cur].h);
 }
 
+// bbh's thread list (T258): split-above keeps the new window on top, its
+// height fixed as the screen resizes, and the composer's box split from
+// the window below leaves it alone.
+test "splitAbove: a fixed list over the window, through resizes, a box and close" {
+    const ed = try gpa.create(Editor);
+    defer gpa.destroy(ed);
+    ed.* = .{};
+    try ed.init();
+    const below = ed.cur;
+    try ed.splitAbove(10);
+    const list = ed.cur;
+    try std.testing.expect(list != below);
+    ed.arrange();
+    // 24 rows, the last the command line: 10 for the list, 13 below.
+    try std.testing.expectEqual(@as(u16, 0), ed.wins[list].y);
+    try std.testing.expectEqual(@as(u16, 10), ed.wins[list].h);
+    try std.testing.expectEqual(@as(u16, 10), ed.wins[below].y);
+    try std.testing.expectEqual(@as(u16, 13), ed.wins[below].h);
+    ed.rows = 60;
+    ed.arrange();
+    try std.testing.expectEqual(@as(u16, 10), ed.wins[list].h);
+    try std.testing.expectEqual(@as(u16, 49), ed.wins[below].h);
+    // A screen too small for both keeps two rows below.
+    ed.rows = 7;
+    ed.arrange();
+    try std.testing.expectEqual(@as(u16, 4), ed.wins[list].h);
+    try std.testing.expectEqual(@as(u16, 2), ed.wins[below].h);
+    // The composer's box under the window below: the list keeps its rows.
+    ed.rows = 24;
+    ed.cur = below;
+    try ed.splitBelow(6);
+    const box = ed.cur;
+    ed.arrange();
+    try std.testing.expectEqual(@as(u16, 10), ed.wins[list].h);
+    try std.testing.expectEqual(@as(u16, 7), ed.wins[below].h);
+    try std.testing.expectEqual(@as(u16, 6), ed.wins[box].h);
+    try std.testing.expect(ed.closeWindow());
+    ed.arrange();
+    try std.testing.expectEqual(@as(u16, 10), ed.wins[list].h);
+    try std.testing.expectEqual(@as(u16, 13), ed.wins[below].h);
+    ed.cur = list;
+    try std.testing.expect(ed.closeWindow());
+    ed.arrange();
+    try std.testing.expectEqual(@as(u16, 23), ed.wins[ed.cur].h);
+}
+
 test "ex substitute and global" {
     try check("foo bar foo\nfoo\n", ":%s/foo/x/g<CR>", "{\"lines\":[\"x bar x\",\"x\"],\"line\":2,\"col\":0,\"mode\":\"normal\"}");
     try check("a1\nb\na2\n", ":g/a/d<CR>", "{\"lines\":[\"b\"],\"line\":1,\"col\":0,\"mode\":\"normal\"}");

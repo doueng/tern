@@ -75,6 +75,12 @@ wraps this buffer's at word boundaries (Doom's visual-line-mode), and j and
 k then move by visual rows; SPC t W, or (t/wrap! true) in init.clj, wraps
 every buffer's. Wrapping only changes the display, never the file.
 
+SPC i opens bbh's Inbox: the thread list on top, 10 rows, and the selected
+thread under it in the rest. Any move in the list (j, k, gg, a search)
+shows the thread it lands on, and the list scrolls to keep it in view; o or
+TAB switches between the two, and the Inbox's keys work in both.
+(tern.mod.bbh/list-rows! 14) in init.clj sets the list's height.
+
 ## Config
 
 ~/.config/tern/init.clj is loaded at start and again whenever it changes.
