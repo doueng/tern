@@ -5,7 +5,9 @@
 const std = @import("std");
 const Lang = @import("../editor.zig").Lang;
 
-pub const Class = enum(u8) { text, comment, string, number, keyword, constant, def, type_, builtin, punct, paren1, paren2, paren3, heading, link, code };
+/// The first 16 share their Face's number; the rest, Org's (T262), are
+/// mapped to the Face of the same name.
+pub const Class = enum(u8) { text, comment, string, number, keyword, constant, def, type_, builtin, punct, paren1, paren2, paren3, heading, link, code, h2, h3, h4, todo, done, tag, date, strong, emph, under, strike, verbatim, orgcode, table, meta, hide };
 
 pub const State = u8;
 pub const st_normal: State = 0;
@@ -284,65 +286,10 @@ fn markdown(s: []const u8, start_state: State, cls: []Class) State {
     return st_normal;
 }
 
-/// Org, as bbh's Inbox and transcripts write it (T258): headings by
-/// level, #+ keywords and blocks, [tags], and paths and URLs set off by
-/// spaces as links, so they read as the selectable things they are.
+/// Org: org.zig parses each line and colours it; inside a src block the
+/// block's language colours it (T262).
 fn org(s: []const u8, start_state: State, cls: []Class) State {
-    const t = std.mem.trimLeft(u8, s, " ");
-    if (start_state == st_fence) {
-        @memset(cls[0..s.len], .code);
-        if (std.ascii.startsWithIgnoreCase(t, "#+end_")) {
-            @memset(cls[0..s.len], .comment);
-            return st_normal;
-        }
-        return st_fence;
-    }
-    if (std.ascii.startsWithIgnoreCase(t, "#+begin_")) {
-        @memset(cls[0..s.len], .comment);
-        return st_fence;
-    }
-    if (std.mem.startsWith(u8, t, "#+")) {
-        @memset(cls[0..s.len], .comment);
-        return st_normal;
-    }
-    var stars: usize = 0;
-    while (stars < s.len and s[stars] == '*') stars += 1;
-    if (stars > 0 and stars < s.len and s[stars] == ' ') {
-        @memset(cls[0..s.len], switch (stars) {
-            1 => .heading,
-            2 => .keyword,
-            else => .def,
-        });
-        return st_normal;
-    }
-    var i: usize = 0;
-    while (i < s.len) {
-        const word_start = i == 0 or s[i - 1] == ' ' or s[i - 1] == '\t';
-        if (word_start and (s[i] == '/' or std.mem.startsWith(u8, s[i..], "http://") or std.mem.startsWith(u8, s[i..], "https://") or std.mem.startsWith(u8, s[i..], "~/"))) {
-            const e = std.mem.indexOfAnyPos(u8, s, i, " \t") orelse s.len;
-            if (e > i + 1) {
-                @memset(cls[i..e], .link);
-                i = e;
-                continue;
-            }
-        }
-        if (s[i] == '[') {
-            if (std.mem.indexOfScalarPos(u8, s, i + 1, ']')) |e| {
-                @memset(cls[i .. e + 1], .constant);
-                i = e + 1;
-                continue;
-            }
-        }
-        if (s[i] == '`' or s[i] == '=' or s[i] == '~') {
-            if (word_start) if (std.mem.indexOfScalarPos(u8, s, i + 1, s[i])) |e| {
-                @memset(cls[i .. e + 1], .code);
-                i = e + 1;
-                continue;
-            };
-        }
-        i += 1;
-    }
-    return st_normal;
+    return @import("org.zig").colour(s, start_state, cls);
 }
 
 test "org" {
@@ -350,7 +297,17 @@ test "org" {
     _ = line(.org, "* T12 Title", st_normal, &cls);
     try std.testing.expectEqual(Class.heading, cls[3]);
     _ = line(.org, "** a1 ask", st_normal, &cls);
-    try std.testing.expectEqual(Class.keyword, cls[0]);
+    try std.testing.expectEqual(Class.hide, cls[0]);
+    try std.testing.expectEqual(Class.h2, cls[3]);
+    _ = line(.org, "*** DONE x :t:", st_normal, &cls);
+    try std.testing.expectEqual(Class.done, cls[4]);
+    try std.testing.expectEqual(Class.tag, cls[12]);
+    _ = line(.org, "a *b* /c/ =d= [[e][f]] <2026-12-01 Tue>", st_normal, &cls);
+    try std.testing.expectEqual(Class.strong, cls[3]);
+    try std.testing.expectEqual(Class.emph, cls[7]);
+    try std.testing.expectEqual(Class.verbatim, cls[11]);
+    try std.testing.expectEqual(Class.link, cls[15]);
+    try std.testing.expectEqual(Class.date, cls[25]);
     const p = "see /home/x/a.html line 3 and https://e.com/q [tern] done";
     _ = line(.org, p, st_normal, &cls);
     try std.testing.expectEqual(Class.text, cls[0]);
@@ -359,10 +316,15 @@ test "org" {
     try std.testing.expectEqual(Class.text, cls[18]);
     try std.testing.expectEqual(Class.link, cls[34]);
     try std.testing.expectEqual(Class.constant, cls[46]);
-    try std.testing.expectEqual(st_fence, line(.org, "#+begin_src clojure", st_normal, &cls));
-    try std.testing.expectEqual(st_fence, line(.org, "(+ 1 2)", st_fence, &cls));
+    // A src block is coloured by its language: defn is a Clojure keyword.
+    const in = line(.org, "#+begin_src clojure", st_normal, &cls);
+    try std.testing.expect(in != st_normal);
+    try std.testing.expectEqual(in, line(.org, "(defn f [])", in, &cls));
+    try std.testing.expectEqual(Class.keyword, cls[1]);
+    try std.testing.expectEqual(st_normal, line(.org, "#+end_src", in, &cls));
+    const res = line(.org, "#+begin_result done 1", st_normal, &cls);
+    _ = line(.org, "=> 1", res, &cls);
     try std.testing.expectEqual(Class.code, cls[0]);
-    try std.testing.expectEqual(st_normal, line(.org, "#+end_src", st_fence, &cls));
 }
 
 test "lexers" {

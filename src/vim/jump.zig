@@ -7,6 +7,7 @@
 const std = @import("std");
 const text = @import("../core/text.zig");
 const Buffer = @import("../core/buffer.zig").Buffer;
+const folds = @import("../core/fold.zig");
 
 /// avy-keys' default, in avy's order.
 pub const label_keys = "asdfghjkl";
@@ -15,7 +16,8 @@ pub const depth_max = 8;
 
 /// What a window draws: text rows from line top, display columns from
 /// left (bytes on a line longer than text.long_line_bytes, as draw.zig).
-pub const View = struct { top: u64, rows: u64, left: u64, cols: u64, tabstop: u64 };
+/// Lines in hidden are folded away and take no row (T262).
+pub const View = struct { top: u64, rows: u64, left: u64, cols: u64, tabstop: u64, hidden: []const folds.Range = &.{} };
 
 /// A match: where it starts, and the cell it is drawn at in the view.
 pub const Cand = struct { pos: u64, row: u32, col: u32 };
@@ -56,8 +58,11 @@ pub fn candidates(b: *const Buffer, view: View, cursor: u64, c1: u21, c2: u21, b
     const f2 = fold(c2);
     const nlines = text.lines(b);
     var row: u64 = 0;
-    while (row < view.rows and view.top + row < nlines) : (row += 1) {
-        const l = view.top + row;
+    var l: u64 = view.top;
+    while (row < view.rows and l < nlines) : ({
+        row += 1;
+        l = folds.next(view.hidden, l);
+    }) {
         const ls = text.start(b, l);
         const llen = text.lineLen(b, l);
         if (!back and ls + llen < cursor) continue;

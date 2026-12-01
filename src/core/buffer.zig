@@ -33,6 +33,10 @@ pub const Version = struct {
 
 pub const Mark = struct { pos: u64 = 0, set: bool = false };
 
+/// A fold: the start of the line it hangs on, moved by edits like a mark,
+/// and its kind (org.FoldKind); the lines it hides come from the text.
+pub const Fold = struct { pos: u64, kind: u8 };
+
 pub const Buffer = struct {
     pool: *piece.Pool,
     store: piece.Store,
@@ -57,6 +61,10 @@ pub const Buffer = struct {
     /// Line anchors for :g, moved by edits like marks; a deleted line's
     /// anchor becomes gone.
     anchors: std.ArrayList(u64) = .empty,
+    /// Closed folds (T262). A fold whose line is deleted goes with it.
+    folds: std.ArrayList(Fold) = .empty,
+    /// Counts changes to folds, so views know to work out the lines again.
+    fold_gen: u64 = 0,
     pub const gone = std.math.maxInt(u64);
 
     const gpa = std.heap.page_allocator;
@@ -110,6 +118,7 @@ pub const Buffer = struct {
         for (b.versions.items) |v| b.pool.release(v.root);
         b.versions.deinit(gpa);
         b.anchors.deinit(gpa);
+        b.folds.deinit(gpa);
         b.pool.release(b.root);
         b.pool.release(b.saved_root);
         b.store.deinit();
@@ -175,6 +184,9 @@ pub const Buffer = struct {
         for (&b.marks) |*m| {
             if (m.set and (m.pos > pos or (m.pos == pos and nl_end))) m.pos += text.len;
         }
+        for (b.folds.items) |*f| {
+            if (f.pos > pos or (f.pos == pos and nl_end)) f.pos += text.len;
+        }
         for (b.anchors.items) |*a| {
             if (a.* != gone and (a.* > pos or (a.* == pos and nl_end))) a.* += text.len;
         }
@@ -195,6 +207,14 @@ pub const Buffer = struct {
             if (a.* == gone or a.* < pos) continue;
             a.* = if (a.* < pos + n) gone else a.* - n;
         }
+        var kept: usize = 0;
+        for (b.folds.items) |f| {
+            if (f.pos >= pos and f.pos < pos + n) continue;
+            b.folds.items[kept] = .{ .pos = if (f.pos >= pos + n) f.pos - n else f.pos, .kind = f.kind };
+            kept += 1;
+        }
+        if (kept != b.folds.items.len) b.fold_gen += 1;
+        b.folds.shrinkRetainingCapacity(kept);
     }
 
     /// Ends an undo step: the edits since the last commit become one

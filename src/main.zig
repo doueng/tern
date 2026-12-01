@@ -21,6 +21,7 @@ const libs = [_]fastbb.Lib{
     .{ .name = "tern.main", .src = @embedFile("clj/tern/main.clj") },
     .{ .name = "tern.default", .src = @embedFile("clj/tern/default.clj") },
     .{ .name = "tern.mod.lisp", .src = @embedFile("clj/tern/mod/lisp.clj") },
+    .{ .name = "tern.mod.org", .src = @embedFile("clj/tern/mod/org.clj") },
     .{ .name = "tern.mod.jj", .src = @embedFile("clj/tern/mod/jj.clj") },
     .{ .name = "tern.mod.lsp", .src = @embedFile("clj/tern/mod/lsp.clj") },
     .{ .name = "tern.mod.rex", .src = @embedFile("clj/tern/mod/rex.clj") },
@@ -33,7 +34,7 @@ fn init() anyerror!void {
     try natives.define();
     // Tern's namespaces are read and compiled here, once, so the image
     // holds them and a start only maps it (decision 15).
-    _ = try eval("(require 'tern.api 'tern.main 'tern.default 'tern.mod.lisp 'tern.mod.jj 'tern.mod.lsp 'tern.mod.rex 'tern.bbh.view 'tern.mod.bbh)");
+    _ = try eval("(require 'tern.api 'tern.main 'tern.default 'tern.mod.lisp 'tern.mod.org 'tern.mod.jj 'tern.mod.lsp 'tern.mod.rex 'tern.bbh.view 'tern.mod.bbh)");
 }
 
 fn eval(src: []const u8) !api.value.Value {

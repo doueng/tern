@@ -6,12 +6,23 @@
 #   4. the Quint specs for modes and undo: tests, a seeded run, TLC
 #   5. Bombadil's random keys against rel/tern for 60 s (test/bombadil)
 #   6. Lisp files stay parinfer-stable
+#   7. Org (T262): the parser's round trip on the person's Org files (read
+#      only) in gate 1, tern.mod.org's commands through the keymaps, and
+#      Bombadil's Org keys over test/org/sample.org
 # COMPARE=1 also times Tern against Neovim and Doom Emacs (test/compare.py).
 # Gate 3 wants 99%; it stands at 96.9% on 2,000 (docs/decisions.html, 9),
 # so this holds it at 95% until the residuals are fixed.
 set -euo pipefail
 cd "$(dirname "$0")"
-zig() { guix shell zig@0.15 -- zig "$@"; }
+zig() { guix shell zig@0.15 --preserve='^TERN_ORG' -- zig "$@"; }
+
+# The person's Org files, read only, for org.zig's round-trip tests: the
+# CV (its table as Emacs aligned it) and every Org file bbh has written.
+cv=/home/engstrand/projects/cv/cv.org
+if [ -f "$cv" ]; then export TERN_ORG_ALIGNED="$cv"; fi
+TERN_ORG_FILES=$( { [ -f "$cv" ] && echo "$cv"; find "$HOME/.local/state/bbh" -name '*.org' -size -8M 2>/dev/null | head -200; } | paste -sd: -)
+export TERN_ORG_FILES
+echo "org round trip over $(echo "$TERN_ORG_FILES" | tr ':' '\n' | grep -c . || true) of the person's Org files"
 
 echo '== tests'
 zig build test
@@ -24,6 +35,9 @@ zig build -p rel --release -Dstrip=true
 
 echo '== line numbers (off by default, SPC t l, M-x, t/line-numbers!)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/line_numbers.clj")'
+
+echo '== org (tern.mod.org through the keymaps)'
+TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/org/org_test.clj")' >/dev/null
 
 echo '== gates'
 # Timings are the best of three runs, so a busy machine does not fail them.
@@ -53,6 +67,7 @@ bb -cp /home/engstrand/guix/desktop/build/quint/src -e '(require (quote quint.ch
 
 echo '== bombadil'
 test/bombadil/run.sh "${BOMBADIL_SECS:-60}"
+test/bombadil/run.sh "${BOMBADIL_SECS:-60}" org
 
 if [ "${COMPARE:-}" = 1 ]; then
   echo '== against neovim and doom emacs'

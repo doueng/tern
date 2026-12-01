@@ -14,6 +14,8 @@ const Vim = engine.Vim;
 const search = @import("../vim/search.zig");
 const lex = @import("../syntax/lex.zig");
 const jump = @import("../vim/jump.zig");
+const fold = @import("../core/fold.zig");
+const org = @import("../syntax/org.zig");
 
 const gpa = std.heap.page_allocator;
 
@@ -27,6 +29,8 @@ pub const Cell = struct {
     bg: Rgb = 0x282c34,
     bold: bool = false,
     under: bool = false,
+    italic: bool = false,
+    strike: bool = false,
     /// The right half of a wide character: not drawn.
     cont: bool = false,
     /// A Kitty image placeholder: row + 1 (0: not one) and column of the
@@ -49,12 +53,17 @@ pub const img_diacritics = [_]u21{
 pub const img_placeholder: u21 = 0x10EEEE;
 
 /// Faces, as Doom One. Config sets them with (tern.core/set-face! ...).
-pub const Face = enum(u8) { text, comment, string, number, keyword, constant, def, type_, builtin, punct, paren1, paren2, paren3, heading, link, code, bg, cursorline, linenr, linenr_cur, status, status_inactive, status_mode, visual, search, popup, popup_sel, err, warn, info, added, changed, removed, message, which_key, nontext, jump_lead, jump_lead0, jump_lead2 };
+pub const Face = enum(u8) { text, comment, string, number, keyword, constant, def, type_, builtin, punct, paren1, paren2, paren3, heading, link, code, bg, cursorline, linenr, linenr_cur, status, status_inactive, status_mode, visual, search, popup, popup_sel, err, warn, info, added, changed, removed, message, which_key, nontext, jump_lead, jump_lead0, jump_lead2, h2, h3, h4, todo, done, tag, date, strong, emph, under, strike, verbatim, orgcode, table, meta, hide };
 pub var faces = [_]Rgb{
     0xbbc2cf, 0x5b6268, 0x98be65, 0xda8548, 0x51afef, 0xa9a1e1, 0xc678dd, 0xecbe7b, 0x46d9ff, 0x9ca0a4, 0x51afef, 0xc678dd, 0x98be65, 0x51afef, 0x46d9ff, 0x98be65,
     0x282c34, 0x2c323c, 0x3f444a, 0xbbc2cf, 0x1c1f24, 0x21242b, 0x51afef, 0x3e4451, 0x387aa7, 0x21242b, 0x3e4451, 0xff6c6b, 0xecbe7b, 0x46d9ff, 0x98be65, 0xda8548, 0xff6c6b, 0xbbc2cf, 0xc678dd, 0x5b6268,
     // avy-lead-face, -0 and -2 in doom-one: highlight, lightened 0.3 and 0.9.
     0x51afef, 0x85c7f4, 0xeef7fd,
+    // Org, as doom-one draws it: outline-2 to -4, org-todo, org-done,
+    // org-tag, org-date, bold, italic, underline, strike-through,
+    // org-verbatim, org-code, org-table, org-meta-line, org-hide.
+    0xc678dd, 0xa9a1e1, 0x7cc3f3, 0x98be65, 0x5b6268, 0x83898d, 0xecbe7b,
+    0xbbc2cf, 0xbbc2cf, 0xbbc2cf, 0xbbc2cf, 0x98be65, 0xda8548, 0xa9a1e1, 0x5b6268, 0x282c34,
 };
 pub fn face(f: Face) Rgb {
     return faces[@intFromEnum(f)];
@@ -100,8 +109,27 @@ fn str(r: u16, c0: u16, max: u16, s: []const u8, fg: Rgb, bg: Rgb, bold: bool) u
     return c;
 }
 
+const class_faces = blk: {
+    const fs = @typeInfo(lex.Class).@"enum".fields;
+    var t: [fs.len]Face = undefined;
+    for (fs) |f| t[f.value] = @field(Face, f.name);
+    break :blk t;
+};
+
 fn classFace(c: lex.Class) Face {
-    return @enumFromInt(@intFromEnum(c));
+    return class_faces[@intFromEnum(c)];
+}
+
+const Style = struct { bold: bool = false, italic: bool = false, under: bool = false, strike: bool = false };
+
+fn classStyle(c: lex.Class) Style {
+    return switch (c) {
+        .heading, .h2, .h3, .h4, .todo, .done, .strong => .{ .bold = true },
+        .emph => .{ .italic = true },
+        .under => .{ .under = true },
+        .strike => .{ .strike = true },
+        else => .{},
+    };
 }
 
 /// Keeps the cursor on screen, scrolloff lines from the edges.
@@ -110,12 +138,21 @@ fn scroll(ed: *Editor, w: *ed_mod.Window, text_w: u16) void {
     const h: u64 = w.h -| 1;
     if (h == 0) return;
     const line = text.lineOf(b, @min(w.cursor, b.len()));
+    // A cursor moved into a fold opens it, as org-reveal (T262).
+    ed.foldReveal(w.buf, line);
+    const hid = ed.hidden(w.buf);
     const so: u64 = @min(ed.opts.scrolloff, (h -| 1) / 2);
-    if (line < w.top + so) w.top = line -| so;
+    // Rows count visible lines, so a closed fold takes one row; with no
+    // folds these are top = line - so and top = line + so + 1 - h (T262).
+    if (fold.at(hid, w.top)) |r| w.top = r.a -| 1;
+    const up = fold.back(hid, line, so);
+    if (up < w.top) w.top = up;
     const last = text.lastLine(b);
     // scrolloff near the end stops at the last line, as in Vim, so a view
     // that follows its end (a transcript) shows no empty rows under it.
-    if (line + so >= w.top + h) w.top = @min(line + so + 1 -| h, (last + 1) -| h);
+    const last_shown = if (fold.at(hid, last)) |r| r.a -| 1 else last;
+    const down = fold.back(hid, line, h - 1 - so);
+    if (w.top < down) w.top = @min(down, fold.back(hid, last_shown, h - 1));
     if (w.top > last) w.top = last;
     const col = if (text.lineLen(b, line) > text.long_line_bytes) w.cursor - text.start(b, line) else text.column(b, @min(w.cursor, b.len()), ed.opts.tabstop);
     if (col < w.left) w.left = col;
@@ -184,10 +221,14 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
     if (ed.opts.hlsearch and !ed.hl_off and ed.search_len > 0) {
         re = search.compile(ed.search[0..ed.search_len], ed.opts.ignorecase, ed.opts.smartcase) catch null;
     }
+    const hid = ed.hidden(w.buf);
     var row: u16 = 0;
-    while (row < h) : (row += 1) {
+    var l: u64 = w.top;
+    while (row < h) : ({
+        row += 1;
+        l = fold.next(hid, l);
+    }) {
         const y = w.y + row;
-        const l = w.top + row;
         const bg = face(.bg);
         if (l >= nlines) {
             fill(y, w.x, w.x + w.w, bg);
@@ -256,6 +297,10 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
             const z = if (d.end_line == l) @min(@max(d.end_col, a + 1), s.len) else s.len;
             for (hl_buf.items[a..z]) |*x| x.* |= 2;
         };
+        // Org links show only their description, as org-link-descriptive,
+        // except on the cursor's line and during a jump, whose labels
+        // count raw columns (Vim's conceallevel 2, T262).
+        if (slot.lang == .org and !long and !(active and (l == cur_line or v.pending == .jump))) org.concealLinks(s, hl_buf.items);
         var img: ?ed_mod.ImageMark = null;
         for (slot.images.items) |m| if (m.line == l) {
             img = m;
@@ -266,6 +311,10 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
         while (i < s.len) {
             const ch = std.unicode.utf8Decode(s[i..@min(i + text.seqLen(s[i]), s.len)]) catch s[i];
             const blen: usize = @min(text.seqLen(s[i]), s.len - i);
+            if (hl_buf.items[i] & 4 != 0) {
+                i += @max(blen, 1);
+                continue;
+            }
             const cw: u64 = text.drawCells(ch, col, ts);
             if (col >= w.left + text_w) break;
             const pos = ls + from + i;
@@ -273,7 +322,8 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
             var cbg = line_bg;
             if (hl_buf.items[i] & 1 != 0) cbg = face(.search);
             if (sel.on and inSel(sel.r, b, pos, l, col, ts)) cbg = face(.visual);
-            const under = hl_buf.items[i] & 2 != 0;
+            const style = classStyle(cls_buf.items[i]);
+            const under = hl_buf.items[i] & 2 != 0 or style.under;
             if (ch == '\t' or ch < 0x20) fg = face(.nontext);
             var k: u64 = 0;
             while (k < @max(cw, 1)) : (k += 1) {
@@ -283,12 +333,20 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
                 const glyph: u21 = if (ch == '\t') (if (ed.opts.list and k == 0) '›' else ' ') else if (ch < 0x20) '?' else if (k == 0) ch else ' ';
                 if (img != null and ch == img_placeholder) {
                     put(y, x, .{ .cp = ch, .fg = @intCast(img.?.id & 0xffffff), .bg = cbg, .img_row = img.?.row + 1, .img_col = img_col });
-                } else put(y, x, .{ .cp = glyph, .fg = fg, .bg = cbg, .under = under, .cont = k > 0 and cw == 2 and ch != '\t' });
+                } else put(y, x, .{ .cp = glyph, .fg = fg, .bg = cbg, .under = under, .bold = style.bold, .italic = style.italic, .strike = style.strike, .cont = k > 0 and cw == 2 and ch != '\t' });
             }
             if (ch == img_placeholder) img_col += 1;
             col += @max(cw, 1);
             i += @max(blen, 1);
         }
+        // A closed fold shows org-ellipsis after its line.
+        if (fold.at(hid, l + 1)) |r| if (r.a == l + 1 and col >= w.left) {
+            var x: u64 = col - w.left + 1;
+            for ("...") |c| {
+                if (x < text_w) put(y, w.x + gut + @as(u16, @intCast(x)), .{ .cp = c, .fg = face(.comment), .bg = line_bg });
+                x += 1;
+            }
+        };
         // A selection that includes the newline shows one cell past it.
         if (sel.on and sel.r.kind != .block and !long) {
             const nulpos = ls + llen;
@@ -484,7 +542,7 @@ pub fn frame(ed: *Editor, v: *Vim) void {
     const gut = ed.gutter(ed.curSlot());
     const long = text.lineLen(b, line) > text.long_line_bytes;
     const col = if (long) w.cursor - text.start(b, line) else text.column(b, @min(w.cursor, b.len()), ts);
-    var cy: u16 = w.y + @as(u16, @intCast(@min(line -| w.top, w.h -| 1)));
+    var cy: u16 = w.y + @as(u16, @intCast(@min(fold.count(ed.hidden(w.buf), w.top, line), w.h -| 1)));
     var cx: u16 = w.x + gut + @as(u16, @intCast(@min(col -| w.left, w.w)));
     const bottom = drawBottom(ed, v);
     drawPopup(ed, cy, cx);
@@ -505,15 +563,16 @@ pub fn frame(ed: *Editor, v: *Vim) void {
 }
 
 fn sgr(cell: Cell) void {
-    term.print("\x1b[0;38;2;{d};{d};{d};48;2;{d};{d};{d}{s}{s}m", .{
+    term.print("\x1b[0;38;2;{d};{d};{d};48;2;{d};{d};{d}{s}{s}{s}{s}m", .{
         cell.fg >> 16, (cell.fg >> 8) & 0xff, cell.fg & 0xff,
         cell.bg >> 16, (cell.bg >> 8) & 0xff, cell.bg & 0xff,
         if (cell.bold) ";1" else "", if (cell.under) ";4:3" else "",
+        if (cell.italic) ";3" else "", if (cell.strike) ";9" else "",
     });
 }
 
 fn same(a: Cell, b: Cell) bool {
-    return a.cp == b.cp and a.fg == b.fg and a.bg == b.bg and a.bold == b.bold and a.under == b.under and a.cont == b.cont and a.img_row == b.img_row and a.img_col == b.img_col;
+    return a.cp == b.cp and a.fg == b.fg and a.bg == b.bg and a.bold == b.bold and a.under == b.under and a.italic == b.italic and a.strike == b.strike and a.cont == b.cont and a.img_row == b.img_row and a.img_col == b.img_col;
 }
 
 fn flushGrid() void {
@@ -531,7 +590,7 @@ fn flushGrid() void {
             }
             if (cell.cont) continue;
             if (at == null or at.? != c) term.print("\x1b[{d};{d}H", .{ r + 1, c + 1 });
-            if (last == null or last.?.fg != cell.fg or last.?.bg != cell.bg or last.?.bold != cell.bold or last.?.under != cell.under) {
+            if (last == null or last.?.fg != cell.fg or last.?.bg != cell.bg or last.?.bold != cell.bold or last.?.under != cell.under or last.?.italic != cell.italic or last.?.strike != cell.strike) {
                 sgr(cell);
                 last = cell;
             }

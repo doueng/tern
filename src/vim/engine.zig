@@ -16,6 +16,7 @@ const motion = @import("motion.zig");
 const search = @import("search.zig");
 const ex = @import("ex.zig");
 const jump = @import("jump.zig");
+const fold = @import("../core/fold.zig");
 
 const gpa = std.heap.page_allocator;
 
@@ -593,7 +594,7 @@ pub const Vim = struct {
     /// What the current window shows, as draw.zig lays it out.
     fn jumpView(v: *Vim) jump.View {
         const w = v.ed.win();
-        return .{ .top = w.top, .rows = w.h -| 1, .left = w.left, .cols = w.w -| v.ed.gutter(v.ed.curSlot()), .tabstop = v.ts() };
+        return .{ .top = w.top, .rows = w.h -| 1, .left = w.left, .cols = w.w -| v.ed.gutter(v.ed.curSlot()), .tabstop = v.ts(), .hidden = v.ed.hidden(w.buf) };
     }
 
     fn jumpKey(v: *Vim, k: Key) !void {
@@ -1034,14 +1035,17 @@ pub const Vim = struct {
         const b = v.buf();
         const line = text.lineOf(b, v.cur());
         const last = text.lastLine(b);
+        // A closed fold counts as one line, as in Vim (T262).
+        const hid = v.ed.hidden(v.ed.win().buf);
         var l: u64 = undefined;
         if (delta > 0) {
             if (line >= last) return null;
-            l = @min(last, line + @as(u64, @intCast(delta)));
+            l = if (hid.len == 0) @min(last, line + @as(u64, @intCast(delta))) else fold.forward(hid, line, @intCast(delta), last);
+            if (l == line) return null;
         } else {
             const d: u64 = @intCast(-delta);
             if (line == 0) return null;
-            l = line -| d;
+            l = if (hid.len == 0) line -| d else fold.back(hid, line, d);
         }
         const past = v.isVisual() and v.ed.win().curswant == std.math.maxInt(u64);
         return .{ .pos = text.atColumn(b, l, v.ed.win().curswant, v.ts(), past), .kind = .linewise, .keep_want = true };

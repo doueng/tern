@@ -46,6 +46,22 @@ Hyprland windows at the edge.
     SPC o t / SPC o g   a shell or jjui in a Rex pane       SPC i  bbh Inbox
     > ) < ) > ( < (     slurp and barf in Lisp buffers; M-r raise, M-s splice, M-h M-l drag
 
+Org files (tern.mod.org, T262) take Doom's and evil-org's keys:
+
+    TAB / S-TAB         cycle the heading (folded, children, subtree) / the file (overview, contents, all)
+    za zc zo zR zM      fold here, close, open, open all, show only the top headings
+    gj gk gh gl ]h [h   next and previous heading at this level, parent, first child, next and previous
+    M-h M-l, << >>      promote and demote (an item: outdent and indent; a table: move the column)
+    M-j M-k             move the subtree, item or table row; M-RET a new heading or item below
+    S-<right> SPC m t   next TODO keyword / choose one; SPC m x ticks a checkbox; RET does what fits
+    TAB in a table      align and go to the next field (S-TAB back, RET in Insert: next row); SPC m b table edits
+    RET / gx            follow a link: URLs in the browser, files (::line, ::*heading) in Tern, id:, *heading
+    SPC m e / SPC m v   export (make, pandoc or Emacs in batch) / preview in Chrome
+
+Links show their description except on the cursor's line, and tables align
+as org-table-align does, so files stay byte-identical with what Emacs
+writes. test/org/org_test.clj and org.zig's property tests check that.
+
 Parinfer runs after every edit in Clojure, Scheme and Emacs Lisp buffers
 (SPC t p toggles it). Changed files are saved after 5 s (Doom's
 auto-save-visited) and the cursor's place in each file is remembered.

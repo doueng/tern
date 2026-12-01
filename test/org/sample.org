@@ -1,0 +1,36 @@
+#+TITLE: Tern Org sample
+# A file for tests: every Org element tern.mod.org handles.
+
+| Name  | Link                     |
+|-------+--------------------------|
+| Tern  | [[https://example.org][example]] |
+| Notes | [[file:sample.org::*Lists][lists]]       |
+
+* TODO First heading :work:
+SCHEDULED: <2026-12-01 Tue>
+:PROPERTIES:
+:ROLE:     Tester
+:END:
+Body of the first heading with *bold*, /italic/, =verbatim= and ~code~.
+
+** Child one
+Text under child one.
+** Child two
+- [ ] a task
+- [X] a done task
+  - nested item
+
+* Lists
+1. first
+2. second
+
+#+begin_src clojure
+(defn f [x] (+ x 1))
+#+end_src
+
+#+begin_quote
+A quote with a [[https://example.org][link]].
+#+end_quote
+
+* DONE Last heading
+The end.

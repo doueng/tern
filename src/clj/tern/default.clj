@@ -322,6 +322,6 @@
   ;; Doom's auto-save-visited: changed file buffers are written after 5 s.
   (t/every! ::auto-save 5000 #(when (some (fn [b] (and (:dirty b) (:path b))) (tern.core/buffers))
                                 (when (= :normal (tern.core/mode)) (t/ex! "wa"))))
-  (doseq [m '[tern.mod.lisp tern.mod.jj tern.mod.lsp tern.mod.rex tern.mod.bbh]]
+  (doseq [m '[tern.mod.lisp tern.mod.org tern.mod.jj tern.mod.lsp tern.mod.rex tern.mod.bbh]]
     (try (require m) (catch Throwable e (t/error-message (str "module " m ": " (ex-message e))))))
   (apply t/modules! (keys @t/module-table)))

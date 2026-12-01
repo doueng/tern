@@ -6,6 +6,8 @@ const assert = std.debug.assert;
 const piece = @import("core/piece.zig");
 const Buffer = @import("core/buffer.zig").Buffer;
 const text = @import("core/text.zig");
+const fold = @import("core/fold.zig");
+const org = @import("syntax/org.zig");
 
 pub const bufs_max = 256;
 pub const wins_max = 64;
@@ -71,6 +73,10 @@ pub const BufSlot = struct {
     /// follows the global option, as Vim's global-local options do.
     number: ?bool = null,
     relativenumber: ?bool = null,
+    /// The lines the buffer's folds hide, for the edit count and fold
+    /// generation in hidden_key (T262).
+    hidden: std.ArrayList(fold.Range) = .empty,
+    hidden_key: [2]u64 = .{ std.math.maxInt(u64), 0 },
 };
 
 /// The line numbers a buffer shows: its own setting, else the global one.
@@ -303,6 +309,8 @@ pub const Editor = struct {
         s.buf = null;
         s.gen +%= 1;
         s.images.clearRetainingCapacity();
+        s.hidden.clearRetainingCapacity();
+        s.hidden_key = .{ std.math.maxInt(u64), 0 };
         b.deinit();
         for (&ed.wins) |*w| {
             if (!w.used or w.buf.int() != h.int()) continue;
@@ -362,6 +370,76 @@ pub const Editor = struct {
         w.buf = ed.anyBuffer() orelse (ed.scratch("*scratch*", "") catch unreachable);
         w.cursor = 0;
         return ed.buffer(w.buf).?;
+    }
+
+    // Folds (T262): kept by the buffer, hidden lines worked out here.
+
+    /// The lines hidden in the buffer of h: sorted, disjoint, and empty
+    /// when it has no folds. Worked out again only after an edit or a
+    /// change to its folds.
+    pub fn hidden(ed: *Editor, h: Handle) []const fold.Range {
+        const s = ed.slot(h) orelse return &.{};
+        const b = s.buf orelse return &.{};
+        if (b.folds.items.len == 0) return &.{};
+        if (s.hidden_key[0] == b.edits and s.hidden_key[1] == b.fold_gen) return s.hidden.items;
+        s.hidden.clearRetainingCapacity();
+        for (b.folds.items) |f| {
+            const l = text.lineOf(b, @min(f.pos, b.len()));
+            if (org.foldRange(b, l, @enumFromInt(f.kind))) |r| s.hidden.append(gpa, r) catch break;
+        }
+        fold.normalize(&s.hidden);
+        s.hidden_key = .{ b.edits, b.fold_gen };
+        return s.hidden.items;
+    }
+
+    /// Closes a fold of kind at line l, replacing any fold there; false,
+    /// and nothing closed, when it would hide nothing.
+    pub fn foldClose(ed: *Editor, h: Handle, l: u64, kind: org.FoldKind) !bool {
+        const b = ed.buffer(h) orelse return false;
+        if (l > text.lastLine(b)) return false;
+        _ = ed.foldOpen(h, l);
+        if (org.foldRange(b, l, kind) == null) return false;
+        try b.folds.append(gpa, .{ .pos = text.start(b, l), .kind = @intFromEnum(kind) });
+        b.fold_gen += 1;
+        return true;
+    }
+
+    /// Opens the folds that hang on line l; whether there were any.
+    pub fn foldOpen(ed: *Editor, h: Handle, l: u64) bool {
+        const b = ed.buffer(h) orelse return false;
+        var kept: usize = 0;
+        for (b.folds.items) |f| {
+            if (text.lineOf(b, @min(f.pos, b.len())) == l) continue;
+            b.folds.items[kept] = f;
+            kept += 1;
+        }
+        const any = kept != b.folds.items.len;
+        b.folds.shrinkRetainingCapacity(kept);
+        if (any) b.fold_gen += 1;
+        return any;
+    }
+
+    /// Opens every fold whose lines hold line l, as org-reveal does when
+    /// the cursor lands inside one.
+    pub fn foldReveal(ed: *Editor, h: Handle, l: u64) void {
+        const b = ed.buffer(h) orelse return;
+        // The cached ranges answer the common case, a visible cursor.
+        if (fold.at(ed.hidden(h), l) == null) return;
+        var kept: usize = 0;
+        for (b.folds.items) |f| {
+            const fl = text.lineOf(b, @min(f.pos, b.len()));
+            if (org.foldRange(b, fl, @enumFromInt(f.kind))) |r| if (r.a <= l and l <= r.z) continue;
+            b.folds.items[kept] = f;
+            kept += 1;
+        }
+        if (kept != b.folds.items.len) b.fold_gen += 1;
+        b.folds.shrinkRetainingCapacity(kept);
+    }
+
+    pub fn foldClear(ed: *Editor, h: Handle) void {
+        const b = ed.buffer(h) orelse return;
+        if (b.folds.items.len > 0) b.fold_gen += 1;
+        b.folds.clearRetainingCapacity();
     }
 
     pub fn curSlot(ed: *Editor) *BufSlot {

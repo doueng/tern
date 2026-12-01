@@ -17,6 +17,7 @@ const ex = @import("vim/ex.zig");
 const lisp = @import("lisp/lisp.zig");
 const term = @import("ui/term.zig");
 const draw = @import("ui/draw.zig");
+const org = @import("syntax/org.zig");
 
 const gpa = std.heap.page_allocator;
 
@@ -141,6 +142,10 @@ fn feedKeys(args: []Value) E!Value {
 
 fn redraw(args: []Value) E!Value {
     try arity(args, 0, "redraw");
+    // A cursor moved into a fold opens it, drawn or not (org-reveal, T262).
+    const w = ed.win();
+    const b = ed.curBuf();
+    ed.foldReveal(w.buf, text.lineOf(b, @min(w.cursor, b.len())));
     if (in_terminal) draw.frame(&ed, &vim);
     return .nil;
 }
@@ -757,9 +762,147 @@ fn byteCol(args: []Value) E!Value {
     return fixV(p - s);
 }
 
+// Org (T262): the parser, its edits and folds, for tern.mod.org.
+
+/// (org-line s): s parsed, {:kind :heading :level 2 :todo "TODO" ...},
+/// every part a string that print joins back into s.
+fn orgLine(args: []Value) E!Value {
+    try arity(args, 1, "org-line");
+    const l = org.parse(try bytes(args[0], "org-line"));
+    var kvs: [26]Value = undefined;
+    kvs[0] = try api.ns.kw("kind");
+    kvs[1] = try api.ns.kw(@tagName(l.kind));
+    kvs[2] = try api.ns.kw("level");
+    kvs[3] = fixV(l.level);
+    var n: usize = 4;
+    inline for (.{ "lead", "mark", "sep1", "todo", "sep2", "prio", "sep3", "body", "gap", "tags", "trail" }) |f| {
+        kvs[n] = try api.ns.kw(f);
+        kvs[n + 1] = try strV(@field(l, f));
+        n += 2;
+    }
+    return api.coll.mapFromKvs(kvs[0..n], false);
+}
+
+/// (org-edit s op arg): s with one part changed and the rest kept, byte
+/// for byte: op "level" (a number), "todo" (a keyword or checkbox, ""
+/// for none), "tags" (":a:b:"), "lead" (an item's indent).
+fn orgEdit(args: []Value) E!Value {
+    try arity(args, 3, "org-edit");
+    const s = try bytes(args[0], "org-edit");
+    const op = try bytes(args[1], "org-edit");
+    const l = org.parse(s);
+    const r = if (std.mem.eql(u8, op, "level"))
+        org.setLevel(l, @intCast(@min(try uint(args[2], "org-edit"), 1000)))
+    else if (std.mem.eql(u8, op, "todo"))
+        org.setTodo(l, try bytes(args[2], "org-edit"))
+    else if (std.mem.eql(u8, op, "tags"))
+        org.setTags(l, try bytes(args[2], "org-edit"))
+    else if (std.mem.eql(u8, op, "lead"))
+        org.setLead(l, try bytes(args[2], "org-edit"))
+    else
+        return fail("org-edit: no edit {s}", .{op});
+    const out = org.printAlloc(gpa, r) catch return api.err.outOfMemory();
+    defer gpa.free(out);
+    return strV(out);
+}
+
+/// (org-next-todo kw back?): the keyword after kw in its sequence ("" for
+/// none), or before it.
+fn orgNextTodo(args: []Value) E!Value {
+    try arity(args, 2, "org-next-todo");
+    return strV(org.nextTodo(try bytes(args[0], "org-next-todo"), args[1].truthy()));
+}
+
+/// (org-align-table [row ...]): the rows as org-table-align leaves them.
+fn orgAlignTable(args: []Value) E!Value {
+    try arity(args, 1, "org-align-table");
+    const n = api.coll.vecCount(args[0]);
+    if (n > 100_000) return fail("org-align-table: too many rows", .{});
+    const rows = gpa.alloc([]const u8, n) catch return api.err.outOfMemory();
+    defer gpa.free(rows);
+    for (rows, 0..) |*r, i| r.* = try bytes(api.coll.vecNth(args[0], @intCast(i)), "org-align-table");
+    const out = org.alignTable(gpa, rows) catch return api.err.outOfMemory();
+    defer {
+        for (out) |o| gpa.free(o);
+        gpa.free(out);
+    }
+    const vs = gpa.alloc(Value, n) catch return api.err.outOfMemory();
+    defer gpa.free(vs);
+    for (out, 0..) |o, i| vs[i] = try strV(o);
+    return api.coll.vectorFrom(vs);
+}
+
+/// (org-headings): the current buffer's headings, [[line level] ...].
+fn orgHeadings(args: []Value) E!Value {
+    try arity(args, 0, "org-headings");
+    var hs: std.ArrayList([2]u64) = .empty;
+    defer hs.deinit(gpa);
+    org.headings(ed.curBuf(), &hs, gpa) catch return api.err.outOfMemory();
+    const vs = gpa.alloc(Value, hs.items.len) catch return api.err.outOfMemory();
+    defer gpa.free(vs);
+    for (hs.items, 0..) |h, i| vs[i] = try api.coll.vectorFrom(&.{ fixV(h[0]), fixV(h[1]) });
+    return api.coll.vectorFrom(vs);
+}
+
+fn foldKind(v: Value, name: []const u8) E!org.FoldKind {
+    const k = try bytes(v, name);
+    return std.meta.stringToEnum(org.FoldKind, k) orelse fail("{s}: kind is subtree, body or block, not {s}", .{ name, k });
+}
+
+/// (fold! line kind): closes a fold of kind ("subtree", "body",
+/// "block") at line in the current buffer; false when it would hide nothing.
+fn foldBang(args: []Value) E!Value {
+    try arity(args, 2, "fold!");
+    const ok = ed.foldClose(ed.win().buf, try uint(args[0], "fold!"), try foldKind(args[1], "fold!")) catch return api.err.outOfMemory();
+    return Value.bool_(ok);
+}
+
+/// (unfold! line): opens the folds on line; whether there were any.
+fn unfoldBang(args: []Value) E!Value {
+    try arity(args, 1, "unfold!");
+    return Value.bool_(ed.foldOpen(ed.win().buf, try uint(args[0], "unfold!")));
+}
+
+fn unfoldAll(args: []Value) E!Value {
+    try arity(args, 0, "unfold-all!");
+    ed.foldClear(ed.win().buf);
+    return .nil;
+}
+
+/// (folds): the current buffer's closed folds, [[line kind] ...].
+fn foldList(args: []Value) E!Value {
+    try arity(args, 0, "folds");
+    const b = ed.curBuf();
+    const vs = gpa.alloc(Value, b.folds.items.len) catch return api.err.outOfMemory();
+    defer gpa.free(vs);
+    for (b.folds.items, 0..) |f, i| {
+        const kind: org.FoldKind = @enumFromInt(f.kind);
+        vs[i] = try api.coll.vectorFrom(&.{ fixV(text.lineOf(b, @min(f.pos, b.len()))), try strV(@tagName(kind)) });
+    }
+    return api.coll.vectorFrom(vs);
+}
+
+/// (fold-range line kind): [first last], the lines a fold of kind at line
+/// would hide, or nil.
+fn foldRange(args: []Value) E!Value {
+    try arity(args, 2, "fold-range");
+    const r = org.foldRange(ed.curBuf(), try uint(args[0], "fold-range"), try foldKind(args[1], "fold-range")) orelse return .nil;
+    return api.coll.vectorFrom(&.{ fixV(r.a), fixV(r.z) });
+}
+
 const Entry = struct { name: []const u8, f: *const api.value.NativeFn };
 const entries = [_]Entry{
     .{ .name = "read-key", .f = readKey },
+    .{ .name = "org-line", .f = orgLine },
+    .{ .name = "org-edit", .f = orgEdit },
+    .{ .name = "org-next-todo", .f = orgNextTodo },
+    .{ .name = "org-align-table", .f = orgAlignTable },
+    .{ .name = "org-headings", .f = orgHeadings },
+    .{ .name = "fold!", .f = foldBang },
+    .{ .name = "unfold!", .f = unfoldBang },
+    .{ .name = "unfold-all!", .f = unfoldAll },
+    .{ .name = "folds", .f = foldList },
+    .{ .name = "fold-range", .f = foldRange },
     .{ .name = "feed", .f = feed },
     .{ .name = "feed-keys", .f = feedKeys },
     .{ .name = "redraw", .f = redraw },
