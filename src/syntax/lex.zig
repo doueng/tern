@@ -441,6 +441,22 @@ test "org" {
     const res = line(.org, "#+begin_result done 1", st_normal, &cls);
     _ = line(.org, "=> 1", res, &cls);
     try std.testing.expectEqual(Class.code, cls[0]);
+    // bbh transcripts frame a call and its result instead: a frame line is
+    // meta, a call's lines are Clojure, a result's are code, and only the
+    // closing frame line ends one.
+    const fr = line(.org, "╭─ clojure", st_normal, &cls);
+    try std.testing.expect(fr != st_normal);
+    try std.testing.expectEqual(Class.meta, cls[0]);
+    try std.testing.expectEqual(fr, line(.org, "  (defn f [])", fr, &cls));
+    try std.testing.expectEqual(Class.keyword, cls[3]);
+    try std.testing.expectEqual(st_normal, line(.org, "╰─", fr, &cls));
+    const rr = line(.org, "╭─ result", st_normal, &cls);
+    try std.testing.expectEqual(rr, line(.org, "  #+end_src", rr, &cls));
+    try std.testing.expectEqual(rr, line(.org, "  * not a heading", rr, &cls));
+    try std.testing.expectEqual(Class.code, cls[2]);
+    try std.testing.expectEqual(st_normal, line(.org, "╰─", rr, &cls));
+    // In an org block of a file, a frame line is just text.
+    try std.testing.expectEqual(in, line(.org, "╰─", in, &cls));
 }
 
 test "lexers" {

@@ -72,12 +72,21 @@
   (is (= ["* [Mail 1-o1] o1 [tern] hi" "  more"] (v/message-lines {:role "user" :content "[Mail 1-o1] o1 [tern] hi\nmore"} #{})))
   (testing "a reply is indented, so Markdown never reads as a heading"
     (is (= ["  * not a heading" "  see /a/b.html line 3"] (v/message-lines {:role "assistant" :content "* not a heading\nsee /a/b.html line 3"} #{}))))
-  (is (= ["#+begin_src clojure" "(+ 1 2)" "#+end_src"]
-         (v/message-lines {:role "assistant" :content "" :tool_calls [{:id "t1" :function {:name "clojure" :arguments "{\"code\":\"(+ 1 2)\"}"}}]} #{})))
-  (let [m {:role "tool" :tool_call_id "t1" :content "1\n2\n3\n4\n5\n6"}]
-    (is (= ["#+begin_result t1" "1" "2" "3" "4" "… 2 more lines, TAB shows them" "#+end_result"] (v/message-lines m #{})))
-    (is (= 8 (count (v/message-lines m #{"t1"}))))
-    (is (= "t1" (v/result-at (vec (v/message-lines m #{})) 3)))))
+  (testing "a call and its result are frames, with no org block line"
+    (is (= ["╭─ clojure" "  (+ 1 2)" "" "  :x" "╰─"]
+           (v/message-lines {:role "assistant" :content "" :tool_calls [{:id "t1" :function {:name "clojure" :arguments "{\"code\":\"(+ 1 2)\\n\\n:x\"}"}}]} #{})))
+    (let [m {:role "tool" :tool_call_id "t1" :content "1\n2\n3\n4\n5\n6"}]
+      (is (= ["╭─ result" "  1" "  2" "  3" "  4" "  … 2 more lines, TAB shows them" "╰─"] (v/message-lines m #{})))
+      (is (= 8 (count (v/message-lines m #{"t1"}))))
+      (is (= 0 (v/result-at (vec (v/message-lines m #{})) 3)))
+      (is (= "t1" (v/result-id [{:role "user"} m] 0)))))
+  (testing "a result quoting org or a transcript stays inside its frame"
+    (let [msgs [{:role "tool" :tool_call_id "a" :content "#+begin_src clojure\n* heading\n╭─ result\n╰─\n#+end_src"}
+                {:role "tool" :tool_call_id "b" :content "x"}]
+          ls (vec (mapcat #(v/message-lines % #{"a"}) msgs))]
+      (is (not-any? #(re-find #"^(#\+(begin|end)_|\* )" %) ls))
+      (is (= ["a" "a" "b"] (map #(v/result-id msgs (v/result-at ls %)) [1 6 8])))
+      (is (nil? (v/result-at (conj ls "  after") 10))))))
 
 (def lines-survive-any-split
   (prop/for-all [ls (gen/vector (gen/fmap #(str "{" % "}") gen/string-alphanumeric) 0 20)

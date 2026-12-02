@@ -488,7 +488,48 @@ fn levelClass(lv: u32) lex.Class {
     };
 }
 
+/// Tern's bbh transcripts (tern.bbh.view) frame each tool call and its
+/// result between lines of their own at column 0 rather than #+begin_ and
+/// #+end_ lines: "╭─ clojure" opens one (its word names the language; any
+/// other word, as result, is plain code) and "╰─" closes it. The lines
+/// inside are indented, so only a frame line closes one: an indented
+/// #+end_src a result quotes is text.
+pub const frame_open = "╭─ ";
+pub const frame_close = "╰─";
+const frame_clojure = comment_slot + 1;
+const frame_code = comment_slot + 2;
+
+fn frameSlot(st: lex.State) ?usize {
+    if (st < block_base) return null;
+    const slot = (st - block_base) / 8;
+    return if (slot == frame_clojure or slot == frame_code) slot else null;
+}
+
+/// A frame line's colours and the state after it, or null when s is not
+/// one where state st could hold it.
+fn frame(s: []const u8, st: lex.State, cls: []lex.Class) ?lex.State {
+    const in = frameSlot(st);
+    if (st >= block_base and in == null) return null;
+    if (std.mem.startsWith(u8, s, frame_open)) {
+        @memset(cls[0..s.len], .meta);
+        const r = std.mem.trim(u8, s[frame_open.len..], " \t");
+        const word = r[0 .. std.mem.indexOfAny(u8, r, " \t") orelse r.len];
+        return blockState(if (srcLang(word) == .clojure) frame_clojure else frame_code, 0);
+    }
+    const slot = in orelse return null;
+    if (std.mem.startsWith(u8, s, frame_close)) {
+        @memset(cls[0..s.len], .meta);
+        return 0;
+    }
+    if (slot == frame_code) {
+        @memset(cls[0..s.len], .code);
+        return st;
+    }
+    return blockState(slot, lex.line(.clojure, s, (st - block_base) % 8, cls));
+}
+
 pub fn colour(s: []const u8, st: lex.State, cls: []lex.Class) lex.State {
+    if (frame(s, st, cls)) |next| return next;
     const l = parse(s);
     if (st >= block_base and l.kind != .heading) {
         if (l.kind == .block_end) {

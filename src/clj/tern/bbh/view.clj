@@ -151,10 +151,24 @@
   "How many lines of a tool result show until TAB opens it."
   4)
 
+(def frame-open
+  "The line that opens a tool call's or result's frame, then its label:
+  Tern's org colouring (src/syntax/org.zig) reads it as a block's start, so
+  no #+begin_ line shows."
+  "╭─ ")
+
+(def frame-close "The line that closes a frame, for #+end_." "╰─")
+
+(defn frame
+  "BODY, lines, framed under LABEL and indented, so none reads as a heading
+  or a frame line."
+  [label body]
+  (concat [(str frame-open label)] (map #(if (str/blank? %) "" (str "  " %)) body) [frame-close]))
+
 (defn message-lines
   "Message M of a transcript as lines of org: a prompt is a heading, a reply
   is indented under it (so no Markdown line reads as a heading), a tool
-  call is a source block and its result a result block, cut to
+  call and its result are frames (clojure and result), the result cut to
   result-lines unless its call id is in OPEN."
   [m open]
   (case (:role m)
@@ -168,28 +182,35 @@
                                                       (catch Exception _ nil)))
                                                (:code args)
                                                args)]
-                                  (concat ["#+begin_src clojure"] (str/split-lines (str code)) ["#+end_src"])))
+                                  (frame "clojure" (str/split-lines (str code)))))
                               (:tool_calls m)))
     "tool" (let [ls (str/split-lines (str (content-text (:content m))))
                  id (:tool_call_id m)
                  cut (and (not (contains? open id)) (> (count ls) result-lines))]
-             (concat [(str "#+begin_result " id)]
-                     (if cut (take result-lines ls) ls)
-                     (when cut [(str "… " (- (count ls) result-lines) " more lines, TAB shows them")])
-                     ["#+end_result"]))
+             (frame "result" (concat (if cut (take result-lines ls) ls)
+                                     (when cut [(str "… " (- (count ls) result-lines) " more lines, TAB shows them")]))))
     []))
 
+(def ^:private result-open (str frame-open "result"))
+
 (defn result-at
-  "The tool call id of the result block holding line I of LINES, or nil."
+  "Which result frame of LINES, counted from 0, holds line I, or nil.
+  Frame lines start at column 0 and every line in a frame is indented, so
+  a result quoting a transcript cannot be taken for one."
   [lines i]
   (let [lines (vec lines)]
     (loop [j (min i (dec (count lines)))]
       (when (>= j 0)
         (let [l (lines j)]
-          (cond (str/starts-with? l "#+begin_result ") (subs l 15)
-                (and (= l "#+end_result") (< j i)) nil
-                (str/starts-with? l "#+begin_src") nil
+          (cond (= l result-open) (count (filter #(= result-open %) (subvec lines 0 j)))
+                (and (= l frame-close) (< j i)) nil
+                (str/starts-with? l frame-open) nil
                 :else (recur (dec j))))))))
+
+(defn result-id
+  "The tool call id of result frame K (result-at) of the transcript of MSGS."
+  [msgs k]
+  (when k (nth (keep #(when (= "tool" (:role %)) (:tool_call_id %)) msgs) k nil)))
 
 ;; Reading a growing JSON-lines file: only the bytes added since last time.
 

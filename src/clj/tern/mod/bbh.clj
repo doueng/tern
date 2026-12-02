@@ -811,7 +811,7 @@
   (let [name (:name (t/buffer))
         [l _] (tern.core/line-col)
         lines (str/split-lines (tern.core/text 0 (tern.core/buf-len)))]
-    (when-let [id (v/result-at lines l)]
+    (when-let [id (v/result-id (get-in @transcripts [name :msgs]) (v/result-at lines l))]
       (swap! transcripts update-in [name :open] #(if (contains? % id) (disj % id) (conj % id)))
       (draw-transcript! name)
       (goto-line! name l))))
