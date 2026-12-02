@@ -8,7 +8,8 @@
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
             [tern.api :as t :refer [defcommand]]
-            [tern.bbh.view :as v]))
+            [tern.bbh.view :as v]
+            [tern.control :as control]))
 
 (declare transcript-keys! open-worker! draw-list! refresh! compose! goto! select! jump! tell-selection! redraw! other-pane!)
 
@@ -1013,20 +1014,38 @@
     (t/run-command "bbh-inbox")
     (select! thread)))
 
+(defn open-view!
+  "View S: inbox, router, docs, images, \"goto T12 a3\" or \"worker T12\"."
+  [s]
+  (let [[verb a b] (str/split (str/trim (str s)) #"\s+")]
+    (case verb
+      "inbox" (t/run-command "bbh-inbox")
+      "router" (t/run-command "bbh-router")
+      "docs" (t/run-command "bbh-docs")
+      "images" (t/run-command "bbh-images")
+      "goto" (goto! a b)
+      "worker" (open-worker! a)
+      (t/error-message "bbh: no view" s))))
+
 (defn start-from-env!
-  "TERN_BBH=inbox, router, docs, images, \"goto T12 a3\" or \"worker T12\": what
-  `bbh inbox` and a click on a notification open Tern on."
+  "TERN_BBH, a view as open-view! takes it: what `bbh inbox` and a click on
+  a notification open Tern on."
   []
   (when-let [s (System/getenv "TERN_BBH")]
-    (let [[verb a b] (str/split (str/trim s) #"\s+")]
-      (t/post! #(case verb
-                  "inbox" (t/run-command "bbh-inbox")
-                  "router" (t/run-command "bbh-router")
-                  "docs" (t/run-command "bbh-docs")
-                  "images" (t/run-command "bbh-images")
-                  "goto" (goto! a b)
-                  "worker" (open-worker! a)
-                  (t/error-message "TERN_BBH: no view" s))))))
+    (t/post! #(open-view! s))))
+
+(defn frontend?
+  "Whether this Tern shows bbh: started on a view, or its Inbox listens."
+  []
+  (boolean (or (System/getenv "TERN_BBH") @listener)))
+
+(defn views
+  "The views Cmd+F's chooser offers (tern.control) in the Tern that shows
+  bbh; the chooser adds each working thread's \"worker T12\"."
+  []
+  (when (frontend?)
+    [{:id "inbox" :title "Inbox"} {:id "router" :title "Router"}
+     {:id "docs" :title "Docs"} {:id "images" :title "Images"}]))
 
 ;;; Keys: the Emacs Inbox's, so the hands need nothing new.
 
@@ -1097,6 +1116,7 @@
   (t/every! ::follow 150 #(do (follow-list!) (tell-selection!)))
   (t/add-hook! :after-command ::selection tell-selection!)
   (t/add-hook! :startup ::env start-from-env!)
-  (t/add-hook! :quit ::listener unlisten!))
+  (t/add-hook! :quit ::listener unlisten!)
+  (control/view-source! :bbh views open-view!))
 
 (t/module! :bbh "bbh super's frontend: the Inbox, the Router's and Workers' transcripts, Docs and images." init!)

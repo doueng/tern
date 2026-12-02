@@ -94,16 +94,20 @@ fn pasteText(s: []const u8) void {
 
 // Keys and the loop.
 
-/// (read-key ms): the next key, or nil after ms (negative: wait). Waits
-/// by parking this fiber on stdin, so other fibers (LSP, processes) run.
+/// What the loop parks on while it waits for a key: wake! unparks it.
+var loop_wait: u8 = 0;
+
+/// (read-key ms): the next key, or nil after ms (negative: wait) or a
+/// wake!. Waits by parking this fiber on stdin, so other fibers (LSP,
+/// processes) run.
 fn readKey(args: []Value) E!Value {
     try arity(args, 1, "read-key");
     const ms = try int(args[0], "read-key");
     if (term.resized.swap(false, .acq_rel)) return fixV(keys.resize);
     if (!term.pending()) {
-        const w = try api.fiber.park(0, std.posix.STDIN_FILENO, std.posix.POLL.IN, ms);
-        _ = w;
+        const w = try api.fiber.park(@intFromPtr(&loop_wait), std.posix.STDIN_FILENO, std.posix.POLL.IN, ms);
         if (term.resized.swap(false, .acq_rel)) return fixV(keys.resize);
+        if (w == .unparked) return .nil;
         if (!term.fill()) return .nil;
     }
     const k = term.next();
@@ -429,6 +433,14 @@ fn setReadonly(args: []Value) E!Value {
 fn killBuffer(args: []Value) E!Value {
     try arity(args, 1, "kill-buffer!");
     ed.closeBuffer(try handleArg(args[0], "kill-buffer!")) catch |e| engineError(e);
+    return .nil;
+}
+
+/// (wake!): the loop, waiting for a key, runs now, so work another fiber
+/// posted (tern.api/post!) does not wait for a key or the wait's end.
+fn wake(args: []Value) E!Value {
+    try arity(args, 0, "wake!");
+    _ = api.fiber.unpark(@intFromPtr(&loop_wait));
     return .nil;
 }
 
@@ -1024,6 +1036,7 @@ const entries = [_]Entry{
     .{ .name = "term-write!", .f = termWrite },
     .{ .name = "set-lang!", .f = setLang },
     .{ .name = "windows", .f = windowList },
+    .{ .name = "wake!", .f = wake },
     .{ .name = "select-window!", .f = selectWindow },
     .{ .name = "split-below!", .f = splitBelow },
     .{ .name = "split-above!", .f = splitAbove },

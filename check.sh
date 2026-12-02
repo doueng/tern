@@ -44,6 +44,11 @@ XDG_RUNTIME_DIR=$cfg XDG_CONFIG_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval 
 rm -rf "$cfg"
 python3 -I test/screen.py reload rel/tern
 
+echo '== control (Cmd+F lists windows, buffers and views over the port and shows one; wake! ends the wait for a key)'
+cfg=$(mktemp -d)
+sleep 30 | XDG_RUNTIME_DIR=$cfg XDG_CONFIG_HOME=$cfg REX_BLOCK=block:test TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/control.clj")'
+rm -rf "$cfg"
+
 echo '== org (tern.mod.org through the keymaps)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/org/org_test.clj")' >/dev/null
 

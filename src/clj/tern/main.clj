@@ -4,6 +4,7 @@
   asked for, timers, posted work and config reloads; draw."
   (:require [clojure.string :as str]
             [tern.api :as t]
+            [tern.control :as control]
             [tern.reload :as reload]))
 
 (def which-key-ms 400)
@@ -181,6 +182,7 @@
     (require 'tern.default)
     ((resolve 'tern.default/init!))
     (reload/start!)
+    (control/start!)
     (reload/load-config!)
     ;; tern --restore FILE: a restart in place (SPC q r) reopens its files.
     (if (= "--restore" (first files))

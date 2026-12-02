@@ -105,10 +105,10 @@
 (defn cancel! [id] (swap! timers dissoc id))
 
 ;; Work from other fibers (a process's output, a language server) waits
-;; here for the main loop.
+;; here for the main loop, which wakes to run it.
 
 (defonce inbox (atom clojure.lang.PersistentQueue/EMPTY))
-(defn post! [f] (swap! inbox conj f))
+(defn post! [f] (swap! inbox conj f) (tern.core/wake!))
 
 ;; Modules: Doom's idea, a name with an init function; config picks the
 ;; ones it wants with (modules! ...).

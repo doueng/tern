@@ -81,6 +81,16 @@ shows the thread it lands on, and the list scrolls to keep it in view; o or
 TAB switches between the two, and the Inbox's keys work in both.
 (tern.mod.bbh/list-rows! 14) in init.clj sets the list's height.
 
+## Other programs
+
+Each Tern listens on a loopback port named in `$XDG_RUNTIME_DIR/tern/PID.edn`
+(`:control`, beside `:rex-block`, the Rex pane it runs in). One EDN map per
+line lists its windows, buffers and views or shows one (src/clj/tern/control.clj);
+Cmd+F's window chooser in ~/guix uses it to reach inside Tern, and bbh's
+module offers its Inbox, Router, Docs, Images and Worker views there. Work a
+request needs runs on the main loop, which `tern.core/wake!` (and so
+`t/post!`) wakes at once. `test/control.clj` checks it.
+
 ## Config
 
 ~/.config/tern/init.clj is loaded at start and again whenever it changes.
