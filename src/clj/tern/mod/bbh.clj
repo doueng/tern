@@ -85,13 +85,16 @@
 
 (defn show!
   "Buffer NAME with TEXT, read-only, in language LANG: redrawn in place when
-  a window shows it, else shown in this window."
-  [name text lang]
+  a window shows it, else shown in this window. With :wrap, a new buffer
+  soft-wraps its lines at the window's edge on word boundaries (T270), so
+  long text fits the window and wraps again when it resizes."
+  [name text lang & {:keys [wrap]}]
   (if-let [h (handle-of name)]
     (tern.core/set-text! h text)
     (do (tern.core/scratch! name text)
         (tern.core/readonly! true)
-        (tern.core/set-lang! lang)))
+        (tern.core/set-lang! lang)
+        (when wrap (t/wrap! true :local))))
   (handle-of name))
 
 (defn display!
@@ -232,7 +235,7 @@
         before (when (= selected (:thread-shown st)) (place (:thread-lines st) (:thread-src st) (dec (cursor-line thread-buf))))]
     (swap! inbox assoc :thread-lines tl :thread-src src :thread-view vl :thread-shown selected)
     (when (or (window-of thread-buf) (current? thread-buf))
-      (show! thread-buf (str/join "\n" (cons (str (or selected "") "   " thread-header) vl)) "org")
+      (show! thread-buf (str/join "\n" (cons (str (or selected "") "   " thread-header) vl)) "org" :wrap true)
       (goto-line! thread-buf (inc (if before
                                     (land tl src before)
                                     (or (some (fn [[i l]] (when (re-find #"^\*\* a\d+" l) i)) (map-indexed vector vl)) 0)))))))
@@ -252,7 +255,7 @@
         {vl :lines src :src} (v/fold-view lines folds)
         before (when (:outline-src st) (place (:outline-lines st) (:outline-src st) (dec (cursor-line outline-buf))))]
     (swap! inbox assoc :outline-lines lines :outline-src src :outline-view vl)
-    (show! outline-buf (str/join "\n" (cons header vl)) "org")
+    (show! outline-buf (str/join "\n" (cons header vl)) "org" :wrap true)
     (when before (goto-line! outline-buf (inc (land lines src before))))))
 
 (defn badge! []
@@ -416,7 +419,7 @@
   the selected thread under it in the rest; the list is current."
   []
   (t/ex! "only")
-  (show! thread-buf "" "org")
+  (show! thread-buf "" "org" :wrap true)
   (display! thread-buf)
   ;; split-above! puts the new window on top, and it is current: the list.
   (tern.core/split-above! (:list-rows @config))
@@ -427,7 +430,7 @@
   (listen!)
   (if (= :split (:view @inbox))
     (layout-split!)
-    (do (t/ex! "only") (show! outline-buf "" "org") (display! outline-buf)))
+    (do (t/ex! "only") (show! outline-buf "" "org" :wrap true) (display! outline-buf)))
   (redraw!)
   (refresh!))
 
