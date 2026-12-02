@@ -159,7 +159,7 @@
     (grep-in (or (some-> (t/buffer-path) java.io.File. .getParent) (tern.core/cwd)) q)))
 
 ;; Windows: inside Tern first, then Rex panes and Hyprland windows at the
-;; edge, through keyleader, as the person's Emacs does (key-navigate.el).
+;; edge, through keyleader when it is installed.
 
 (defn navigate [dir]
   (let [before (tern.core/window)
@@ -182,7 +182,7 @@
 (defcommand next-window "The next window." [] (tern.core/feed-keys "<C-w>w"))
 (defcommand balance-windows "Make the windows the same size (they always are)." [] (t/message "windows split evenly"))
 
-;; Line numbers start off (docs/decisions.edn, 41). SPC t l cycles this
+;; Line numbers start off. SPC t l cycles this
 ;; buffer's, as Doom's doom/toggle-line-numbers does; the -global command
 ;; and (t/line-numbers! ...) in init.clj set the default for every buffer.
 
@@ -199,7 +199,7 @@
     (t/line-numbers! m)
     (t/message "line numbers everywhere:" (name m) "(buffers with their own keep it)")))
 
-;; Soft wrap starts off (docs/decisions.edn, 59). SPC t w toggles this
+;; Soft wrap starts off. SPC t w toggles this
 ;; buffer's, as Doom's visual-line-mode; the -global command and
 ;; (t/wrap! true) in init.clj set the default for every buffer.
 
@@ -280,10 +280,16 @@
    :layer/jjui "jjui"
    :agent/pick "bbh-inbox"})
 
-(defn leader-file []
-  (let [p (or (System/getenv "TERN_LEADER")
-              (str (System/getenv "HOME") "/guix/desktop/configs/keybindings/leader.edn"))]
-    (when (.exists (java.io.File. p)) p)))
+(defn leader-file
+  "The leader map: TERN_LEADER, else tern/leader.edn in the config dir, else
+  keybindings/leader.edn there (keyleader's, so one map serves every
+  program). None: Doom's defaults."
+  []
+  (let [config (or (System/getenv "XDG_CONFIG_HOME") (str (System/getenv "HOME") "/.config"))]
+    (if-let [p (System/getenv "TERN_LEADER")]
+      (when (.exists (java.io.File. p)) p)
+      (some #(when (.exists (java.io.File. %)) %)
+            [(str config "/tern/leader.edn") (str config "/keybindings/leader.edn")]))))
 
 (defn load-leader! []
   (when-let [p (leader-file)]
@@ -324,8 +330,7 @@
                     ["SPC t w" "toggle-wrap"] ["SPC t W" "toggle-wrap-global"]
                     ["SPC t p" "toggle-parinfer"] ["SPC q q" "quit"] ["SPC q Q" "quit-force"] ["SPC q r" "restart"] ["SPC c x" "show-diagnostic"]]]
     (t/bind! [:normal :visual] ks cmd))
-  ;; C-h C-j C-k C-l move between windows in every mode (the person's
-  ;; most used keys), and on into Rex and Hyprland at the edge.
+  ;; C-h C-j C-k C-l move between windows in every mode, and on into Rex and Hyprland at the edge.
   (doseq [[k d] [["C-h" "left"] ["C-j" "down"] ["C-k" "up"] ["C-l" "right"]]]
     (t/bind! [:normal :visual :insert] k (str "focus-" d)))
   (t/bind! :global "M-x" "execute-command"))

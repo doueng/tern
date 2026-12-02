@@ -1,8 +1,8 @@
 const std = @import("std");
 
-// Tern: one static binary, the editor core in Zig with fastbb (T249)
+// Tern: one static binary, the editor core in Zig with fastbb
 // linked in as a module, so config code and the core share one heap and
-// one thread (docs/design.html, step 11).
+// one thread.
 //
 //   zig build -p build --release      build/tern, ReleaseSafe (assertions on)
 //   zig build test                    unit, model and property tests (Zig)
@@ -39,7 +39,7 @@ pub fn build(b: *std.Build) void {
     const exe = b.addExecutable(.{ .name = "tern", .root_module = mod, .linkage = .static });
 
     // As fastbb: the raw binary boots from source, saves its image, and the
-    // image goes on the end of a copy, so a start maps it (docs/decisions).
+    // image goes on the end of a copy, so a start maps it.
     const dump = b.addRunArtifact(exe);
     dump.addArg("--dump-image");
     const img = dump.addOutputFileArg("tern.img");

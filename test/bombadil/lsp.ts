@@ -1,5 +1,5 @@
 // Bombadil over a Rust buffer with test/lsp/fake_server.clj as its
-// language server (T252): tern.ts's rules and keys, plus the LSP keys (gd,
+// language server: tern.ts's rules and keys, plus the LSP keys (gd,
 // gr, K, SPC c a/r/f/x/X/k, C-SPC and ( in Insert mode), whose pickers and
 // prompts Bombadil's next keys answer. run.sh 60 lsp runs it.
 import { always } from "@antithesishq/bombadil";

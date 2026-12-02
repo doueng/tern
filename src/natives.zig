@@ -1,7 +1,6 @@
 //! tern.core: the natives Clojure config and modules call. They take and
 //! return numbers, strings, keywords, vectors and nil; a buffer or window
-//! crosses as an integer handle, never a pointer (docs/design.html step
-//! 12). The editor is one static value, so the collector, which scans the
+//! crosses as an integer handle, never a pointer. The editor is one static value, so the collector, which scans the
 //! binary's writable segments, needs no roots declared for it.
 const std = @import("std");
 const fastbb = @import("fastbb");
@@ -147,7 +146,7 @@ fn feedKeys(args: []Value) E!Value {
 
 fn redraw(args: []Value) E!Value {
     try arity(args, 0, "redraw");
-    // A cursor moved into a fold opens it, drawn or not (org-reveal, T262).
+    // A cursor moved into a fold opens it, drawn or not (org-reveal).
     const w = ed.win();
     const b = ed.curBuf();
     ed.foldReveal(w.buf, text.lineOf(b, @min(w.cursor, b.len())));
@@ -562,7 +561,7 @@ fn setGutter(args: []Value) E!Value {
 }
 
 /// (append! handle text): text added at the end of any buffer, read-only
-/// or not, without an undo step: how a transcript or log grows (T258). A
+/// or not, without an undo step: how a transcript or log grows. A
 /// window on that buffer whose cursor was on its last line follows the
 /// end, as a terminal does; one scrolled back stays put. The new length.
 fn appendText(args: []Value) E!Value {
@@ -586,7 +585,7 @@ fn appendText(args: []Value) E!Value {
 
 /// (set-text! handle text): buffer handle's whole text replaced, read-only
 /// or not, without showing it: how a view redraws in a window that is not
-/// the current one (T258). Cursors in windows on it stay where they were,
+/// the current one. Cursors in windows on it stay where they were,
 /// clamped to the new end.
 fn setText(args: []Value) E!Value {
     try arity(args, 2, "set-text!");
@@ -608,7 +607,7 @@ fn setText(args: []Value) E!Value {
 }
 
 /// (set-images! handle [[line id row] ...]): which lines draw a row of a
-/// Kitty image; their U+10EEEE cells become the picture (T258).
+/// Kitty image; their U+10EEEE cells become the picture.
 fn setImages(args: []Value) E!Value {
     try arity(args, 2, "set-images!");
     const s = ed.slot(try handleArg(args[0], "set-images!")).?;
@@ -663,7 +662,7 @@ fn windowList(args: []Value) E!Value {
 
 /// (split-below! rows): the current window split with a new one under
 /// it, rows high (mode line included) as the screen resizes; the new one is
-/// current and shows the same buffer. A chat's input box (T258).
+/// current and shows the same buffer. A chat's input box.
 fn splitBelow(args: []Value) E!Value {
     try arity(args, 1, "split-below!");
     const rows = try uint(args[0], "split-below!");
@@ -673,7 +672,7 @@ fn splitBelow(args: []Value) E!Value {
 
 /// (split-above! rows): the current window split with a new one over
 /// it, rows high (mode line included) as the screen resizes; the new one is
-/// current and shows the same buffer. bbh's thread list (T258).
+/// current and shows the same buffer. bbh's thread list.
 fn splitAbove(args: []Value) E!Value {
     try arity(args, 1, "split-above!");
     const rows = try uint(args[0], "split-above!");
@@ -846,7 +845,7 @@ fn byteCol(args: []Value) E!Value {
     return fixV(p - s);
 }
 
-// Org (T262): the parser, its edits and folds, for tern.mod.org.
+// Org: the parser, its edits and folds, for tern.mod.org.
 
 /// (org-line s): s parsed, {:kind :heading :level 2 :todo "TODO" ...},
 /// every part a string that print joins back into s.

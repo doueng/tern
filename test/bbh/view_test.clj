@@ -20,7 +20,7 @@
    "* QUIET T257 make switch fails  done · 11h"
    "  W353 done"
    "** Last message from W353"
-   "   I fixed it: /home/engstrand/guix/docs/x.html"
+   "   I fixed it: /home/user/docs/x.html"
    "* ARCHIVED T1 old  done · 9d"
    "  gone"])
 
@@ -93,8 +93,8 @@
   (is (:pass? (tc/quick-check 300 lines-survive-any-split {:seed 258}))))
 
 (deftest things-at-point
-  (let [l "  see /home/engstrand/guix/docs/a.html line 3 and https://e.com/q then"]
-    (is (= {:path "/home/engstrand/guix/docs/a.html"} (v/thing-at l 10)))
+  (let [l "  see /home/user/docs/a.html line 3 and https://e.com/q then"]
+    (is (= {:path "/home/user/docs/a.html"} (v/thing-at l 10)))
     (is (= {:url "https://e.com/q"} (v/thing-at l 52)))
     (is (nil? (v/thing-at l 1)))
     (is (nil? (v/thing-at l 3)))))

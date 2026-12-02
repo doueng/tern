@@ -1,9 +1,9 @@
 (ns tern.mod.org
-  "Org buffers (T262): what the person uses of Org mode, on Doom's and
+  "Org buffers: the everyday parts of Org mode, on Doom's and
   evil-org's keys. The parser, its edits and folds are Zig
   (src/syntax/org.zig, tern.core/org-line, org-edit, fold!); this module
   reads lines, asks for one part changed, and writes the line back, so
-  every byte an edit does not name is kept. docs/decisions.html, 43-58."
+  every byte an edit does not name is kept."
   (:require [clojure.string :as str]
             [tern.api :as t :refer [defcommand]]))
 
@@ -621,7 +621,7 @@
       (= :heading (:kind p)) (cycle-heading! [l (:level p)])
       :else (tern.core/feed (tern.core/parse-key "RET")))))
 
-;; Export and preview: delegated (decision 54).
+;; Export and preview: delegated.
 
 (defn- run-export! [label dir argv]
   (t/message (str "Exporting: " label "..."))

@@ -1,4 +1,4 @@
-// Bombadil over an Org buffer (T262): tern.ts's rules and keys, plus
+// Bombadil over an Org buffer: tern.ts's rules and keys, plus
 // Org's keys (folding, heading motion, promote, move, TODO, tables) on a
 // scratch copy of test/org/sample.org. run.sh 60 org runs it.
 import { always } from "@antithesishq/bombadil";

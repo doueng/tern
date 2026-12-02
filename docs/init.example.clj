@@ -24,9 +24,5 @@
 ; Each runs with a 50 ms limit, so a mistake cannot hang the editor.
 (t/add-hook! :buffer-visited ::greet (fn [b] (when (= :markdown (:lang b)) (t/line-numbers! :off :local) (t/wrap! true :local))))
 
-; bbh's Inbox (SPC i): the thread list's height over the selected thread,
-; its mode line included (10 by default).
-(tern.mod.bbh/list-rows! 10)
-
 ; Faces, as RGB (Doom One by default).
 (tern.core/set-face! "comment" 0x7f848e)

@@ -1,4 +1,4 @@
-//! The persistent piece tree (docs/design.html, steps 3 to 6). Text is a
+//! The persistent piece tree. Text is a
 //! sequence of pieces, each a run of bytes in a block that never changes:
 //! block 0 is the file as read, later blocks are the append-only add buffer.
 //! Pieces sit in the leaves of a B+ tree whose nodes hold, per child, the
@@ -205,7 +205,7 @@ pub const Store = struct {
 
     /// Whether p ends exactly where the add buffer will write next n
     /// bytes, so typing them after it can grow p instead of adding a piece.
-    /// Not when they do not fit: append would start a new block (T265).
+    /// Not when they do not fit: append would start a new block.
     pub fn atTail(s: *const Store, p: Piece, n: usize) bool {
         const last = s.blocks.items.len - 1;
         return p.block == last and p.block != 0 and p.start + p.len == s.used and s.used + n <= s.blocks.items[last].len;
@@ -856,8 +856,8 @@ test "large original splits and rebalances" {
 }
 
 test "typing on across the end of an add block keeps every byte" {
-    // Typing grows the piece that ends at the add buffer's tail in place
-    // (T265). When the text does not fit in the block, append starts a new
+    // Typing grows the piece that ends at the add buffer's tail in place.
+    // When the text does not fit in the block, append starts a new
     // one, so that piece cannot grow: Bombadil hit this as a panic.
     var pool = Pool{};
     var orig_text = "start\n".*;

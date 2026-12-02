@@ -1,4 +1,4 @@
-; Config reload (T265, T252): ~/.config/tern/init.clj loads when it changes,
+; Config reload: ~/.config/tern/init.clj loads when it changes,
 ; the first one too, made after Tern started (as M-x open-config makes it); a
 ; config that fails keeps the one before it and says file:line; reload-on-save
 ; can be off; watch! adds files; requests reach every Tern; restarts refuse
@@ -35,18 +35,18 @@
 (check "a change loads again" 2 (loaded))
 
 ;; A config that fails at line 5 keeps the keys and commands before it.
-(write-init! "(ns user.config (:require [tern.api :as t]))\n(t/command! \"w385-hi\" \"\" #(identity 1))\n(t/bind! :normal \"SPC z z\" \"w385-hi\")\n\n(nope-not-defined)\n")
+(write-init! "(ns user.config (:require [tern.api :as t]))\n(t/command! \"test-hi\" \"\" #(identity 1))\n(t/bind! :normal \"SPC z z\" \"test-hi\")\n\n(nope-not-defined)\n")
 (reload/check-reload!)
-(check "a failing config leaves no command it added" nil (get @t/commands "w385-hi"))
+(check "a failing config leaves no command it added" nil (get @t/commands "test-hi"))
 (check "a failing config leaves no key it bound" nil (get-in @t/keymaps [:normal (t/parse-keys "SPC z z")]))
 (check "the error names init.clj and the line of the failing form" true
        (boolean (re-find #"init\.clj:5: .*nope-not-defined" (str (:error @reload/status)))))
-(write-init! "(ns user.config (:require [tern.api :as t]))\n(t/command! \"w385-hi\" \"\" #(identity 1))\n(t/bind! :normal \"SPC z z\" \"w385-hi\")\n")
+(write-init! "(ns user.config (:require [tern.api :as t]))\n(t/command! \"test-hi\" \"\" #(identity 1))\n(t/bind! :normal \"SPC z z\" \"test-hi\")\n")
 (reload/check-reload!)
-(check "fixed, it loads" "w385-hi" (get-in @t/keymaps [:normal (t/parse-keys "SPC z z")]))
-(write-init! "(ns user.config (:require [tern.api :as t]))\n(t/bind! :normal \"SPC z z\" \"save-buffer\")\n(t/command! \"w385-hi\" \"\" nil)\n(\n")
+(check "fixed, it loads" "test-hi" (get-in @t/keymaps [:normal (t/parse-keys "SPC z z")]))
+(write-init! "(ns user.config (:require [tern.api :as t]))\n(t/bind! :normal \"SPC z z\" \"save-buffer\")\n(t/command! \"test-hi\" \"\" nil)\n(\n")
 (reload/check-reload!)
-(check "an unclosed form fails at its line, and the key it rebound comes back" ["w385-hi" true]
+(check "an unclosed form fails at its line, and the key it rebound comes back" ["test-hi" true]
        [(get-in @t/keymaps [:normal (t/parse-keys "SPC z z")]) (boolean (re-find #"init\.clj:4: " (str (:error @reload/status))))])
 
 ;; reload-on-save off: a save waits for SPC h r r.
@@ -89,13 +89,13 @@
 (def id (reload/request! :reload))
 (check "SPC h r r's own request is not handled again here" [id 5] [(do (reload/check-requests! nil) @reload/handled) (loaded)])
 
-;; Restart refuses to lose typed text, and make refresh waits for Normal mode.
+;; Restart refuses to lose typed text, and a refresh request waits for Normal mode.
 (tern.core/scratch! "*typed*" "")
 (tern.core/feed-keys "ihello")
 (check "typed text in a buffer without a file refuses a restart" true
        (boolean (re-find #"unsaved text in \*typed\*" (str (reload/refusal false nil)))))
 (tern.core/kill-buffer! (:handle (t/buffer)))
-(check "make refresh does not restart a Tern with keys pending" "busy: not idle in Normal mode" (reload/refusal true true))
+(check "a refresh does not restart a Tern with keys pending" "busy: not idle in Normal mode" (reload/refusal true true))
 (swap! reload/me assoc :launcher "/nonexistent/tern")
 (check "nor one whose launcher is gone" "no Tern at /nonexistent/tern" (reload/refusal false nil))
 (t/run-hook :quit)

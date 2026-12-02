@@ -1,5 +1,5 @@
 //! The editor's state: fixed tables of buffers and windows addressed by
-//! generational handles (design step 12), the window layout, registers,
+//! generational handles, the window layout, registers,
 //! options and the message line. One thread writes all of it.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -67,14 +67,14 @@ pub const BufSlot = struct {
     lex_edits: u64 = std.math.maxInt(u64),
     last_cursor: u64 = 0,
     /// Lines drawn as part of a picture: their Kitty placeholder cells
-    /// (U+10EEEE) get the image id as colour and row diacritics (T258).
+    /// (U+10EEEE) get the image id as colour and row diacritics.
     images: std.ArrayList(ImageMark) = .empty,
     /// This buffer's own number and relativenumber (:setlocal); null
     /// follows the global option, as Vim's global-local options do.
     number: ?bool = null,
     relativenumber: ?bool = null,
     /// The lines the buffer's folds hide, for the edit count and fold
-    /// generation in hidden_key (T262).
+    /// generation in hidden_key.
     hidden: std.ArrayList(fold.Range) = .empty,
     hidden_key: [2]u64 = .{ std.math.maxInt(u64), 0 },
     /// This buffer's own soft wrap (:setlocal wrap, SPC t w); null follows
@@ -134,11 +134,11 @@ pub const LayoutNode = struct {
     parent: u16 = none16,
     used: bool = false,
     /// Rows split: b keeps this many rows (its mode line included) and a
-    /// takes the rest, as a chat's input under its conversation (T258);
+    /// takes the rest, as a chat's input under its conversation;
     /// 0 halves them.
     fixed: u16 = 0,
     /// With fixed: a, the window above, keeps the rows instead, as bbh's
-    /// thread list over the selected thread (T258).
+    /// thread list over the selected thread.
     fixed_top: bool = false,
 };
 pub const none16 = std.math.maxInt(u16);
@@ -152,8 +152,8 @@ pub const Reg = struct {
 };
 
 pub const Options = struct {
-    /// Off by default, as in Doom with display-line-numbers-type nil
-    /// (docs/decisions.edn, 41); SPC t l turns them on in a buffer.
+    /// Off by default, as in Doom with display-line-numbers-type nil;
+    /// SPC t l turns them on in a buffer.
     number: bool = false,
     relativenumber: bool = false,
     ignorecase: bool = true,
@@ -173,7 +173,7 @@ pub const Options = struct {
     wrapscan: bool = true,
     signcolumn: bool = true,
     /// Soft wrap at the window's edge on word boundaries, display only
-    /// (core/wrap.zig). Off by default (docs/decisions.edn, 59).
+    /// (core/wrap.zig). Off by default.
     wrap: bool = false,
 };
 
@@ -404,7 +404,7 @@ pub const Editor = struct {
         return ed.buffer(w.buf).?;
     }
 
-    // Folds (T262): kept by the buffer, hidden lines worked out here.
+    // Folds: kept by the buffer, hidden lines worked out here.
 
     /// The lines hidden in the buffer of h: sorted, disjoint, and empty
     /// when it has no folds. Worked out again only after an edit or a

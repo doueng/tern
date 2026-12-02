@@ -203,7 +203,7 @@ def wait_for(pred, most=5.0, scrs=()):
     return pred()
 
 def reload_check(tern):
-    # Two Terns share one XDG_RUNTIME_DIR (T252): SPC h r r in one reloads
+    # Two Terns share one XDG_RUNTIME_DIR: SPC h r r in one reloads
     # both, a broken config keeps the old one and says file:line, and a
     # refresh request restarts a Tern on a new build in place, same pid,
     # its file reopened at its cursor, while a busy one refuses.
@@ -256,7 +256,7 @@ def reload_check(tern):
         b.send('ix')
         with open(os.path.join(run, 'tern', 'request.edn'), 'w') as f: f.write('{:id "refresh-1" :op :refresh :from 1}')
         ok = wait_for(lambda: 'restarted on the new build' in msg(a), most=8, scrs=(a, b))
-        check('make refresh restarts the idle Tern on the new build', ok, a)
+        check('a refresh request restarts the idle Tern on the new build', ok, a)
         check('in place: the same pid, its file back at line 5', os.path.exists('/proc/%d' % a.pid) and a.line_col() is not None and a.line_col()[0] == 5 and 'a line 5' in ''.join(a.text(y) for y in range(a.rows)), a)
         a.send(' zz')
         check('and it loaded the config as it is now', 'hi-v4' in msg(a), a)

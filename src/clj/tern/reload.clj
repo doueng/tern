@@ -3,8 +3,8 @@
   default) and on SPC h r r. A load that fails puts the keys, commands,
   hooks, timers and modules back as they were and says where it failed.
   Each Tern registers in $XDG_RUNTIME_DIR/tern/PID.edn and watches
-  request.edn beside it, so SPC h r r reaches every Tern and make refresh
-  in ~/guix can ask each to reload, or to restart on a new build in place
+  request.edn beside it, so SPC h r r reaches every Tern and another program
+  (a deploy script, say) can ask each to reload, or to restart on a new build in place
   (SPC q r), keeping its files."
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
@@ -62,7 +62,7 @@
 
 (defn load-config!
   "Loads init.clj; how says why, for the message: :start, :saved, :key (SPC
-  h r r here) or :request (another Tern or make refresh). On an error the
+  h r r here) or :request (another Tern, or a script's refresh). On an error the
   config before it stays, and the message names the file and line."
   ([] (load-config! :start))
   ([how]
@@ -277,7 +277,7 @@
 (defonce request-mtime (atom nil))
 
 (defn check-requests!
-  "A new request.edn from another Tern or make refresh: act on it once."
+  "A new request.edn from another Tern or a script: act on it once."
   [pending?]
   (let [m (mtime (request-file))]
     (when (not= m @request-mtime)

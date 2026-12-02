@@ -3,7 +3,7 @@
 //! counts, registers, operators, motions, text objects, dot repeat and
 //! macros. It follows Vim's normal.c and ops.c closely enough that
 //! headless Neovim, fed the same keys, leaves the same text and cursor
-//! (test/nvim). docs/decisions.html lists where it differs on purpose.
+//! (test/nvim).
 const std = @import("std");
 const assert = std.debug.assert;
 const keys = @import("../keys.zig");
@@ -1049,7 +1049,7 @@ pub const Vim = struct {
         const b = v.buf();
         const line = text.lineOf(b, v.cur());
         const last = text.lastLine(b);
-        // A closed fold counts as one line, as in Vim (T262).
+        // A closed fold counts as one line, as in Vim.
         const hid = v.ed.hidden(v.ed.win().buf);
         var l: u64 = undefined;
         if (delta > 0) {
@@ -1066,7 +1066,7 @@ pub const Vim = struct {
     }
 
     /// j and k on visual rows when wrap is on (evil-respect-visual-line-mode
-    /// in the person's Doom config): the column on the row is kept across
+    /// in a common Doom config): the column on the row is kept across
     /// a run of them, as curswant is across lines.
     fn verticalRows(v: *Vim, delta: i64) ?Mot {
         const b = v.buf();
@@ -2851,7 +2851,7 @@ fn keyText(k: Key, scratch: *std.ArrayList(u8)) ?[]const u8 {
 }
 
 /// Sends text to the Wayland clipboard (wl-copy), the one copy that
-/// leaves the process (design step 13). Best effort.
+/// leaves the process. Best effort.
 pub fn clipboardCopy(s: []const u8) void {
     if (std.posix.getenv("WAYLAND_DISPLAY") == null) return;
     var child = std.process.Child.init(&.{"wl-copy"}, gpa);

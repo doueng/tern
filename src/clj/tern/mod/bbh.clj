@@ -1,4 +1,4 @@
-;; bbh super's frontend in Tern (T258): the Inbox (the thread list over the
+;; bbh super's frontend in Tern: the Inbox (the thread list over the
 ;; selected thread, or every thread in one outline), the Router's and each
 ;; Worker's transcript as it grows, a composer that sends with C-n, the Docs
 ;; list and generated images. bbh's own code runs in this process (its
@@ -16,15 +16,17 @@
 ;;; bbh's code, loaded from its checkout the first time it is needed.
 
 (defn bbh-src
-  "bbh's source directory: TERN_BBH_SRC, else beside the bbh on PATH
-  (desktop/bin/bbh, so ../build/bbh/src)."
+  "bbh's source directory: TERN_BBH_SRC, else beside the bbh on PATH or in
+  ~/.local/bin (a link to desktop/bin/bbh in bbh's checkout, so
+  ../build/bbh/src)."
   []
   (or (System/getenv "TERN_BBH_SRC")
       (let [bin (some #(let [f (java.io.File. (str % "/bbh"))] (when (.exists f) f))
-                      (str/split (or (System/getenv "PATH") "") #":"))
+                      (concat (str/split (or (System/getenv "PATH") "") #":")
+                              [(str (System/getenv "HOME") "/.local/bin")]))
             real (some-> bin .toPath .toRealPath .toFile)]
         (some-> real .getParentFile .getParentFile (java.io.File. "build/bbh/src") str))
-      (str (System/getenv "HOME") "/guix/desktop/build/bbh/src")))
+      (throw (ex-info "bbh's source not found: set TERN_BBH_SRC, or put bbh on PATH" {}))))
 
 (defonce loaded (atom false))
 
@@ -87,7 +89,7 @@
 (defn show!
   "Buffer NAME with TEXT, read-only, in language LANG: redrawn in place when
   a window shows it, else shown in this window. With :wrap, a new buffer
-  soft-wraps its lines at the window's edge on word boundaries (T270), so
+  soft-wraps its lines at the window's edge on word boundaries, so
   long text fits the window and wraps again when it resizes."
   [name text lang & {:keys [wrap]}]
   (if-let [h (handle-of name)]
@@ -819,7 +821,7 @@
     (when conv (open-transcript! conv title target))))
 
 ;;; The composer: a box of compose-rows under the view, as a chat's input
-;;; (T258); C-n sends.
+;;;; C-n sends.
 
 (def compose-buf "*bbh write*")
 (def compose-rows "The composer's height, its mode line included." 6)
@@ -1040,7 +1042,7 @@
   (boolean (or (System/getenv "TERN_BBH") @listener)))
 
 (defn views
-  "The views Cmd+F's chooser offers (tern.control) in the Tern that shows
+  "The views a window chooser offers (tern.control) in the Tern that shows
   bbh; the chooser adds each working thread's \"worker T12\"."
   []
   (when (frontend?)
@@ -1060,7 +1062,7 @@
    ["S-TAB" "bbh-inbox-fold-all"] ["n" "bbh-inbox-note"] ["q" "bbh-inbox-quit"]])
 
 (def list-keys
-  ;; The list's header names 1-9, . and s, so they act on the selected thread's newest ask here too (T265).
+  ;; The list's header names 1-9, . and s, so they act on the selected thread's newest ask here too.
   [["." "bbh-inbox-pick-recommended"] ["s" "bbh-inbox-send"]
    ["j" "bbh-threads-next"] ["k" "bbh-threads-previous"] ["n" "bbh-threads-next"] ["p" "bbh-threads-previous"]
    ["<down>" "bbh-threads-next"] ["<up>" "bbh-threads-previous"]

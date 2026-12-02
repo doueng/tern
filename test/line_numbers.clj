@@ -1,4 +1,4 @@
-; Line numbers through Tern's Clojure layer (docs/decisions.edn, 41):
+; Line numbers through Tern's Clojure layer:
 ; off at start, SPC t l cycles one buffer's, the -global command and
 ; (t/line-numbers! ...) set every buffer's.
 ;   TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/line_numbers.clj")'

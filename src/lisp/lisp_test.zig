@@ -30,7 +30,7 @@ test "parinfer closes what you type" {
     try check("(defn f []\n  (g x)\n  (h y))\n", "Gdd", "{\"lines\":[\"(defn f []\",\"  (g x))\"],\"line\":2,\"col\":2,\"mode\":\"normal\"}");
 }
 
-test "a new line takes the indent its parens give it (T265)" {
+test "a new line takes the indent its parens give it" {
     // o after a closed top-level form opens a sibling at column 0, not inside it.
     try check("(defn add [a b]\n  (+ a b))\n", "jo(defn sq [x]<Esc>", "{\"lines\":[\"(defn add [a b]\",\"  (+ a b))\",\"(defn sq [x])\"],\"line\":3,\"col\":11,\"mode\":\"normal\"}");
     // Enter inside a defn indents its body by two.

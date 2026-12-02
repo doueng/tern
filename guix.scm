@@ -1,8 +1,7 @@
 ;; Tern for Guix: guix build -f guix.scm builds bin/tern from this checkout
-;; and the fastbb checkout deps/fastbb points at (the one with the embed
-;; hook, change xkyrwpys). A static aarch64 musl binary for baseline
+;; and a fastbb checkout (one with its embed hook, fastbb.embed). A static aarch64 musl binary for baseline
 ;; aarch64 (the build runs it to dump its image, and the offload builder
-;; is not an M1, so -Dcpu=apple_m1 would fault there), with
+;; is not an Apple M1, so -Dcpu=apple_m1 would fault there), with
 ;; PCRE2, SQLite and zlib's compressor compiled in from Guix's sources, as fastbb's own
 ;; guix.scm does. Installing it puts tern on PATH and changes nothing
 ;; else: no EDITOR, no keybinding, no service.
@@ -17,19 +16,17 @@
              (ice-9 match))
 
 (define %source-dir (dirname (current-filename)))
-;; fastbb: deps/fastbb when the checkout links one (a workspace), else
-;; FASTBB_DIR, else the fastbb checkout beside this one in the owner's
-;; ~/projects (not HOME: Guix Home evaluates this under sudo).
+;; fastbb: deps/fastbb when the checkout links one, else FASTBB_DIR,
+;; else a fastbb checkout beside this one (../fastbb).
 (define %fastbb-dir
   (canonicalize-path
    (let ((linked (string-append %source-dir "/deps/fastbb")))
      (cond ((file-exists? linked) linked)
            ((getenv "FASTBB_DIR") => identity)
-           (else (string-append (passwd:dir (getpwuid (stat:uid (stat %source-dir))))
-                                "/projects/fastbb"))))))
+           (else (string-append (dirname %source-dir) "/fastbb"))))))
 
 (define (source-file? file stat)
-  (not (member (basename file) '(".zig-cache" "zig-out" "build" "rel" "deps" "results" ".jj" ".git"))))
+  (not (member (basename file) '(".zig-cache" "zig-out" "build" "rel" "deps" "results" ".jj" ".git" "notes" "local.env"))))
 
 (define-public tern
   (package
@@ -83,8 +80,7 @@
      "Tern is a terminal text editor: a persistent piece tree, a Vim engine
 checked against Neovim, parinfer and structural editing for Lisps, and a
 Clojure layer (leader keys, which-key, M-x, describe, modules, live config
-reload, jj, LSP, Rex panes, a bbh bridge) running on fastbb in the same
-process.")
-    (license license:epl1.0)))
+reload, jj, LSP, Org) running on fastbb in the same process.")
+    (license license:expat)))
 
 tern

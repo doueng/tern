@@ -9,7 +9,7 @@ const assert = std.debug.assert;
 const Buffer = @import("buffer.zig").Buffer;
 
 /// Lines longer than this are shown and moved in by bytes, never measured
-/// from their start (design step 7: nothing scans more than is shown).
+/// from their start.
 pub const long_line_bytes: u64 = 64 * 1024;
 
 pub fn lines(b: *const Buffer) u64 {

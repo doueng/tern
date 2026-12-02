@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Bombadil over Tern: random Vim keys in a 100x30 terminal, checking
 # test/bombadil/tern.ts on every screen. Args: [SECONDS] [org|lsp]; with org,
-# Org's keys over a copy of test/org/sample.org, checking org.ts (T262);
+# Org's keys over a copy of test/org/sample.org, checking org.ts;
 # with lsp, LSP keys over a Rust file served by test/lsp/fake_server.clj,
-# checking lsp.ts (T252). Bombadil picks
+# checking lsp.ts. Bombadil picks
 # its own keys; a failure leaves its trace for --reproduce.
 # Tern runs on a scratch copy of a Clojure file with no user config.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-# On the test display (T200, docs/test-display.html) when there is one,
-# so nothing Tern or Bombadil opens can reach the person's session.
+# On a hidden test display when the machine has one (a test-display
+# command), so nothing Tern or Bombadil opens reaches your own session.
 if command -v test-display >/dev/null && [ -z "${TEST_DISPLAY:-}" ]; then
   exec test-display -- "$PWD/test/bombadil/run.sh" "$@"
 fi
@@ -35,8 +35,8 @@ else
   printf ';; %s\n' "$(printf 'wrap me %.0s' $(seq 400))" >> "$sample"
 fi
 mkdir -p "$root/home"
-# The XDG dirs too, or random keys (SPC o b r) reach the person's own bbh
-# Router through XDG_DATA_HOME, and Tern loads their init.clj.
+# The XDG dirs too, or random keys (SPC o b r) reach your own bbh Router
+# through XDG_DATA_HOME, and Tern loads your init.clj.
 HOME="$root/home" XDG_DATA_HOME="$root/home/.local/share" XDG_STATE_HOME="$root/home/.local/state" \
 XDG_CONFIG_HOME="$root/home/.config" XDG_CACHE_HOME="$root/home/.cache" TERN_LEADER=/dev/null bombadil terminal test \
   --specification "$spec" \

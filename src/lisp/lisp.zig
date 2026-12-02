@@ -1,7 +1,7 @@
 //! Lisp buffers: parinfer after every edit, the = operator's indentation,
 //! and structural editing (slurp, barf, raise, splice, wrap, drag,
 //! convolute's smaller cousins). Everything works on the top-level form
-//! around the cursor, so nothing scans more than one form (design step 9).
+//! around the cursor, so nothing scans more than one form.
 //!
 //! The paren tree comes from scan(), a small reader that knows strings,
 //! comments, character literals (\( is not a paren) and reader prefixes

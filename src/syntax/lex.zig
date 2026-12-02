@@ -1,11 +1,11 @@
 //! Colours: a lexer per language that reads one line given the state at
 //! its start (inside a string or a block comment), so drawing a screen
 //! lexes only the lines shown plus the states above them, cached per
-//! buffer (design step 9). Tree-sitter is not used (docs/decisions.html).
+//! buffer. Tree-sitter is not used.
 const std = @import("std");
 const Lang = @import("../editor.zig").Lang;
 
-/// The first 16 share their Face's number; the rest, Org's (T262), are
+/// The first 16 share their Face's number; the rest, Org's, are
 /// mapped to the Face of the same name.
 pub const Class = enum(u8) { text, comment, string, number, keyword, constant, def, type_, builtin, punct, paren1, paren2, paren3, heading, link, code, h2, h3, h4, todo, done, tag, date, strong, emph, under, strike, verbatim, orgcode, table, meta, hide };
 
@@ -403,7 +403,7 @@ fn markdown(s: []const u8, start_state: State, cls: []Class) State {
 }
 
 /// Org: org.zig parses each line and colours it; inside a src block the
-/// block's language colours it (T262).
+/// block's language colours it.
 fn org(s: []const u8, start_state: State, cls: []Class) State {
     return @import("org.zig").colour(s, start_state, cls);
 }

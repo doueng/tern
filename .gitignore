@@ -3,3 +3,7 @@ build/
 rel/
 .zig-cache/
 zig-out/
+# Local only: private notes and machine settings, never published.
+notes/
+local.env
+__pycache__/

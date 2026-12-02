@@ -1,5 +1,5 @@
 //! A buffer: a file's text as a piece tree, its undo tree of versions,
-//! and its marks (docs/design.html, steps 5 and 8).
+//! and its marks.
 //!
 //! Edits between two commits make one undo step, as an insert-mode visit
 //! or one Vim command does. A version is a root; undo moves to the parent
@@ -66,7 +66,7 @@ pub const Buffer = struct {
     /// Line anchors for :g, moved by edits like marks; a deleted line's
     /// anchor becomes gone.
     anchors: std.ArrayList(u64) = .empty,
-    /// Closed folds (T262). A fold whose line is deleted goes with it.
+    /// Closed folds. A fold whose line is deleted goes with it.
     folds: std.ArrayList(Fold) = .empty,
     /// Counts changes to folds, so views know to work out the lines again.
     fold_gen: u64 = 0,
@@ -88,7 +88,7 @@ pub const Buffer = struct {
     }
 
     /// Reads the file once into a block the buffer owns (not a mapping:
-    /// a truncated mapped file would kill the editor, design step 7). A
+    /// a truncated mapped file would kill the editor). A
     /// missing file is an empty buffer that will create it on save.
     pub fn open(pool: *piece.Pool, path: []const u8) !*Buffer {
         var mtime: i128 = 0;
@@ -104,7 +104,7 @@ pub const Buffer = struct {
             // A big file is mapped, not copied: its pages come from the
             // page cache as the piece tree's original block (zero copy).
             // Small files are read, so a file truncated in place under us
-            // cannot fault (docs/decisions.html).
+            // cannot fault.
             if (st.size >= mmap_min_bytes) {
                 const m = try std.posix.mmap(null, st.size, std.posix.PROT.READ, .{ .TYPE = .PRIVATE }, f.handle, 0);
                 break :blk @constCast(m[0..st.size]);

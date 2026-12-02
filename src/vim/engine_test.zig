@@ -22,7 +22,7 @@ fn check(contents: []const u8, ks: []const u8, want: []const u8) !void {
     try std.testing.expectEqualStrings(want, out.items);
 }
 
-// Line numbers start off (decisions 41); :set changes the default for
+// Line numbers start off; :set changes the default for
 // every buffer, :setlocal one buffer's, and name< returns it to the default.
 test "line numbers: off by default, :set global, :setlocal per buffer" {
     const ed = try gpa.create(Editor);
@@ -61,7 +61,7 @@ fn feed(v: *engine.Vim, ks: []const u8) !void {
     for (list.items) |k| try v.feed(k, false, false);
 }
 
-// Soft wrap (decisions 59): off by default; with it on, bare j and k move by
+// Soft wrap: off by default; with it on, bare j and k move by
 // visual rows and keep their column on the row; an operator's j stays
 // linewise; the text never changes.
 test "wrap: j and k by visual rows, dj by lines" {
@@ -210,7 +210,7 @@ test "property: a jump lands on the match its label names; d with it deletes thr
     }
 }
 
-// The bbh composer's box (T258): split-below keeps the new window at the
+// The bbh composer's box: split-below keeps the new window at the
 // bottom, its height fixed as the screen resizes, and a close gives the
 // rest back.
 test "splitBelow: a fixed box under the window, through resizes and close" {
@@ -252,7 +252,7 @@ test "splitBelow: a fixed box under the window, through resizes and close" {
     try std.testing.expectEqual(@as(u16, 23), ed.wins[ed.cur].h);
 }
 
-// bbh's thread list (T258): split-above keeps the new window on top, its
+// bbh's thread list: split-above keeps the new window on top, its
 // height fixed as the screen resizes, and the composer's box split from
 // the window below leaves it alone.
 test "splitAbove: a fixed list over the window, through resizes, a box and close" {

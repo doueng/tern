@@ -35,7 +35,7 @@ const libs = [_]fastbb.Lib{
 fn init() anyerror!void {
     try natives.define();
     // Tern's namespaces are read and compiled here, once, so the image
-    // holds them and a start only maps it (decision 15).
+    // holds them and a start only maps it.
     _ = try eval("(require 'tern.api 'tern.reload 'tern.control 'tern.main 'tern.default 'tern.mod.lisp 'tern.mod.org 'tern.mod.jj 'tern.mod.lsp 'tern.mod.rex 'tern.bbh.view 'tern.mod.bbh)");
 }
 

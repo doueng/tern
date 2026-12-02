@@ -1,8 +1,8 @@
 //! Drawing: the editor into a cell grid, then only the cells that differ
-//! from the last frame out to the terminal (design step 10: damage
-//! tracking; a typed letter rewrites one row). Text is read from the
+//! from the last frame out to the terminal (damage tracking: a
+//! typed letter rewrites one row). Text is read from the
 //! piece tree a visible line at a time; a line longer than the screen is
-//! read only as far as it shows (long lines, step 7).
+//! read only as far as it shows.
 const std = @import("std");
 const term = @import("term.zig");
 const text = @import("../core/text.zig");
@@ -35,7 +35,7 @@ pub const Cell = struct {
     /// The right half of a wide character: not drawn.
     cont: bool = false,
     /// A Kitty image placeholder: row + 1 (0: not one) and column of the
-    /// picture this cell shows, written out as diacritics (T258).
+    /// picture this cell shows, written out as diacritics.
     img_row: u16 = 0,
     img_col: u16 = 0,
 };
@@ -139,12 +139,12 @@ fn scroll(ed: *Editor, w: *ed_mod.Window, text_w: u16) void {
     const h: u64 = w.h -| 1;
     if (h == 0) return;
     const line = text.lineOf(b, @min(w.cursor, b.len()));
-    // A cursor moved into a fold opens it, as org-reveal (T262).
+    // A cursor moved into a fold opens it, as org-reveal.
     ed.foldReveal(w.buf, line);
     const hid = ed.hidden(w.buf);
     const so: u64 = @min(ed.opts.scrolloff, (h -| 1) / 2);
     // Rows count visible lines, so a closed fold takes one row; with no
-    // folds these are top = line - so and top = line + so + 1 - h (T262).
+    // folds these are top = line - so and top = line + so + 1 - h.
     if (fold.at(hid, w.top)) |r| w.top = r.a -| 1;
     const up = fold.back(hid, line, so);
     if (up < w.top) w.top = up;
@@ -198,7 +198,7 @@ fn scrollWrap(ed: *Editor, w: *ed_mod.Window, text_w: u16, jumping: bool) void {
     const h: u64 = w.h -| 1;
     if (h == 0) return;
     const cur = @min(w.cursor, b.len());
-    // A cursor moved into a fold opens it, as org-reveal (T262).
+    // A cursor moved into a fold opens it, as org-reveal.
     ed.foldReveal(w.buf, text.lineOf(b, cur));
     const so: u64 = @min(ed.opts.scrolloff, (h -| 1) / 2);
     const r = wrapRows(ed, w, b, text_w);
@@ -300,7 +300,7 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
     const wrapped = ed.wraps(slot);
     // Every window keeps its cursor in view, as in Vim, so one that is not
     // current still follows its cursor: a bbh transcript above its input box
-    // follows what append! adds (T258).
+    // follows what append! adds.
     if (wrapped) scrollWrap(ed, w, text_w, v.pending == .jump) else scroll(ed, w, text_w);
     var re: ?search.Regex = null;
     defer if (re) |*r| r.deinit();
@@ -506,7 +506,7 @@ fn prepLine(c: *Ctx, l: u64, ls: u64, llen: u64, from: u64, n: u64) ?[]const u8 
     };
     // Org links show only their description, as org-link-descriptive,
     // except on the cursor's line and during a jump, whose labels
-    // count raw columns (Vim's conceallevel 2, T262).
+    // count raw columns (Vim's conceallevel 2).
     if (slot.lang == .org and !long and !(c.active and (l == c.cur_line or c.jumping))) org.concealLinks(s, hl_buf.items);
     return s;
 }
@@ -687,7 +687,7 @@ fn drawPopup(ed: *Editor, cursor_y: u16, cursor_x: u16) void {
     }
     // Above the status line, the width of the screen: which-key, M-x. The
     // status line stays, as Emacs keeps the mode line above the minibuffer;
-    // a long list (M-x over 100 commands, T258) scrolls instead.
+    // a long list (M-x over 100 commands) scrolls instead.
     const title_rows: u16 = if (p.title.len > 0) 1 else 0;
     const total = @min(n + title_rows, rows -| 3);
     const y0 = rows - 2 - total;
@@ -747,7 +747,7 @@ pub fn frame(ed: *Editor, v: *Vim) void {
         prev_valid = false;
     }
     // Every frame: a split or close made from code (an ex command a
-    // module runs) changes the layout without a resize (T258). A walk of at
+    // module runs) changes the layout without a resize. A walk of at
     // most 64 windows.
     ed.arrange();
     for (grid[0..rows]) |*row| @memset(row[0..cols], .{});
@@ -772,7 +772,7 @@ pub fn frame(ed: *Editor, v: *Vim) void {
     }
     flushGrid();
     term.print("\x1b[{d};{d}H", .{ cy + 1, cx + 1 });
-    // The person's cursor rule (T223): an underscore, hidden while
+    // The cursor: an underscore, hidden while
     // inserting; a bar on the command line.
     term.write(switch (v.mode) {
         .insert, .replace => "\x1b[4 q\x1b[?25l",

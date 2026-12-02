@@ -1,4 +1,4 @@
-;; Soft wrap through Tern's Clojure layer (docs/decisions.edn, 59): off at
+;; Soft wrap through Tern's Clojure layer: off at
 ;; start, SPC t w toggles one buffer's, the -global command and (t/wrap! ...)
 ;; set every buffer's; with it on, j moves by visual rows and the text is
 ;; never changed.

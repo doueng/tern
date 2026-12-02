@@ -3,9 +3,9 @@
 //! them, and the edits Tern makes (level, TODO keyword, checkbox, tags,
 //! indent, table alignment) as changes to one part. print(parse(s)) is s
 //! byte for byte, so an edit keeps every byte it does not mean to change;
-//! the property tests below check it on random lines and on the person's
+//! the property tests below check it on random lines and on your
 //! own files (TERN_ORG_FILES). Also the colours (lex.zig calls colour)
-//! and the line ranges a fold hides. docs/decisions.html, 43-58.
+//! and the line ranges a fold hides.
 const std = @import("std");
 const lex = @import("lex.zig");
 const ed_mod = @import("../editor.zig");
@@ -772,7 +772,7 @@ test "org parse and print" {
     try testing.expectEqual(Kind.paragraph, parse("*bold* text").kind);
     try testing.expectEqual(Kind.heading, parse("* :tag:").kind);
     try testing.expectEqualStrings(":tag:", parse("* :tag:").tags);
-    try testing.expectEqualStrings("NEW T262 Org", parse("* NEW T262 Org").body);
+    try testing.expectEqualStrings("NEW X262 Org", parse("* NEW X262 Org").body);
     for ([_][]const u8{ "", "*", "* ", "*  TODO  x  :a:  ", "- ", "-", "1. one", "#+TITLE: x", "   ", "\t- [ ]", ":END:", "* TODO" }) |s| try roundTrip(s);
 }
 
@@ -937,12 +937,12 @@ test "org table align is idempotent and keeps cells" {
     }
 }
 
-// The person's own Org files, read only: every line round-trips and
+// Your own Org files, read only: every line round-trips and
 // colouring a whole file leaves no block open at its end. Files come from
-// TERN_ORG_FILES (colon-separated; check.sh sets it); none named, nothing
-// to do. In the files of TERN_ORG_ALIGNED, which Emacs saved (the CV),
+// TERN_ORG_FILES (colon-separated; check.sh reads it from local.env); none named, nothing
+// to do. In the files of TERN_ORG_ALIGNED, which Emacs saved,
 // every table is also already aligned as org-table-align left it.
-test "org round trip: the person's files" {
+test "org round trip: your own files" {
     const a = testing.allocator;
     for ([_][]const u8{ "TERN_ORG_FILES", "TERN_ORG_ALIGNED" }) |v| try personsFiles(a, v);
 }

@@ -2,7 +2,7 @@
   "A small LSP client: one server per language and project root, JSON-RPC
   over the server's stdin and stdout. A fiber reads each server and posts
   what it reads to the main loop, which is the only writer of editor
-  state. Full-text sync (the copy at this edge, design step 13)."
+  state. Full-text sync (the copy at this edge)."
   (:require [clojure.string :as str]
             [cheshire.core :as json]
             [tern.api :as t :refer [defcommand]]))
@@ -102,7 +102,7 @@
   "request! for a command at the cursor: the answer is dropped when the
   cursor, the text, the mode or a pending key (an s jump's prompt) changed
   while it was on its way, so a late picker, edit or message never lands
-  on what the person went on to do."
+  on what you went on to do."
   [srv method params on-result]
   (let [at (here)]
     (request! srv method params (fn [r] (when (= at (here)) (on-result r))))))

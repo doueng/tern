@@ -3,7 +3,7 @@
 // edits become an undo step. After each key, normal mode with nothing
 // pending commits (Vim.key), so a whole insert is one step.
 //
-// s and S are Doom's avy jumps (src/vim/jump.zig, decision 31): two
+// s and S are Doom's avy jumps (src/vim/jump.zig): two
 // characters, then a label. They start in normal, visual and
 // operator-pending modes, hold the mode and any operator while they read,
 // and land as a motion. Esc ends the jump and drops the operator but

@@ -1,6 +1,6 @@
 ;; The bbh frontend's views as data: plain functions of text and maps, with
 ;; no editor in them, so plain bb tests them and Tern draws what they return
-;; (T258, docs/decisions.html 32-36).
+;; (test/bbh/view_test.clj).
 (ns tern.bbh.view
   (:require [clojure.string :as str]))
 

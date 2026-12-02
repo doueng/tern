@@ -1,9 +1,9 @@
-//! Avy jumps, as the person's Doom binds them on s and S
+//! Avy jumps, as Doom with evil-snipe off binds them on s and S
 //! (evil-avy-goto-char-2-below and -above, desktop/configs/doom/
 //! keybindings.el): two characters, then a home-row label drawn at each
 //! visible match; typing a label lands there. Pure over a buffer and a
 //! view, so the engine, the drawing and the tests share one definition of
-//! a candidate and of the labels (docs/decisions.html, 31).
+//! a candidate and of the labels.
 const std = @import("std");
 const text = @import("../core/text.zig");
 const Buffer = @import("../core/buffer.zig").Buffer;
@@ -17,7 +17,7 @@ pub const depth_max = 8;
 
 /// What a window draws: text rows from line top, display columns from
 /// left (bytes on a line longer than text.long_line_bytes, as draw.zig).
-/// Lines in hidden are folded away and take no row (T262). With wrap,
+/// Lines in hidden are folded away and take no row. With wrap,
 /// rows are visual rows (core/wrap.zig) from the one at byte skip of line
 /// top, and left is 0.
 pub const View = struct { top: u64, rows: u64, left: u64, cols: u64, tabstop: u64, hidden: []const folds.Range = &.{}, wrap: bool = false, skip: u64 = 0 };

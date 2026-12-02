@@ -1,30 +1,37 @@
 #!/usr/bin/env bash
-# Tern's checks, each a gate of docs/design.html's roadmap:
+# Tern's checks, each a gate the design holds Tern to:
 #   1. unit, model and parinfer tests (zig build test)
 #   2. the release build, and the gates measured inside it (test/bench.clj)
 #   3. the Neovim differential gate on 300 seeded cases (FULL=1: 2,000)
 #   4. the Quint specs for modes and undo: tests, a seeded run, TLC
 #   5. Bombadil's random keys against rel/tern for 60 s (test/bombadil)
 #   6. Lisp files stay parinfer-stable
-#   7. Org (T262): the parser's round trip on the person's Org files (read
-#      only) in gate 1, tern.mod.org's commands through the keymaps, and
+#   7. Org: the parser's round trip on your own Org files (read only,
+#      TERN_ORG_FILES, when local.env names them) in gate 1, tern.mod.org's commands through the keymaps, and
 #      Bombadil's Org keys over test/org/sample.org
-#   8. LSP (T252): test/lsp.clj against a fake server, typing with it
+#   8. LSP: test/lsp.clj against a fake server, typing with it
 #      attached in the gates, and colours while typing in a large file
 # COMPARE=1 also times Tern against Neovim and Doom Emacs (test/compare.py).
-# Gate 3 wants 99%; it stands at 96.9% on 2,000 (docs/decisions.html, 9),
-# so this holds it at 95% until the residuals are fixed.
+# Gate 3 wants 99%; it stands at 96.9% on 2,000, so this holds it at 95%
+# until the residuals are fixed.
+#
+# local.env (ignored by git), when present, is sourced first. It is where a
+# machine's own settings go:
+#   TERN_ORG_FILES=a.org:b.org   your Org files for the round-trip test
+#   TERN_ORG_ALIGNED=cv.org      files whose tables Emacs aligned
+#   QUINT_SRC=DIR                quint.checks' source: runs specs/quint
+#   PARINFER_BB=FILE             parinfer.bb: checks Lisp files are stable
+# A gate whose tool is not named says SKIPPED instead of failing.
+# Zig 0.15: ZIG=path, else through guix shell when Guix is there, else zig.
 set -euo pipefail
 cd "$(dirname "$0")"
-zig() { guix shell zig@0.15 --preserve='^TERN_ORG' -- zig "$@"; }
+if [ -f local.env ]; then . ./local.env; fi
+export TERN_ORG_FILES=${TERN_ORG_FILES:-} TERN_ORG_ALIGNED=${TERN_ORG_ALIGNED:-}
+if [ -n "${ZIG:-}" ]; then zig() { "$ZIG" "$@"; }
+elif command -v guix >/dev/null; then zig() { guix shell zig@0.15 --preserve='^TERN_ORG' -- zig "$@"; }
+fi
 
-# The person's Org files, read only, for org.zig's round-trip tests: the
-# CV (its table as Emacs aligned it) and every Org file bbh has written.
-cv=/home/engstrand/projects/cv/cv.org
-if [ -f "$cv" ]; then export TERN_ORG_ALIGNED="$cv"; fi
-TERN_ORG_FILES=$( { [ -f "$cv" ] && echo "$cv"; find "$HOME/.local/state/bbh" -name '*.org' -size -8M 2>/dev/null | head -200; } | paste -sd: -)
-export TERN_ORG_FILES
-echo "org round trip over $(echo "$TERN_ORG_FILES" | tr ':' '\n' | grep -c . || true) of the person's Org files"
+echo "org round trip over $(echo "$TERN_ORG_FILES" | tr ':' '\n' | grep -c . || true) of your own Org files (TERN_ORG_FILES)"
 
 echo '== tests'
 zig build test
@@ -38,13 +45,13 @@ zig build -p rel --release -Dstrip=true
 echo '== line numbers (off by default, SPC t l, M-x, t/line-numbers!)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/line_numbers.clj")'
 
-echo '== config reload (init.clj loads when saved; a broken one keeps the old; SPC h r r and make refresh reach every Tern; SPC q r restarts in place)'
+echo '== config reload (init.clj loads when saved; a broken one keeps the old; SPC h r r and a refresh request reach every Tern; SPC q r restarts in place)'
 cfg=$(mktemp -d)
 XDG_RUNTIME_DIR=$cfg XDG_CONFIG_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/config_reload.clj")'
 rm -rf "$cfg"
 python3 -I test/screen.py reload rel/tern
 
-echo '== control (Cmd+F lists windows, buffers and views over the port and shows one; wake! ends the wait for a key)'
+echo '== control (the port lists windows, buffers and views and shows one; wake! ends the wait for a key)'
 cfg=$(mktemp -d)
 sleep 30 | XDG_RUNTIME_DIR=$cfg XDG_CONFIG_HOME=$cfg REX_BLOCK=block:test TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/control.clj")'
 rm -rf "$cfg"
@@ -89,7 +96,9 @@ bb -e '(let [{:keys [agree total]} (clojure.edn/read-string (slurp "test/nvim/ou
          (System/exit (if (>= (/ agree total) 0.95) 0 1)))'
 
 echo '== quint'
-bb -cp /home/engstrand/guix/desktop/build/quint/src -e '(require (quote quint.checks)) (quint.checks/-main "specs/quint")'
+if [ -n "${QUINT_SRC:-}" ]; then
+  bb -cp "$QUINT_SRC" -e '(require (quote quint.checks)) (quint.checks/-main "specs/quint")'
+else echo 'SKIPPED: set QUINT_SRC in local.env'; fi
 
 echo '== bombadil'
 test/bombadil/run.sh "${BOMBADIL_SECS:-60}"
@@ -105,5 +114,6 @@ if [ "${COMPARE:-}" = 1 ]; then
 fi
 
 echo '== parinfer-stable'
-bb /home/engstrand/guix/desktop/build/checks/parinfer.bb --root .
+if [ -n "${PARINFER_BB:-}" ]; then bb "$PARINFER_BB" --root .
+else echo 'SKIPPED: set PARINFER_BB in local.env'; fi
 echo 'all checks pass'

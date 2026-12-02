@@ -1,11 +1,7 @@
 <!doctype html>
-<!-- Template from the explain skill. Copy it, keep the style block as it is, replace the body.
-     Parts: newthought opener, sidenote (numbered), marginnote (unnumbered), figure with
-     margin caption, small multiples, command + output, table, the so: line, the closing picture. -->
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="A Doom-style editor written in Zig and configured in fastbb: text data structures with a Zig benchmark of gap buffer, piece tree and rope, a zero-copy design, your Doom habits, and a gated plan (T252)">
-<meta name="bbh-doc" content="T252">
-<title>An editor of your own, from the ground up</title>
+<meta name="description" content="Tern, a fast modal text editor for the terminal with Vim keys and a Clojure config: what it is, how to install and use it, and how it works, from the ground up.">
+<title>Tern, from the ground up</title>
 <style>
 /* Fonts, all SIL OFL 1.1, as WOFF2 Latin subsets: Source Serif 4 (Adobe, https://github.com/adobe-fonts/source-serif) at opsz 20
    for text, standing in for the FT's Metric; Newsreader (Production Type, https://github.com/productiontype/Newsreader)
@@ -77,438 +73,284 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
  pre{font-size:.85rem;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
  table{display:block;overflow-x:auto}
 }
-</style>
-<style>/* T252 additions: long URLs and paths wrap inside notes; a caption keeps a gap from the note above. */
-.sidenote,.marginnote,figcaption{overflow-wrap:anywhere}figcaption{margin-top:.8rem}</style></head>
+</style></head>
 <body><article>
+<h1>Tern, from the ground up</h1>
+<p class=subtitle>A fast modal text editor for the terminal, with Vim's keys, Doom Emacs's space-bar menus, and a config you write in Clojure. Fourteen short steps and a summary: the first seven show how to use it, the last seven how it works. Every screen and number below comes from a real run on 2 December 2026.</p>
+<div class=contents><ol>
+<li><a href='#s1'>An editor in your terminal</a></li><li><a href='#s2'>Keys have modes</a></li><li><a href='#s3'>The space bar opens a menu</a></li>
+<li><a href='#s4'>Every command has a name</a></li><li><a href='#s5'>The keys you use every day</a></li><li><a href='#s6'>Install</a></li>
+<li><a href='#s7'>Your config is a Clojure file</a></li><li><a href='#s8'>Two languages, one program</a></li><li><a href='#s9'>Where the text lives</a></li>
+<li><a href='#s10'>Undo is a pointer</a></li><li><a href='#s11'>Vim's keys, checked against Neovim</a></li><li><a href='#s12'>Drawing only what changed</a></li>
+<li><a href='#s13'>Starting in milliseconds</a></li><li><a href='#s14'>Safe to experiment</a></li><li><a href='#whole'>The whole picture</a></li>
+</ol></div>
 
-<h1>An editor of your own, from the ground up</h1>
-<p class=subtitle>Sixteen short steps, from a file in memory to a plan for a Doom-style editor written in Zig and configured in fastbb. Each step uses only the steps before it. Numbers were measured on your M1 on 28 November 2026 unless a note says where they come from.</p>
-<p><span class=newthought>What you asked.</span> Could a new editor work the way Doom Emacs does, with a leader key, Vim keys, modules, and live configuration you can discover, but be built for speed and for your own habits? Its config language would be fastbb. Parinfer would be built in. And no layer would copy or serialise data to talk to another layer. This page answers in four parts. Steps 1 to 8 cover the data structures, with a benchmark of three of them in Zig. Steps 9 and 10 cover syntax and drawing. Steps 11 to 13 cover the shared-memory design and how to keep it safe. Steps 14 to 16 cover your Doom habits, a staged plan, and an honest comparison with staying where you are.<span class=sn></span><span class=sidenote>T252, Worker W347. An investigation: nothing in your setup changed. The spike is /home/engstrand/projects/editor/spikes/buffers/bench.zig and its results are in /home/engstrand/projects/editor/spikes/buffers/results.edn</span> Claims carry a label: (measured) on this machine today, (inferred) from code or sources I read, or (guess). I call the editor <b>Tern</b> here, a short working name; the repo is /home/engstrand/projects/editor</p>
-<nav class=contents><ol>
-<li><a href='#s1'>A file in memory is a row of bytes</a></li>
-<li><a href='#s2'>Keep a hole where you type: the gap buffer</a></li>
-<li><a href='#s3'>Cut the row into pieces and keep counts in a tree</a></li>
-<li><a href='#s4'>Two ways to fill the leaves: ropes and piece tables</a></li>
-<li><a href='#s5'>Never change a node: versions for free</a></li>
-<li><a href='#s6'>The three, measured</a></li>
-<li><a href='#s7'>Lines, letters and the units other programs count in</a></li>
-<li><a href='#s8'>Marks that survive edits, and what collaboration adds</a></li>
-<li><a href='#s9'>Understanding code: tree-sitter and a parinfer model</a></li>
-<li><a href='#s10'>Drawing: only what changed</a></li>
-<li><a href='#s11'>One process, one memory: the zero-copy design</a></li>
-<li><a href='#s12'>Keeping shared memory safe</a></li>
-<li><a href='#s13'>The edges where a copy is honest</a></li>
-<li><a href='#s14'>Doom's ideas, and your Doom</a></li>
-<li><a href='#s15'>Where it runs</a></li>
-<li><a href='#s16'>A staged plan, and whether to build it at all</a></li>
-</ol></nav>
+<h2 style='font-style:normal'>Part one: using Tern</h2>
 
 <section id=s1>
-<h2>1. A file in memory is a row of bytes</h2>
-<p><span class=newthought>Open a file</span> and the editor reads its bytes into memory, one after another. Typing a letter in the middle means every byte after it has to move one place to the right. On a 1 MB file that is nothing. On a 100 MB log, moving half of it is about 5 ms per key, and you notice (inferred).<span class=sn></span><span class=sidenote>The M1 copies memory at roughly 10 GB/s from one core, so moving 50 MB costs about 5 ms. Step 6 measures this copy: 1.66 ms per insert at a random place, a third of the file on average.</span></p>
-<p>An editor must also answer questions about the text fast. Where does line 40,000 start? What are the bytes on screen right now? What did the file look like before the last edit? An editor's data structure is a trade between how fast it changes and how fast it answers.</p>
-<p>The test files for this page are made by the spike itself: code-like lines of about 40 bytes, at 1 MB and 100 MB, and one file that is a single 10 MB line with no newline, like a minified bundle or a huge JSON reply.</p>
-<pre><code>./bench gen /tmp/editor-spike &amp;&amp; ls -l /tmp/editor-spike</code></pre>
-<pre class=out><code>104857600 100mb.txt
-  1048576 1mb.txt
- 10485760 line10mb.txt</code></pre>
-<p class=so><b>So:</b> a plain row of bytes is easy to read and slow to change in the middle; every design below is a way out of that.</p>
+<h2>1. An editor in your terminal</h2>
+<p><span class=newthought>You have probably edited a file in a terminal</span>, with nano or vim. Such a program reads your keys, keeps the file in memory, and draws part of it as a grid of letters. Tern is one of these. You start it with a file name:</p>
+<pre><code>tern init.clj</code></pre>
+<pre class=out><code>  ; ~/.config/tern/init.clj: Tern loads this at st
+  (ns user.config
+    (:require [tern.api :as t :refer [defcommand]]
+
+  ; Options, as Vim's :set. Line numbers are off u
+  ; :absolute, :relative or :off; SPC t l toggles
+  (t/line-numbers! :relative)
+  (t/ex! "set scrolloff=5")
+  ; Soft wrap at the window edge, on word boundari
+  ; it in one buffer, and (t/wrap! true) turns it
+ NORMAL  init.clj                    clojure  1:1</code></pre>
+<p>The last line is the <b>mode line</b>. It shows the mode (step 2), the file, its language, and the cursor's line and column.<span class=sn></span><span class=sidenote>The screens on this page were read back through a pseudo-terminal 50 columns wide, the way Tern's own screen tests read it.</span></p>
+<p class=so><b>So:</b> Tern is a program you run with a file name, and it draws that file in your terminal.</p>
 </section>
 
 <section id=s2>
-<h2>2. Keep a hole where you type: the gap buffer</h2>
-<p><span class=newthought>Emacs's answer</span> is to leave a hole of unused space in the row, right where you are typing. A letter goes into the hole without moving anything. Only when you jump elsewhere does the hole move, and then the bytes between the old and new place are copied once. This is the <b>gap buffer</b>.<span class=sn></span><span class=sidenote>GNU Emacs Lisp manual, The Buffer Gap: https://www.gnu.org/software/emacs/manual/html_node/elisp/Buffer-Gap.html</span></p>
-<figure>
-<figcaption>A gap buffer. Typing fills the gap from its left edge. Jumping to another place moves the gap there by copying the bytes in between.</figcaption>
-<svg viewBox='0 0 360 70' role=img aria-label='A row of bytes with a gap in the middle'>
-<rect x=1 y=20 width=150 height=26 fill=none stroke='#33302e'/><text x=12 y=38 font-size=13 class=mono>(defn hello [</text>
-<rect x=151 y=20 width=80 height=26 fill='#e6d9ce' stroke='#33302e'/><text x=166 y=38 font-size=12>gap</text>
-<rect x=231 y=20 width=128 height=26 fill=none stroke='#33302e'/><text x=240 y=38 font-size=13 class=mono>name] ...)</text>
-<line x1=151 y1=12 x2=151 y2=54 stroke='#990f3d' stroke-width='2'/><text x=118 y=66 font-size=12 fill='#990f3d'>cursor</text>
-</svg>
-</figure>
-<p>It is simple, and it is fast for the common case. Troy Hinckley replayed real editing traces against a gap buffer and three Rust libraries of the design step 4 calls ropes, in 2023: the gap buffer was fastest in all but one, by small margins, and it was best at search, because the text is almost one contiguous run (inferred, from his post).<span class=sn></span><span class=sidenote>Text showdown: Gap Buffers vs Ropes, https://coredumped.dev/2023/08/09/text-showdown-gap-buffers-vs-ropes/ . He also showed the old claim that gap buffers cannot do multiple cursors is wrong: sweep the cursors in alternating directions. Its real weakness is edits far apart, whatever causes them.</span></p>
-<p>It has three weak spots. A jump costs a copy as long as the jump. Finding line k means counting newlines, unless you keep a separate index and update it on every edit. And it has one mutable row, so another reader, such as a syntax thread, a language server diff or a renderer on another thread, needs its own copy of the whole buffer to see a stable version. Emacs lives with this by doing nearly everything on one thread.</p>
-<p class=so><b>So:</b> the gap buffer makes typing in one place free and makes jumps, line lookups and stable copies cost as much as the file is long.</p>
+<h2>2. Keys have modes</h2>
+<p>In most editors a letter key types that letter. In Tern, as in Vim, that depends on the mode. In <b>Normal mode</b>, where Tern starts, letters are commands: <code>w</code> jumps a word, <code>dd</code> deletes a line, <code>u</code> undoes. Press <code>i</code> and you are in <b>Insert mode</b>, where letters are text. <code>Esc</code> takes you back. An editor built this way is called <b>modal</b>.</p>
+<p>Tern's keys are Vim's own: counts (<code>3dd</code>), text objects (<code>ci(</code>), registers, macros, the dot repeat, search and <code>:</code> commands. If you know Vim, you know Tern.</p>
+<p class=so><b>So:</b> in Normal mode letters are commands, in Insert mode they are text, and both use Vim's keys.</p>
 </section>
 
 <section id=s3>
-<h2>3. Cut the row into pieces and keep counts in a tree</h2>
-<p><span class=newthought>The other family</span> cuts the text into many small runs and keeps them in order in a balanced tree. An edit changes one run and the few tree nodes above it, so its cost grows with the height of the tree, which is the logarithm of the file size, not with the file.</p>
-<p>The trick that makes such a tree useful is to store, in each node, counts for everything below it: how many bytes, and how many newlines. To find where line 40,000 starts, start at the top, skip whole children whose newline counts add up to less than 40,000, and go down. The same walk finds a byte offset. A count like this, which adds up from children to parent, is called a <b>summary</b>.</p>
-<figure>
-<figcaption>A tree whose nodes carry byte and newline counts. Finding line 9 skips the left child, whose 6 newlines are not enough, and goes right with 3 left to find.</figcaption>
-<svg viewBox='0 0 360 140' role=img aria-label='A tree with byte and newline counts in each node'>
-<rect x=120 y=4 width=120 height=34 fill=none stroke='#33302e'/><text x=130 y=19 font-size=12>620 bytes</text><text x=130 y=33 font-size=12>14 newlines</text>
-<line x1=150 y1=38 x2=70 y2=66 stroke='#33302e'/><line x1=210 y1=38 x2=290 y2=66 stroke='#990f3d' stroke-width='2'/>
-<rect x=10 y=66 width=120 height=34 fill=none stroke='#33302e'/><text x=20 y=81 font-size=12>260 bytes</text><text x=20 y=95 font-size=12>6 newlines</text>
-<rect x=230 y=66 width=120 height=34 fill=none stroke='#990f3d'/><text x=240 y=81 font-size=12>360 bytes</text><text x=240 y=95 font-size=12>8 newlines</text>
-<text x=10 y=124 font-size=12>skip: 6 is fewer than 9</text><text x=230 y=124 font-size=12 fill='#990f3d'>go down: find the 3rd</text>
-</svg>
-</figure>
-<p>Zed's editor is built on one such tree, the <b>SumTree</b>: a B+ tree, a tree with many children per node and all items in the leaves, where every node holds the summary of its subtree. Its leaves can hold any item that knows how to summarise itself, so the same tree holds text, syntax trees, diagnostics and folds.<span class=sn></span><span class=sidenote>Zed Decoded: Rope &amp; SumTree, https://zed.dev/blog/zed-decoded-rope-sumtree , and crates/sum_tree in https://github.com/zed-industries/zed . Raph Levien's Rope science series for xi made the same point: a monoid summary per node, https://xi-editor.io/docs/rope_science_00.html</span> The spike uses a B+ tree with 16 children per node, which keeps a 100 MB file four levels deep.</p>
-<p class=so><b>So:</b> a balanced tree of small runs, with byte and newline counts in every node, makes edits and line lookups cost a few node visits at any file size.</p>
+<h2>3. The space bar opens a menu</h2>
+<p>Vim's keys edit text. You also need to open files, switch between them and search a project. Tern puts all of that behind one key, the space bar, called the <b>leader key</b> (written <code>SPC</code>). Press it and pause, and a menu shows what can follow:</p>
+<pre class=out><code> SPC
+ *  search-project-at-point
+ ,  switch-buffer
+ .  find-file
+ /  search-project
+ :  execute-command
+ `  last-buffer
+ b  +Buffers
+ c  +Code
+ f  +Files
+ g  +jj
+ h  +Help
+ i  bbh inbox
+ m  +Local
+ o  +Open
+ p  +Projects
+ q  +Quit
+ s  +Search
+ SPC  project-find-file
+ t  +Toggle
+ w  +Windows
+ NORMAL  init.clj                    clojure  1:1</code></pre>
+<p>A <code>+</code> marks a group: <code>SPC f</code> holds file commands, <code>SPC p</code> project commands. Keep typing and the menu narrows. The layout follows Doom Emacs, so its users will feel at home.<span class=sn></span><span class=sidenote>Tern reads a leader map from <code>~/.config/tern/leader.edn</code> when you have one; without it you get the defaults shown here.</span></p>
+<p class=so><b>So:</b> <code>SPC</code> and a letter or two reach every command, and the menu shows the way.</p>
 </section>
 
 <section id=s4>
-<h2>4. Two ways to fill the leaves: ropes and piece tables</h2>
-<p><span class=newthought>A rope</span> keeps copies of the text itself in the leaves, in chunks of a bounded size. An edit rewrites the chunk it lands in, splitting it when it overflows. xi, Helix (through the ropey library), crop and Zed all use ropes. Zed's chunks hold at most 128 bytes in release builds; ropey's and the spike's are about 1 KB.<span class=sn></span><span class=sidenote>ropey: https://github.com/cessen/ropey , crop: https://github.com/nomad/crop . The 128 bytes is 2 times Zed's CHUNK_BASE of 64, from the Zed blog post in step 3.</span></p>
-<p><span class=newthought>A piece table</span> never copies the file. The file's bytes stay where they were read, read-only. Everything you type is appended to a second, append-only area, the <b>add buffer</b>. The document is then a list of <b>pieces</b>, each saying "this many bytes from here in the file" or "this many from there in the add buffer". An edit splits one piece and inserts a new one. Charles Crowley described it in 1998; VS Code moved to a piece table kept in a balanced tree in 2018, which it calls the <b>piece tree</b>.<span class=sn></span><span class=sidenote>Crowley, Data Structures for Text Sequences, https://www.cs.unm.edu/~crowley/papers/sds.pdf . VS Code, Text Buffer Reimplementation, https://code.visualstudio.com/blogs/2018/03/23/text-buffer-reimplementation : their old array of line objects needed about 600 MB for a 35 MB file with 13.7 million lines, 20 times its size.</span></p>
-<figure>
-<figcaption>A piece table after typing <code>hi </code> into the middle of a file. Three pieces: the file's first part, the typed text from the add buffer, the file's rest. The file's bytes were never copied.</figcaption>
-<svg viewBox='0 0 360 132' role=img aria-label='Pieces pointing into a read-only file and an append-only add buffer'>
-<text x=0 y=14 font-size=12>file, read-only</text>
-<rect x=0 y=20 width=230 height=22 fill=none stroke='#33302e'/><text x=8 y=36 font-size=13 class=mono>(def x 1)(def y 2)</text>
-<text x=250 y=14 font-size=12>add buffer</text>
-<rect x=250 y=20 width=100 height=22 fill='#e6d9ce' stroke='#33302e'/><text x=258 y=36 font-size=13 class=mono>hi </text>
-<text x=0 y=128 font-size=12>pieces, in order</text>
-<rect x=0 y=86 width=100 height=24 fill=none stroke='#33302e'/><text x=6 y=102 font-size=12>file 0, 9</text>
-<rect x=110 y=86 width=100 height=24 fill=none stroke='#990f3d'/><text x=116 y=102 font-size=12 fill='#990f3d'>add 0, 3</text>
-<rect x=220 y=86 width=110 height=24 fill=none stroke='#33302e'/><text x=226 y=102 font-size=12>file 9, 9</text>
-<line x1=50 y1=86 x2=50 y2=42 stroke='#ccc1b7'/><line x1=160 y1=86 x2=280 y2=42 stroke='#990f3d'/><line x1=270 y1=86 x2=170 y2=42 stroke='#ccc1b7'/>
-</svg>
-</figure>
-<p>Two details matter. Typing a run of letters only lengthens the newest piece, since the add buffer grows at its end. And the pieces cut from the original file are kept at most 4 KB long in the spike, so finding a line scans at most one short piece after the tree walk.<span class=sn></span><span class=sidenote>VS Code instead keeps an array of line starts for each buffer. Either way a lookup never scans more than a bounded run.</span></p>
-<p>The people behind your other reference made the same choice. Pierre's open-source editor, inside their <code>@pierre/diffs</code> library, keeps text in a piece table balanced as a treap, with a line-offset array per buffer and an undo stack of 100 coalesced entries.<span class=sn></span><span class=sidenote>https://github.com/pierrecomputer/pierre , packages/diffs/src/editor/pieceTable.ts and editStack.ts, read at commit d2090b7b of 25 November 2026. https://diffs.com</span></p>
-<p class=so><b>So:</b> a rope copies the text into chunks; a piece table leaves the file untouched and records edits as pointers into it and into an append-only add buffer.</p>
+<h2>4. Every command has a name</h2>
+<p>Each thing Tern does is a named <b>command</b>, with a line of help. <code>SPC :</code> (or <code>M-x</code>, as in Emacs) lists all 182 of them. Type a few letters to narrow the list, then press Enter:</p>
+<pre class=out><code> M-x toggle_   10/182
+ bbh-inbox-toggle-view  Switch between the split v
+ org-dwim-at-point  RET: follow a link, tick a che
+ org-fold-toggle  za: open or close the fold here.
+ org-toggle-checkbox  SPC m x: tick or untick the
+ org-toggle-heading  SPC m h: make the line a head
+ toggle-line-numbers  This buffer's line numbers:
+ NORMAL  init.clj                    clojure  1:1</code></pre>
+<p>It works the other way too. <code>SPC h k</code> then a key says what that key runs. Here it is asked about <code>SPC g g</code>:</p>
+<pre class=out><code>  jj-status
+
+  Show jj status and log in *jj*, with keys to act
+
+  Defined in tern.mod.jj.
+
+  Keys:
+    r  (:buffer *jj*)
+    SPC g g  (normal)
+    SPC g g  (visual)
+ NORMAL  *Help* [RO]                    text  1:1</code></pre>
+<p class=so><b>So:</b> you never have to remember a key: search for the command, or ask what a key does.</p>
 </section>
 
 <section id=s5>
-<h2>5. Never change a node: versions for free</h2>
-<p><span class=newthought>Suppose an edit never changes</span> an existing node. Instead it makes a new copy of each node on the path from the leaf it changes up to the top, and the new copies point at all the old children they did not change. The old top node still describes the old document, whole and unchanged. The new top node describes the new one. They share everything except one path. This is <b>path copying</b>, and a tree used this way is <b>persistent</b>.</p>
-<figure>
-<figcaption>An edit to leaf c copies only c and the nodes above it, in red. Version 1's root still sees the old text. Undo is going back to it.</figcaption>
-<svg viewBox='0 0 360 132' role=img aria-label='Two versions of a tree sharing all nodes but one path'>
-<rect x=60 y=6 width=60 height=22 fill=none stroke='#33302e'/><text x=66 y=21 font-size=12>v1 root</text>
-<rect x=230 y=6 width=60 height=22 fill=none stroke='#990f3d'/><text x=236 y=21 font-size=12 fill='#990f3d'>v2 root</text>
-<rect x=40 y=56 width=40 height=22 fill=none stroke='#33302e'/><text x=46 y=71 font-size=12>A</text>
-<rect x=140 y=56 width=40 height=22 fill=none stroke='#33302e'/><text x=146 y=71 font-size=12>B</text>
-<rect x=250 y=56 width=40 height=22 fill=none stroke='#990f3d'/><text x=256 y=71 font-size=12 fill='#990f3d'>B'</text>
-<line x1=90 y1=28 x2=60 y2=56 stroke='#33302e'/><line x1=90 y1=28 x2=160 y2=56 stroke='#33302e'/>
-<line x1=260 y1=28 x2=60 y2=56 stroke='#990f3d'/><line x1=260 y1=28 x2=270 y2=56 stroke='#990f3d'/>
-<rect x=110 y=104 width=30 height=22 fill=none stroke='#33302e'/><text x=118 y=119 font-size=12>b</text>
-<rect x=160 y=104 width=30 height=22 fill=none stroke='#33302e'/><text x=168 y=119 font-size=12>c</text>
-<rect x=260 y=104 width=30 height=22 fill=none stroke='#990f3d'/><text x=266 y=119 font-size=12 fill='#990f3d'>c'</text>
-<line x1=160 y1=78 x2=125 y2=104 stroke='#33302e'/><line x1=160 y1=78 x2=175 y2=104 stroke='#33302e'/>
-<line x1=270 y1=78 x2=125 y2=104 stroke='#990f3d'/><line x1=270 y1=78 x2=275 y2=104 stroke='#990f3d'/>
-</svg>
-</figure>
-<p>Three things come free. <b>Undo</b> is keeping the old roots and going back to one. A <b>snapshot</b>, a frozen version another reader can use while you keep typing, is just holding a root. And a list of versions can branch into an <b>undo tree</b>, as Vim's and Helix's undo do, without any extra machinery.<span class=sn></span><span class=sidenote>Helix keeps revisions in a tree with inverse transactions rather than old roots, https://github.com/helix-editor/helix/blob/master/helix-core/src/history.rs . Zed's SumTree is persistent through shared reference-counted nodes, so its snapshots are cheap the same way.</span></p>
-<p>The price is memory: each kept version holds one copied path. The spike keeps a version for every single edit, the worst case, and pays about 1.5 KB per edit for the piece tree. An editor that keeps one version per undo step, as Vim does with one per insert session, pays that per step instead of per key.</p>
-<p class=so><b>So:</b> if edits copy their path instead of changing nodes, every old version stays valid, so undo, snapshots and an undo tree cost a pointer each.</p>
+<h2>5. The keys you use every day</h2>
+<table>
+<tr><th>keys</th><th>what they do</th></tr>
+<tr><td style='white-space:nowrap'><code>SPC SPC</code></td><td>find a file in the project</td></tr>
+<tr><td style='white-space:nowrap'><code>SPC ,</code></td><td>switch to another open file</td></tr>
+<tr><td style='white-space:nowrap'><code>SPC /</code></td><td>search the whole project (uses ripgrep)</td></tr>
+<tr><td style='white-space:nowrap'><code>SPC f r</code></td><td>recent files</td></tr>
+<tr><td style='white-space:nowrap'><code>s</code> + two letters</td><td>jump anywhere on screen</td></tr>
+<tr><td style='white-space:nowrap'><code>gd</code>, <code>K</code>, <code>SPC c r</code></td><td>go to definition, show docs, rename (a language server)</td></tr>
+<tr><td style='white-space:nowrap'><code>SPC g g</code></td><td>version control status (jj)</td></tr>
+<tr><td style='white-space:nowrap'><code>SPC t l</code>, <code>SPC t w</code></td><td>line numbers, soft wrap</td></tr>
+<tr><td style='white-space:nowrap'><code>TAB</code> in Org files</td><td>fold and unfold headings</td></tr>
+</table>
+<p>The jump needs a picture. Press <code>s</code>, then the two letters you are looking at, here <code>de</code>. Each match on screen gets a one-letter label, in red. Press a label and the cursor lands there:</p>
+<pre class=out><code>    (:require [tern.api :as t :refer [<b class=red>a</b>efcommand]]
+  ...
+  ; A command: M-x finds it, SPC h f <b class=red>s</b>escribes it.
+ NORMAL  init.clj                    clojure  1:1
+jump:</code></pre>
+<p>In Clojure, Scheme and Emacs Lisp files, <b>parinfer</b> runs after each edit. It closes your brackets from your indentation, so the brackets always balance. <code>&gt; )</code> and <code>&lt; )</code> grow and shrink a form.<span class=sn></span><span class=sidenote>Tern's parinfer is a port of parinfer.js and passes all 154 of its test cases.</span></p>
+<p class=so><b>So:</b> finding, searching, jumping, code help and version control are each one or two keys from Normal mode.</p>
 </section>
 
 <section id=s6>
-<h2>6. The three, measured</h2>
-<p><span class=newthought>I wrote all three in Zig</span>, in one 988-line file: a gap buffer with an undo log like Emacs's, and one persistent B+ tree with two kinds of leaves, rope chunks and pieces. Each runs the same workload in its own process, on one performance core: 10,000 typed keys at a cursor that jumps every 100 keys, 2,000 inserts and 2,000 deletes of 1 to 16 bytes at random places, 20,000 lookups of random lines, 20,000 reads of 4 KB at random places, freezing one copy, and undoing every edit. A phase stops early after 3 seconds, which only the gap buffer hit. Before timing, each structure was checked against a plain array after every phase, and after undo against the original file.<span class=sn></span><span class=sidenote>Zig 0.15.2, ReleaseFast, <code>taskset -c 6</code>, median of 3 runs. The check is <code>./bench-safe gap|piece|rope FILE verify</code>, built ReleaseSafe; all six runs passed. No delete rebalancing and no UTF-8 work, so a real editor would be somewhat slower.</span></p>
-<pre><code>taskset -c 6 ./bench piece \
-  /tmp/editor-spike/100mb.txt</code></pre>
-<pre class=out><code>{:ds "piece" :file "100mb.txt"
- :load-ms 8.51 :typing-ns 379
- :ins-ns 1277 :line-ns 472
- :undo-ns 22 :snap-ns 333
- :mem-load-mb 1.66
- :mem-end-mb 22.78 ...}</code></pre>
-<figure><figcaption>Time per operation at 100 MB, log scale from 10 ns to 10 ms. Red is the piece tree. Numbers are gap, piece tree, rope.</figcaption><svg viewBox='0 0 360 236' role=img aria-label='Four bar charts comparing gap buffer, piece tree and rope'><text x=0 y=14 font-size=13>insert anywhere</text><text x=0 y=34 font-size=12>gap</text><rect x=44 y=24 width='111.4' height=12 fill='#66605c'/><text x=0 y=54 font-size=12>piece</text><rect x=44 y=44 width='44.5' height=12 fill='#990f3d'/><text x=0 y=74 font-size=12>rope</text><rect x=44 y=64 width='42.9' height=12 fill='#66605c'/><text x=0 y=100 font-size=12 fill='#66605c'>1.66 ms, 1.2 µs, 1.0 µs</text><text x=182 y=14 font-size=13>find line k</text><text x=182 y=34 font-size=12>gap</text><rect x=226 y=24 width='123.2' height=12 fill='#66605c'/><text x=182 y=54 font-size=12>piece</text><rect x=226 y=44 width='36.4' height=12 fill='#990f3d'/><text x=182 y=74 font-size=12>rope</text><rect x=226 y=64 width='32.9' height=12 fill='#66605c'/><text x=182 y=100 font-size=12 fill='#66605c'>5.98 ms, 511 ns, 349 ns</text><text x=0 y=132 font-size=13>undo one edit</text><text x=0 y=152 font-size=12>gap</text><rect x=44 y=142 width='111.4' height=12 fill='#66605c'/><text x=0 y=172 font-size=12>piece</text><rect x=44 y=162 width='7.3' height=12 fill='#990f3d'/><text x=0 y=192 font-size=12>rope</text><rect x=44 y=182 width='7.3' height=12 fill='#66605c'/><text x=0 y=218 font-size=12 fill='#66605c'>1.67 ms, 22 ns, 22 ns</text><text x=182 y=132 font-size=13>freeze a copy</text><text x=182 y=152 font-size=12>gap</text><rect x=226 y=142 width='127.4' height=12 fill='#66605c'/><text x=182 y=172 font-size=12>piece</text><rect x=226 y=162 width='32.5' height=12 fill='#990f3d'/><text x=182 y=192 font-size=12>rope</text><rect x=226 y=182 width='23.4' height=12 fill='#66605c'/><text x=182 y=218 font-size=12 fill='#66605c'>9.36 ms, 333 ns, 125 ns</text></svg></figure>
-<p>And everything, at all three sizes:</p>
-<table><tr><th>operation</th><th>file</th><th class=r>gap</th><th class=r>piece tree</th><th class=r>rope</th></tr>
-<tr><td>typing, per key</td><td>1&nbsp;MB</td><td class=r>196&nbsp;ns</td><td class=r>299&nbsp;ns</td><td class=r>487&nbsp;ns</td></tr>
-<tr><td></td><td>100&nbsp;MB</td><td class=r>15.6&nbsp;µs</td><td class=r>367&nbsp;ns</td><td class=r>528&nbsp;ns</td></tr>
-<tr><td></td><td>10 MB line</td><td class=r>1.5&nbsp;µs</td><td class=r>350&nbsp;ns</td><td class=r>555&nbsp;ns</td></tr>
-<tr><td>insert at a random place</td><td>1&nbsp;MB</td><td class=r>12.3&nbsp;µs</td><td class=r>692&nbsp;ns</td><td class=r>645&nbsp;ns</td></tr>
-<tr><td></td><td>100&nbsp;MB</td><td class=r>1.66&nbsp;ms</td><td class=r>1.2&nbsp;µs</td><td class=r>1.0&nbsp;µs</td></tr>
-<tr><td></td><td>10 MB line</td><td class=r>115.2&nbsp;µs</td><td class=r>995&nbsp;ns</td><td class=r>828&nbsp;ns</td></tr>
-<tr><td>delete at a random place</td><td>1&nbsp;MB</td><td class=r>10.0&nbsp;µs</td><td class=r>589&nbsp;ns</td><td class=r>551&nbsp;ns</td></tr>
-<tr><td></td><td>100&nbsp;MB</td><td class=r>1.63&nbsp;ms</td><td class=r>1.2&nbsp;µs</td><td class=r>934&nbsp;ns</td></tr>
-<tr><td></td><td>10 MB line</td><td class=r>111.8&nbsp;µs</td><td class=r>834&nbsp;ns</td><td class=r>777&nbsp;ns</td></tr>
-<tr><td>find where line k starts</td><td>1&nbsp;MB</td><td class=r>43.2&nbsp;µs</td><td class=r>152&nbsp;ns</td><td class=r>149&nbsp;ns</td></tr>
-<tr><td></td><td>100&nbsp;MB</td><td class=r>5.98&nbsp;ms</td><td class=r>511&nbsp;ns</td><td class=r>349&nbsp;ns</td></tr>
-<tr><td></td><td>10 MB line</td><td class=r>435.4&nbsp;µs</td><td class=r>98&nbsp;ns</td><td class=r>147&nbsp;ns</td></tr>
-<tr><td>read 4 KB for the screen</td><td>1&nbsp;MB</td><td class=r>2.8&nbsp;µs</td><td class=r>3.1&nbsp;µs</td><td class=r>3.0&nbsp;µs</td></tr>
-<tr><td></td><td>100&nbsp;MB</td><td class=r>3.0&nbsp;µs</td><td class=r>3.2&nbsp;µs</td><td class=r>3.2&nbsp;µs</td></tr>
-<tr><td></td><td>10 MB line</td><td class=r>2.8&nbsp;µs</td><td class=r>3.1&nbsp;µs</td><td class=r>3.2&nbsp;µs</td></tr>
-<tr><td>undo one edit</td><td>1&nbsp;MB</td><td class=r>2.9&nbsp;µs</td><td class=r>22&nbsp;ns</td><td class=r>22&nbsp;ns</td></tr>
-<tr><td></td><td>100&nbsp;MB</td><td class=r>1.67&nbsp;ms</td><td class=r>22&nbsp;ns</td><td class=r>22&nbsp;ns</td></tr>
-<tr><td></td><td>10 MB line</td><td class=r>33.0&nbsp;µs</td><td class=r>22&nbsp;ns</td><td class=r>22&nbsp;ns</td></tr>
-<tr><td>freeze a copy for another reader</td><td>1&nbsp;MB</td><td class=r>92.9&nbsp;µs</td><td class=r>42&nbsp;ns</td><td class=r>42&nbsp;ns</td></tr>
-<tr><td></td><td>100&nbsp;MB</td><td class=r>9.36&nbsp;ms</td><td class=r>333&nbsp;ns</td><td class=r>125&nbsp;ns</td></tr>
-<tr><td></td><td>10 MB line</td><td class=r>897.8&nbsp;µs</td><td class=r>166&nbsp;ns</td><td class=r>166&nbsp;ns</td></tr>
-<tr><td>its own memory, loaded</td><td>100&nbsp;MB</td><td class=r>100.0&nbsp;MB</td><td class=r>1.7&nbsp;MB</td><td class=r>135.7&nbsp;MB</td></tr>
-<tr><td>after 14,000 edits, all kept for undo</td><td>100&nbsp;MB</td><td class=r>200.6&nbsp;MB</td><td class=r>22.8&nbsp;MB</td><td class=r>174.4&nbsp;MB</td></tr>
-<tr><td>open the file</td><td>100&nbsp;MB</td><td class=r>12.3&nbsp;ms</td><td class=r>8.9&nbsp;ms</td><td class=r>21.9&nbsp;ms</td></tr>
-</table>
-<p>Read it in three parts.</p>
-<ul>
-<li>At 1 MB everything is fast enough. The gap buffer types fastest, 196 ns a key, because a key is one byte copy.</li>
-<li>At 100 MB the gap buffer falls off a cliff: 1.7 ms for an edit away from the cursor, 6 ms to find a line, 9.4 ms to freeze a copy, and an undo as slow as an edit. Both trees stay near 1 µs for an edit and under 1 µs for a line, at every size, including the single 10 MB line.</li>
-<li>The trees differ in memory. The piece tree holds 1.7 MB of its own for a 100 MB file, because the file's bytes are never copied. The rope copies the file into chunks, 136 MB, and each edit copies a 1 KB chunk, so its history grows about twice as fast.</li>
-</ul>
-<p>Reading 4 KB for the screen costs 3 µs in all three. A tree walk is not what makes drawing slow.</p>
-<p class=so><b>So:</b> (measured) a persistent piece tree edits in about 1 µs and undoes in 22 ns at any size, with far less memory than the rope; it is the one to build.</p>
+<h2>6. Install</h2>
+<p>For now Tern runs on Linux on 64-bit ARM (aarch64), such as an Apple Silicon Mac under Asahi Linux.<span class=sn></span><span class=sidenote>The limit comes from fastbb, the Clojure runtime inside Tern (step 8): its lightweight threads switch stacks with aarch64 code only.</span> You need git, Zig 0.15.2, and the fastbb source next to Tern's:</p>
+<pre><code>git clone https://github.com/doueng/fastbb
+git clone https://github.com/doueng/tern
+fastbb/deps.sh     # C libraries' sources, once
+cd tern
+mkdir -p deps &amp;&amp; ln -s "$PWD/../fastbb" deps/fastbb
+zig build -p build --release
+build/tern README.md</code></pre>
+<p>Copy <code>build/tern</code> anywhere on your PATH. It is one static file with no other dependencies. With Guix, <code>guix build -f guix.scm</code> does all of the above.</p>
+<p>Tern uses <code>fd</code> and <code>rg</code> for project search, <code>jj</code> for version control, and a language server such as <code>rust-analyzer</code> for code help, when they are installed.</p>
+<p class=so><b>So:</b> clone two repositories, build with Zig, and you have one file to put on your PATH.</p>
 </section>
 
 <section id=s7>
-<h2>7. Lines, letters and the units other programs count in</h2>
-<p><span class=newthought>Bytes are not letters.</span> Text is stored as UTF-8, where one code point takes 1 to 4 bytes. What you see as one letter, such as a flag or an emoji with a skin tone, can be several code points. Unicode calls that a <b>grapheme cluster</b> and defines where they break.<span class=sn></span><span class=sidenote>Unicode Standard Annex #29, Text Segmentation, https://www.unicode.org/reports/tr29/</span> Three different units come up:</p>
-<ul>
-<li>bytes, which the file, the tree and the parsers of step 9 use;</li>
-<li>UTF-16 units, which language servers count in by default, and which Clojure strings count in, so <code>(count s)</code> in fastbb does too;</li>
-<li>graphemes and screen columns, which the cursor and the screen use.</li>
-</ul>
-<p>The tree from step 3 can count more than bytes and newlines. Tern's summary adds the UTF-16 count of each piece, computed once when the piece is made. Turning a language server's line and UTF-16 column into a byte offset is then the same tree walk as a line lookup. Graphemes are never stored. They are worked out only for the few hundred bytes the cursor moves over or the screen shows.<span class=sn></span><span class=sidenote>fastbb's strings are already UTF-8 bytes that carry their UTF-16 length (runtime/str.zig in /home/engstrand/projects/fastbb), so a buffer line and a fastbb string use the same encoding. LSP 3.17 lets a client offer UTF-8 positions; servers that accept skip the conversion: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/</span></p>
-<p><span class=newthought>Huge files and huge lines</span> are where most editors break, because some step scans a whole line or the whole file. Emacs choked on long lines until version 29 added special display shortcuts for them.<span class=sn></span><span class=sidenote>Emacs 29.1 NEWS, "Emacs is now capable of editing files with very long lines" and the variable long-line-threshold: https://www.gnu.org/software/emacs/news/NEWS.29.1</span> Tern's rule is that nothing on the path from a key to the screen scans more than what is shown. The spike's single 10 MB line edits in under 1 µs and reads a screenful in 3 µs, the same as a normal file. Soft wrapping is worked out only for the rows on screen.</p>
-<p>Opening a 100 MB file took the piece tree 9 ms (measured), nearly all of it counting newlines at about 11 GB/s with NEON. The spike mapped the file into memory. Tern should instead read it once into a read-only block it owns, because if another program truncates a mapped file, the next read of the missing part kills the editor.<span class=sn></span><span class=sidenote>The kernel sends SIGBUS for a mapped page past the end of a truncated file. Vim goes further for huge files and keeps text in a swap-file-backed B-tree of blocks, src/memline.c in https://github.com/vim/vim</span></p>
-<p class=so><b>So:</b> count bytes, newlines and UTF-16 units in the tree, work out graphemes only for what is on screen, and never scan more than the screen shows.</p>
+<h2>7. Your config is a Clojure file</h2>
+<p>Tern's settings, keys and commands are written in <b>Clojure</b>, a small Lisp. Your own go in <code>~/.config/tern/init.clj</code>:</p>
+<pre><code>(ns user.config
+  (:require [tern.api :as t :refer [defcommand]]))
+
+(t/line-numbers! :relative)
+
+(defcommand insert-date "Insert today's date." []
+  (tern.core/insert! (tern.core/cursor)
+                     (str (java.time.LocalDate/now))))
+
+(t/bind! :normal "SPC i d" "insert-date")</code></pre>
+<p>Save the file and every running Tern reloads it, in 0.06 ms. There is no restart and no separate plugin language. A command you write is as real as a built-in one: <code>SPC :</code> lists it and <code>SPC h k</code> describes it.<span class=sn></span><span class=sidenote>A longer example ships as <code>docs/init.example.clj</code>.</span></p>
+<p>A mistake does no harm. The error names the file and line, and Tern keeps the config that worked:</p>
+<pre class=out><code>~/.config/tern/init.clj:6: Unable to resolve
+symbol: x; kept the old config</code></pre>
+<p class=so><b>So:</b> you change Tern by saving one Clojure file, and a broken save keeps the old config.</p>
 </section>
 
+<h2 style='font-style:normal'>Part two: how it works</h2>
+
 <section id=s8>
-<h2>8. Marks that survive edits, and what collaboration adds</h2>
-<p><span class=newthought>A position is fragile.</span> Byte 5,000 means something else after you type above it. Diagnostics, bookmarks, the other end of a selection and Vim's marks all need positions that move with the text. Zed solves this with <b>anchors</b>: since every inserted run is never changed afterwards, "offset 3 inside insertion 17" names a place forever, whatever happens around it.<span class=sn></span><span class=sidenote>How CRDTs make multiplayer text editing part of Zed's DNA, https://zed.dev/blog/crdts</span></p>
-<p>A piece table already has this property. The add buffer is append-only, so "add buffer byte 812" is the same letter forever. Tern's anchors are positions in the original file or the add buffer, found in the tree through a second summary, and resolving one is a tree walk, with no list of marks to shift on each edit.</p>
-<p>The same idea taken further gives collaborative editing. A <b>CRDT</b>, a conflict-free replicated data type, gives every insertion a unique id so that several people's edits merge the same way everywhere. Zed is built on one. Joseph Gentle's diamond-types made them fast, and his Eg-walker paper with Martin Kleppmann, at EuroSys 2025, keeps only the edit history and replays the parts that were concurrent, using an order of magnitude less memory than earlier CRDTs.<span class=sn></span><span class=sidenote>https://github.com/josephg/diamond-types ; 5000x faster CRDTs, https://josephg.com/blog/crdts-go-brrr/ ; Gentle and Kleppmann, Collaborative Text Editing with Eg-walker: Better, Faster, Smaller, https://arxiv.org/abs/2409.14252</span></p>
-<p>You edit alone, with agents that write files rather than type into your buffer. So Tern needs no CRDT now (inferred). The useful part is cheap to keep: an append-only add buffer plus an edit log is the event history Eg-walker works from, so collaboration could be added later without changing the buffer.</p>
-<p class=so><b>So:</b> because the add buffer never changes, a place in it is a permanent anchor; that gives marks for free and keeps the door open to Eg-walker-style collaboration.</p>
+<h2>8. Two languages, one program</h2>
+<p>An editor does two kinds of work. Some runs on every byte: finding lines, colouring, drawing. That must be fast. Some is about choices: which key does what, which menu shows. That should be easy to change. Tern uses one language for each.</p>
+<figure><figcaption>Tern's layers. The red one is the part you change.</figcaption><svg viewBox='0 0 360 250' role=img aria-label='Tern as three layers in one process'>
+<rect x=1 y=1 width=358 height=248 fill=none stroke='#ccc1b7'/>
+<text x=10 y=20 font-size=12 fill='#66605c'>one process, one heap, one thread</text>
+<rect x=20 y=32 width=320 height=40 fill=none stroke='#33302e'/>
+<text x=30 y=50 font-size=14>your terminal</text><text x=30 y=66 font-size=12 fill='#66605c'>keys in, changed cells out</text>
+<rect x=20 y=86 width=320 height=62 fill=none stroke='#990f3d' stroke-width='2'/>
+<text x=30 y=104 font-size=14 fill='#990f3d'>Clojure, on fastbb</text>
+<text x=30 y=121 font-size=12>keymaps, commands, menus, modules</text>
+<text x=30 y=138 font-size=12>(jj, LSP, Org, Lisp) and your init.clj</text>
+<rect x=20 y=162 width=320 height=78 fill=none stroke='#33302e'/>
+<text x=30 y=180 font-size=14>Zig core</text>
+<text x=30 y=197 font-size=12>Vim engine, search, parinfer, colours</text>
+<text x=30 y=214 font-size=12>piece tree (the text), undo</text>
+<text x=30 y=231 font-size=12>drawing</text>
+</svg></figure>
+<p>The core is written in <b>Zig</b>, a language for small, fast programs, like C. Everything above it is Clojure, run by <b>fastbb</b>, a small Clojure runtime that is also written in Zig. Tern links fastbb in, so both languages live in one process and read the same memory. A key never crosses a pipe or gets copied between them.</p>
+<p class=so><b>So:</b> Zig does the per-byte work, Clojure does everything you might change, and they share one process.</p>
 </section>
 
 <section id=s9>
-<h2>9. Understanding code: tree-sitter and a parinfer model</h2>
-<p><span class=newthought>Colouring code</span> needs to know what each byte is: keyword, string, comment. The cheapest way that stays correct is a lexer that runs line by line and carries a small state from one line to the next, such as "inside a string". After an edit, it re-lexes from the changed line and stops as soon as a line ends in the same state as before. Pierre's highlighter, written by hand in WebAssembly text for 190 languages, works exactly this way.<span class=sn></span><span class=sidenote>packages/highlights/src/live.wat in https://github.com/pierrecomputer/pierre : "Re-tokenization after an edit stops once a line's new outgoing state id equals its old one." Raph Levien's xi retrospective found regex-based TextMate highlighting slow and imprecise: https://raphlinus.github.io/xi/2020/06/27/xi-retrospective.html</span></p>
-<p><b>Tree-sitter</b> goes further. It is a parser generator: each language has a grammar compiled to a C parser that builds a full syntax tree. After an edit you tell it which bytes changed, and the next parse reuses every subtree the edit did not touch. It reads text through a callback that returns one chunk at a time, so it can read the piece tree's slices where they lie, with no copy into one string.<span class=sn></span><span class=sidenote>https://tree-sitter.github.io/tree-sitter/ , Advanced Parsing: ts_tree_edit, then ts_parser_parse with the old tree, and the TSInput read callback.</span> Its limits: a C grammar per language, error recovery that guesses, and a first parse that costs time in proportion to the file. Tern would link only the grammars you use, Clojure, Python, Go, shell, JavaScript, Scheme, JSON and Markdown, parse files under a size limit, and use the line lexer above that.</p>
-<p><span class=newthought>Lisp needs more</span> than colours, because you edit it with parinfer. Your Doom config runs parinfer-rust in indent mode, where indentation decides the closing parens, and turns off smartparens and electric pairs everywhere.<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/configs/doom/config.el line 81 to 106 turns the pair helpers off, and line 394 sets parinfer-rust-preferred-mode to indent.</span> Parinfer only ever needs the top-level form around the edit (inferred, from its design).<span class=sn></span><span class=sidenote>Parinfer: https://shaunlebron.github.io/parinfer/ ; parinfer-rust: https://github.com/eraserhd/parinfer-rust</span></p>
-<p>So Tern keeps a second tree, one item per line, built by the line lexer. Each item records the line's paren depth change, the lowest depth it reaches, whether it ends inside a string, and its indentation. These add up like the counts in step 3. Then "where does the top-level form around the cursor start", "which paren matches this one" and "how deep am I" are all tree walks. Parinfer, written in Zig inside the editor, runs on that one form after each edit, before the screen is drawn. Slurp, barf and other structural commands read the same tree.</p>
-<p class=so><b>So:</b> a line lexer with stop-early states colours anything cheaply, tree-sitter adds full trees where you need them and reads the pieces in place, and a per-line paren summary makes parinfer and structural editing local.</p>
+<h2>9. Where the text lives</h2>
+<p>The simplest editor keeps a file as one long string. Typing a letter near the start of a 100 MB file then moves 100 MB of text along by one byte, on every key. Tern never moves text. It keeps two places: the file as it was on disk, never changed, and an <b>add buffer</b> that only ever grows with what you typed. A <b>piece</b> says "this many bytes, starting here, in that place". The text you see is just the pieces read in order:</p>
+<figure><figcaption>Typing "brown " into the middle adds it to the add buffer and splits one piece into three. The file itself is untouched.</figcaption><svg viewBox='0 0 360 200' role=img aria-label='Three pieces point into the file and the add buffer'>
+<text x=0 y=16 font-size=12 fill='#66605c'>the file on disk, never changed</text>
+<rect x=0 y=22 width=240 height=26 fill=none stroke='#33302e'/>
+<text x=8 y=40 font-size=14 font-family='monospace'>the quick fox jumps</text>
+<text x=250 y=16 font-size=12 fill='#66605c'>add buffer</text>
+<rect x=250 y=22 width=100 height=26 fill=none stroke='#990f3d'/>
+<text x=258 y=40 font-size=14 font-family='monospace' fill='#990f3d'>brown </text>
+<text x=0 y=146 font-size=12 fill='#66605c'>the pieces, in order</text>
+<rect x=0 y=100 width=110 height=26 fill=none stroke='#33302e'/><text x=8 y=118 font-size=12>file 0–9</text>
+<rect x=120 y=100 width=110 height=26 fill=none stroke='#990f3d' stroke-width='2'/><text x=128 y=118 font-size=12 fill='#990f3d'>add 0–5</text>
+<rect x=240 y=100 width=110 height=26 fill=none stroke='#33302e'/><text x=248 y=118 font-size=12>file 10–19</text>
+<line x1=55 y1=100 x2=55 y2=50 stroke='#33302e'/><line x1=175 y1=100 x2=290 y2=50 stroke='#990f3d'/><line x1=295 y1=100 x2=160 y2=50 stroke='#33302e'/>
+<text x=0 y=172 font-size=12 fill='#66605c'>what you see</text>
+<text x=0 y=192 font-size=14 font-family='monospace'>the quick <tspan fill='#990f3d'>brown </tspan>fox jumps</text>
+</svg></figure>
+<p>Pieces are kept in a balanced tree, called a <b>piece tree</b>, that also counts the lines under each branch. Finding line 1,000,000 is a short walk down the tree. Since the file is never changed, Tern does not even read it: it maps it into memory, and a 100 MB file opens in 17 ms.</p>
+<p class=so><b>So:</b> an edit adds a few pieces and never moves text, however big the file.</p>
 </section>
 
 <section id=s10>
-<h2>10. Drawing: only what changed</h2>
-<p><span class=newthought>A screen of text</span> is a grid of cells. Drawing it means finding each letter's shape in a font, which is slow, and copying it into the picture, which is fast. So every fast renderer draws each shape once into a cache, the <b>glyph atlas</b>, and after that only copies. Zed's GPUI keeps the atlas on the GPU and draws the window like a game, one frame from a few kinds of primitive.<span class=sn></span><span class=sidenote>Leveraging Rust and the GPU to render user interfaces at 120 FPS, https://zed.dev/blog/videogame . Ghostty does the same for terminals, https://github.com/ghostty-org/ghostty</span></p>
-<p>The second trick is to redraw only rows that changed since the last frame. Keeping that list is <b>damage tracking</b>. A typed letter usually damages one row. Scrolling damages every row, but the cells are already shaped.</p>
-<p>Your machine already has this measured. In T232 a 100-line C spike drew a full-screen pane, 213 by 61 cells at 2,560 by 1,600 pixels, with FreeType, a glyph cache and plain CPU copying:</p>
-<table><tr><th>one full-screen pane, CPU only</th><th class=r>median</th></tr>
-<tr><td>redraw every cell</td><td class=r>3.03 ms</td></tr>
-<tr><td>one typed letter, changed rows only</td><td class=r>0.057 ms</td></tr></table>
-<p>A frame at 60 Hz is 16.7 ms. So for an editor, which draws a grid of text and little else, the CPU is fast enough (inferred from T232's measurement), and the GPU is an option for later rather than a requirement.<span class=sn></span><span class=sidenote>/home/engstrand/guix/docs/own-compositor.html , section Drawing a terminal yourself. The spike drew one font with no bold, ligatures or emoji; those are the real work, not speed.</span></p>
-<p>Tern's screen is its own grid of cells with a damage list, made from the piece tree's current version and the highlight trees. Making it reads text in place, as step 6's 3 µs reads did. What then turns the grid into pixels depends on where Tern runs, which is step 15.</p>
-<p class=so><b>So:</b> cache each letter's shape once, redraw only damaged rows, and a whole screen fits in a fifth of a frame on the CPU.</p>
+<h2>10. Undo is a pointer</h2>
+<p>An edit changes only the few tree nodes on the path from the top, the <b>root</b>, to the piece it touched. Tern copies those nodes and leaves the old ones alone. So every earlier root still describes the text as it was. A structure that keeps its old versions this way is called <b>persistent</b>.</p>
+<div class=multiples>
+<figure><svg viewBox='0 0 130 110' role=img aria-label='tree version'><line x1=40 y1=24 x2=25 y2=58 stroke='#33302e'/><line x1=40 y1=24 x2=70 y2=58 stroke='#33302e'/><line x1=25 y1=58 x2=15 y2=92 stroke='#33302e'/><line x1=25 y1=58 x2=35 y2=92 stroke='#33302e'/><line x1=70 y1=58 x2=60 y2=92 stroke='#33302e'/><line x1=70 y1=58 x2=80 y2=92 stroke='#33302e'/><circle cx=40 cy=24 r=7 fill='#fff1e5' stroke='#33302e'/><circle cx=25 cy=58 r=7 fill='#fff1e5' stroke='#33302e'/><circle cx=70 cy=58 r=7 fill='#fff1e5' stroke='#33302e'/><circle cx=15 cy=92 r=7 fill='#fff1e5' stroke='#33302e'/><circle cx=35 cy=92 r=7 fill='#fff1e5' stroke='#33302e'/><circle cx=60 cy=92 r=7 fill='#fff1e5' stroke='#33302e'/><circle cx=80 cy=92 r=7 fill='#fff1e5' stroke='#33302e'/><text x=26 y=12 font-size=14 fill='#990f3d'>now</text></svg><figcaption>one version</figcaption></figure>
+<figure><svg viewBox='0 0 130 110' role=img aria-label='tree version'><line x1=40 y1=24 x2=25 y2=58 stroke='#66605c'/><line x1=40 y1=24 x2=70 y2=58 stroke='#66605c'/><line x1=25 y1=58 x2=15 y2=92 stroke='#33302e'/><line x1=25 y1=58 x2=35 y2=92 stroke='#33302e'/><line x1=70 y1=58 x2=60 y2=92 stroke='#66605c'/><line x1=70 y1=58 x2=80 y2=92 stroke='#66605c'/><line x1=90 y1=24 x2=25 y2=58 stroke='#990f3d'/><line x1=90 y1=24 x2=105 y2=58 stroke='#990f3d'/><line x1=105 y1=58 x2=80 y2=92 stroke='#990f3d'/><line x1=105 y1=58 x2=120 y2=92 stroke='#990f3d'/><circle cx=90 cy=24 r=7 fill='#fff1e5' stroke='#990f3d'/><circle cx=105 cy=58 r=7 fill='#fff1e5' stroke='#990f3d'/><circle cx=120 cy=92 r=7 fill='#fff1e5' stroke='#990f3d'/><circle cx=40 cy=24 r=7 fill='#fff1e5' stroke='#66605c'/><circle cx=25 cy=58 r=7 fill='#fff1e5' stroke='#33302e'/><circle cx=70 cy=58 r=7 fill='#fff1e5' stroke='#66605c'/><circle cx=15 cy=92 r=7 fill='#fff1e5' stroke='#33302e'/><circle cx=35 cy=92 r=7 fill='#fff1e5' stroke='#33302e'/><circle cx=60 cy=92 r=7 fill='#fff1e5' stroke='#66605c'/><circle cx=80 cy=92 r=7 fill='#fff1e5' stroke='#66605c'/><text x=76 y=12 font-size=14 fill='#990f3d'>now</text></svg><figcaption>an edit: a new root and path (red); the rest is shared</figcaption></figure>
+<figure><svg viewBox='0 0 130 110' role=img aria-label='tree version'><line x1=40 y1=24 x2=25 y2=58 stroke='#33302e'/><line x1=40 y1=24 x2=70 y2=58 stroke='#33302e'/><line x1=25 y1=58 x2=15 y2=92 stroke='#33302e'/><line x1=25 y1=58 x2=35 y2=92 stroke='#33302e'/><line x1=70 y1=58 x2=60 y2=92 stroke='#33302e'/><line x1=70 y1=58 x2=80 y2=92 stroke='#33302e'/><line x1=90 y1=24 x2=25 y2=58 stroke='#66605c'/><line x1=90 y1=24 x2=105 y2=58 stroke='#66605c'/><line x1=105 y1=58 x2=80 y2=92 stroke='#66605c'/><line x1=105 y1=58 x2=120 y2=92 stroke='#66605c'/><circle cx=90 cy=24 r=7 fill='#fff1e5' stroke='#66605c'/><circle cx=105 cy=58 r=7 fill='#fff1e5' stroke='#66605c'/><circle cx=120 cy=92 r=7 fill='#fff1e5' stroke='#66605c'/><circle cx=40 cy=24 r=7 fill='#fff1e5' stroke='#33302e'/><circle cx=25 cy=58 r=7 fill='#fff1e5' stroke='#33302e'/><circle cx=70 cy=58 r=7 fill='#fff1e5' stroke='#33302e'/><circle cx=15 cy=92 r=7 fill='#fff1e5' stroke='#33302e'/><circle cx=35 cy=92 r=7 fill='#fff1e5' stroke='#33302e'/><circle cx=60 cy=92 r=7 fill='#fff1e5' stroke='#33302e'/><circle cx=80 cy=92 r=7 fill='#fff1e5' stroke='#33302e'/><text x=26 y=12 font-size=14 fill='#990f3d'>now</text></svg><figcaption>undo: point back at the old root</figcaption></figure>
+</div>
+<p>Undo is just going back to an older root, which costs about the same whatever the file's size. Undo history in branches, as Vim keeps it, comes free.</p>
+<p class=so><b>So:</b> each edit makes a new version that shares almost everything, and undo is moving back to an old one.</p>
 </section>
 
 <section id=s11>
-<h2>11. One process, one memory: the zero-copy design</h2>
-<p><span class=newthought>Copies come from walls.</span> When the core of an editor and its screen or its plugins live in separate processes, every question crosses a wall as a message: text is encoded, sent, decoded and stored again. xi did this with JSON between its core and its front-ends, and its author later wrote that splitting front-end from core "was not a good idea".<span class=sn></span><span class=sidenote>https://raphlinus.github.io/xi/2020/06/27/xi-retrospective.html . Neovim's UIs talk to it over msgpack RPC in the same way, and your bbh Inbox drives Emacs by sending it Lisp to evaluate.</span> So Tern has no inner walls. The core, the config language and the renderer are one program in one address space, and they pass pointers, not messages.</p>
-<p>fastbb makes this possible because of how its heap works. It is Zig, so Tern imports its runtime as a Zig module, not through a foreign-function layer. Its heap sits at a fixed address and never moves an object. Its collector is <b>conservative</b>: it needs no description of an object's layout, because any word that points into an object keeps that object alive.<span class=sn></span><span class=sidenote>/home/engstrand/projects/fastbb/runtime/heap.zig and gc.zig: "Objects never move" and "any word that points into an object keeps it, wherever the word is". fastbb reached its stage 6 on 28 November 2026: the interpreter and the collector.</span></p>
-<figure>
-<figcaption>Tern's memory. Tree nodes are fastbb heap objects, so a Clojure value holding a version keeps it alive. Text bytes sit beside the heap in blocks that never move. Every reader, in red, uses pointers into the same memory.</figcaption>
-<svg viewBox='0 0 360 236' role=img aria-label='One address space shared by config code, editor core and renderer'>
-<rect x=1 y=1 width=358 height=150 fill=none stroke='#ccc1b7'/><text x=8 y=16 font-size=12 fill='#66605c'>one process, one address space</text>
-<rect x=12 y=26 width=200 height=70 fill=none stroke='#33302e'/><text x=20 y=42 font-size=12>fastbb heap, objects never move</text>
-<rect x=22 y=50 width=84 height=36 fill=none stroke='#33302e'/><text x=28 y=66 font-size=12>keymaps,</text><text x=28 y=80 font-size=12>commands</text>
-<rect x=116 y=50 width=86 height=36 fill='#e6d9ce' stroke='#33302e'/><text x=122 y=66 font-size=12>tree nodes,</text><text x=122 y=80 font-size=12>versions</text>
-<rect x=224 y=26 width=124 height=70 fill=none stroke='#33302e'/><text x=232 y=42 font-size=12>text blocks</text><text x=232 y=58 font-size=12>file, read-only</text><text x=232 y=74 font-size=12>add buffer,</text><text x=232 y=88 font-size=12>append-only</text>
-<line x1=202 y1=68 x2=224 y2=68 stroke='#33302e'/>
-<text x=12 y=140 font-size=12 fill='#990f3d'>config code</text><text x=128 y=140 font-size=12 fill='#990f3d'>core, parinfer</text><text x=258 y=140 font-size=12 fill='#990f3d'>renderer</text>
-<line x1=45 y1=128 x2=60 y2=88 stroke='#990f3d'/><line x1=55 y1=128 x2=140 y2=88 stroke='#990f3d'/><line x1=165 y1=128 x2=160 y2=88 stroke='#990f3d'/><line x1=290 y1=128 x2=290 y2=96 stroke='#990f3d'/><line x1=280 y1=128 x2=190 y2=88 stroke='#990f3d'/>
-<text x=8 y=176 font-size=12 fill='#66605c'>outside, one copy each (step 13)</text>
-<rect x=12 y=186 width=100 height=40 fill=none stroke='#ccc1b7'/><text x=20 y=210 font-size=12>language server</text>
-<rect x=126 y=186 width=96 height=40 fill=none stroke='#ccc1b7'/><text x=136 y=210 font-size=12>clipboard</text>
-<rect x=236 y=186 width=112 height=40 fill=none stroke='#ccc1b7'/><text x=244 y=210 font-size=12>file on disk</text>
-</svg>
-</figure>
-<p>Four consequences follow.</p>
-<ul>
-<li><b>Tree nodes are fastbb objects.</b> A Clojure value holding a version root keeps that whole version alive, with no reference counts. When the undo history lets a version go, the collector frees the nodes only it used.</li>
-<li><b>Text lives beside the heap</b>, in blocks of fixed size that never move and are freed only when the buffer closes. The collector never scans it.<span class=sn></span><span class=sidenote>A word of ASCII text has no zero bytes, so it can never look like an address in fastbb's heap at 0x1000_0000_0000, which has two zero bytes on top. Keeping text out of the scanned heap still saves the collector the work.</span></li>
-<li><b>Config code calls the core directly.</b> <code>(buf/insert! b pos "x")</code> is a fastbb native function that calls the Zig insert. <code>(buf/line b 40000)</code> returns a fastbb string; both use UTF-8, so at most it copies one line, and a later string-view type could copy nothing.</li>
-<li><b>The renderer reads the same version</b> the commands just made. Nothing is sent to it.</li>
-</ul>
-<p>How fast is config code? fastbb's interpreter, measured with an earlier T249 build:<span class=sn></span><span class=sidenote>/tmp/fbb-base-T249/build/fbb, from 28 November 2026 before stage 6's interpreter work, so today's fastbb is somewhat faster.</span></p>
-<pre><code>fbb -e '(time (loop [i 0]
-  (when (&lt; i 10000000)
-    (recur (inc i)))))'
-fbb -e '(time (loop [i 0 s "abcdef"]
-  (when (&lt; i 10000000)
-    (count s) (recur (inc i) s))))'</code></pre>
-<pre class=out><code>"Elapsed time: 74.630078 msecs"
-"Elapsed time: 338.612095 msecs"</code></pre>
-<p>That is 7.5 ns for each turn of a loop and about 26 ns for a call into a built-in (measured). A command that makes a thousand calls into the core costs about 30 µs, a five-hundredth of a frame (inferred). So commands, keymaps and hooks can be Clojure, while the work done per byte, editing, lexing, parinfer and drawing, stays in Zig.<span class=sn></span><span class=sidenote>This is TIGER_STYLE's split between the control plane and the data plane: decisions in the flexible layer, bulk work in the tight one. https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/TIGER_STYLE.md</span></p>
-<p class=so><b>So:</b> with fastbb's non-moving heap in the same process, tree nodes are Clojure values, text sits beside them, and config code and the renderer both read the same memory without a single message.</p>
+<h2>11. Vim's keys, checked against Neovim</h2>
+<p>Vim's keys are a small language, and their corners are many. Tern's Vim engine is written in Zig from scratch. To be sure it behaves like Vim, a test generates random key sequences, runs each in Neovim and in Tern, and compares the text and cursor at the end. This is called <b>differential testing</b>:</p>
+<pre><code>bb test/nvim/diff.clj 300 1</code></pre>
+<pre class=out><code>nvim diff: 294 of 300 agree (98.00%), seed 1</code></pre>
+<p>The six that differ are saved and fixed one by one. Two more tools hunt bugs. Formal models of the modes and of undo, written in Quint, are checked state by state. And Bombadil types random keys at the real program and checks every screen it sees: 867 screens in a minute, across all eight modes.<span class=sn></span><span class=sidenote>All of these run in <code>./check.sh</code>, with timing limits on startup, typing and memory.</span></p>
+<p class=so><b>So:</b> Tern's Vim is compared with Neovim's on thousands of random keystrokes, not guessed.</p>
 </section>
 
 <section id=s12>
-<h2>12. Keeping shared memory safe</h2>
-<p><span class=newthought>Sharing memory is fast</span> and also how programs corrupt themselves. TigerBeetle's TIGER_STYLE is a set of rules for keeping fast Zig code safe, and fastbb already follows an adapted copy of it.<span class=sn></span><span class=sidenote>https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/TIGER_STYLE.md ; /home/engstrand/projects/fastbb/docs/style.md</span> Tern would apply five of them.</p>
-<p><b>One writer.</b> fastbb runs on one OS thread, with green threads that switch only where code would wait. Tern runs the whole path from a key to a frame on that thread, so the core needs no locks. Slow work, such as a first tree-sitter parse, a project search or language-server traffic, runs on helper threads that only read. Each reads a version that the main thread has pinned (a design, inferred from fastbb's gc.zig, not yet built) by writing its root into a fixed table in the program's data. fastbb's collector already treats that kind of memory as a root, so a pinned version cannot be freed while it is read. Helpers send back results tagged with the version they read, and the main thread drops any that are stale.</p>
-<p><b>Handles, not pointers.</b> Config code never holds a raw pointer to a buffer, a window or a mark. It holds a <b>generational handle</b>: a slot number plus a counter that goes up each time the slot is reused. Closing a buffer bumps its counter, so an old handle fails with "buffer 3 was closed" instead of reading freed memory. Versions need no handle, because they are ordinary Clojure values the collector keeps alive.</p>
-<p><b>A limit on everything.</b> Every table has a fixed size, chosen at start: buffers, windows, marks, pinned versions, the screen grid and the glyph atlas. A buffer's history has a byte budget, 64 MB to start with, and drops its oldest versions first. A piece is at most 4 GB, so its length fits in 32 bits, and the tree is at most 8 levels deep, which is asserted. A config hook that runs longer than 50 ms is interrupted and named, so a slow hook cannot freeze typing.</p>
-<p><b>Assertions on both sides.</b> On average two per function. Every node checks its counts when it is built, and a test build recomputes all counts after every edit and compares, the pair assertion TIGER_STYLE asks for, where the writer and the reader both check.</p>
-<p><b>Tests against a reference.</b> The spike already checked each structure against a plain array after every phase. Tern would do the same for keys: send one key sequence to Neovim running headless and to Tern, and compare text and cursor, the way fastbb is checked against bb. A Quint model would cover the undo tree and anchors, and a seeded simulator would replay real editing traces.</p>
-<p class=so><b>So:</b> one writing thread, pinned versions for readers, generational handles for config code, fixed limits and paired assertions keep the shared memory safe without giving back its speed.</p>
+<h2>12. Drawing only what changed</h2>
+<p>A terminal screen is a grid of cells. Redrawing all of it on every key works, but it sends thousands of cells to the terminal when one letter changed. Tern fills a fresh grid in memory, compares it with the last one, and writes out only the cells that differ. This is <b>damage tracking</b>.</p>
+<p>Colours work the same lazy way. Each language has a lexer that reads one line, given where the line above left off (inside a string, say). Tern remembers that for each line, so it only colours the lines on screen.</p>
+<p>The result, measured with a test that types into a real terminal: a key in Normal mode reaches the screen in 0.085 ms or less, 99 times in 100. A screen refresh at 60 Hz is 16.7 ms.</p>
+<p class=so><b>So:</b> a keystroke rewrites a few cells, not the screen, and it is done long before the next frame.</p>
 </section>
 
 <section id=s13>
-<h2>13. The edges where a copy is honest</h2>
-<p><span class=newthought>Some walls are real.</span> They belong to other programs, so the data must be turned into their format once. TIGER_STYLE's advice is to batch at those edges; Tern's is also to make each the only copy.</p>
-<table><tr><th>edge</th><th>the copy</th><th>how it stays small</th></tr>
-<tr><td>language server</td><td>JSON over a pipe, in UTF-16 positions by default</td><td>send only changed ranges, built from the edit log; convert positions with the tree's UTF-16 counts; parse replies on a helper thread into fixed tables</td></tr>
-<tr><td>clipboard</td><td>the text goes to another program through Wayland</td><td>copy on yank to the system register only; Vim registers inside Tern are anchors and versions, not copies</td></tr>
-<tr><td>file save</td><td>the kernel copies to disk</td><td>write the pieces where they lie, one <code>writev</code> call over the slices, then rename, as your <code>file-precious-flag</code> does in Doom</td></tr>
-<tr><td>file open</td><td>one read into a read-only block</td><td>step 7; no second copy into chunks</td></tr>
-<tr><td>terminal output</td><td>escape codes, if Tern runs in a terminal</td><td>only damaged rows; step 15</td></tr>
-<tr><td>bbh and agents</td><td>none, if bbh's Inbox code runs inside Tern</td><td>step 14</td></tr></table>
-<p>Language servers are the largest. Your config already turns off most of what lsp-mode offers to keep it fast: lenses, symbol highlighting, the headerline, sideline and docs popups, and file watchers.<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/configs/doom/config.el line 224 to 262. Pierre's editor keeps a TextDocument compatible with vscode-languageserver for the same edge: packages/diffs/src/editor/textDocument.ts</span> Tern would start with the same small set: diagnostics, definition, references, rename, code actions, hover and completion.</p>
-<p class=so><b>So:</b> the language server, the clipboard and the disk need one copy each, made at the edge, in batches, from the shared structures; nothing inside Tern copies.</p>
+<h2>13. Starting in milliseconds</h2>
+<p>Tern's own Clojure is about 4,000 lines. Reading and compiling it at every start would take time. So the build starts Tern once, loads all of it, and saves fastbb's memory as an <b>image</b>. The image is appended to the program file:</p>
+<figure><figcaption>The program file, to scale. Almost all of it is the saved image.</figcaption><svg viewBox='0 0 360 70' role=img aria-label='The binary: 6.4 MB of code and 110 MB of saved heap'>
+<rect x=0 y=10 width=19 height=26 fill='#33302e'/>
+<rect x=19 y=10 width=340 height=26 fill=none stroke='#990f3d' stroke-width='2'/>
+<text x=0 y=56 font-size=12>code, 6.4 MB</text>
+<text x=120 y=28 font-size=12 fill='#990f3d'>saved heap image, 110 MB</text>
+<text x=200 y=56 font-size=12 fill='#66605c'>mapped, not read, at start</text>
+</svg></figure>
+<p>At start Tern maps the image instead of reading it. The operating system only loads the parts Tern touches. On a 14,000-line file:</p>
+<table>
+<tr><th>editor</th><th class=r>first screen</th><th class=r>memory</th></tr>
+<tr><td>Tern</td><td class=r>10–18 ms</td><td class=r>27 MB</td></tr>
+<tr><td>Neovim, no config</td><td class=r>170 ms</td><td class=r>22 MB</td></tr>
+<tr><td>Neovim, a full config</td><td class=r>560 ms</td><td class=r>92 MB</td></tr>
+<tr><td>Doom Emacs</td><td class=r>2,100 ms</td><td class=r>171 MB</td></tr>
+</table>
+<p><span class=marginnote>Measured with <code>test/compare.py</code> on an Apple M1 under Asahi Linux, each editor in a 100×30 pseudo-terminal. The configs are the author's own, with their plugins.</span>Tern starts faster than a bare Neovim, and uses about as much memory, while carrying menus, a language server client and Org support.</p>
+<p class=so><b>So:</b> the work of loading Tern's Clojure is done once at build time and mapped back in at start.</p>
 </section>
 
 <section id=s14>
-<h2>14. Doom's ideas, and your Doom</h2>
-<p><span class=newthought>Doom is a set of habits</span> more than a program: a <b>leader key</b>, SPC, that opens short mnemonic menus; <b>which-key</b>, which shows what each next key does when you pause; <b>M-x</b>, which runs any command by name; <b>describe</b>, which tells you what a key, command or variable is and where it is defined; and <b>modules</b>, opinionated bundles you switch on in one list. All of it can be changed while Emacs runs.<span class=sn></span><span class=sidenote>https://github.com/doomemacs/doomemacs</span></p>
-<p>In fastbb each of these is plain data the core reads directly:</p>
-<ul>
-<li>A keymap is a persistent Clojure map from keys to commands or nested maps. which-key draws the nested map you are in; describe-key looks the key up in the same map. Nothing is generated.</li>
-<li>A command is a var with metadata: name, docstring, file and line. M-x lists the vars marked as commands; describe shows the docstring and jumps to the line.</li>
-<li>A module is a namespace, and your module list is one form in <code>~/.config/tern/init.clj</code>, like Doom's <code>doom!</code> block. fastbb's namespace images load 41 of bbh's namespaces in 2.4 ms instead of 57, so a full config should start in a few milliseconds (inferred).<span class=sn></span><span class=sidenote>The number is from fastbb's stage 5, in the commit log of /home/engstrand/projects/fastbb</span></li>
-<li>A package is a git dependency pinned in a lock file, as Doom pins packages, and any library that runs in bb runs here.</li>
-<li>Changing config live is evaluating Clojure in the running editor, as your SPC ; and SPC h r r do in Doom today.</li>
-</ul>
-<p>What do you actually rely on? Your modules, from your Doom init file, with comments removed and the output joined onto fewer lines:</p>
-<pre><code>grep -v '^ *;' \
-  ~/guix/desktop/configs/doom/init.el</code></pre>
-<pre class=out><code>:completion (corfu +orderless) vertico
-:ui doom modeline treemacs
-    (vc-gutter +pretty) workspaces ...
-:editor (evil +everywhere) format parinfer
-:term ghostel
-:tools lsp tree-sitter (eval +overlay)
-       direnv lookup
-:lang (clojure +lsp) (go +lsp)
-      (python +lsp +tree-sitter)
-      (javascript +lsp) (sh +fish +lsp)
-      (scheme +guile) org markdown ...</code></pre>
-<p>And which bindings you press most in Emacs, from your keybinding log since 21 October:</p>
-<pre><code>awk -F'\t' '$2=="emacs"{print $3" | "$4}' \
-  ~/.local/state/keybindings/keys.tsv \
-  | sort | uniq -c | sort -rn | head -8</code></pre>
-<pre class=out><code>164 Ctrl+h | Focus left
-113 Ctrl+j | Focus down
-104 Ctrl+k | Focus up
- 59 Space w j | Focus down
- 51 Ctrl+l | Focus right
- 47 Space b b | Choose buffer, tab or window
- 39 Space w k | Focus up
- 24 Space w d | Close window or pane</code></pre>
-<p>The log records only bound commands, not typing or Vim motions. It shows that moving between panes across Emacs, Rex and Hyprland is your most common action. Here is everything your config uses, and what Tern would do with it:</p>
-<table><tr><th>you use in Doom</th><th>in Tern</th><th class=r>stage</th></tr>
-<tr><td>evil everywhere, undo-fu's u and C-r, avy on s and S</td><td>a Vim core in Zig: operators, motions, text objects, registers, dot repeat, s and S jumps</td><td class=r>3</td></tr>
-<tr><td>parinfer-rust in indent mode, pair helpers off</td><td>parinfer built in, step 9</td><td class=r>3</td></tr>
-<tr><td>leader bindings generated from leader.edn, shared with Rex and Hyprland</td><td>Tern reads leader.edn itself; no generated file</td><td class=r>2</td></tr>
-<tr><td>C-h, C-j, C-k, C-l across Emacs, Rex and Hyprland; key log; key coach</td><td>the same navigate calls; keylog.clj is bb code and runs as is</td><td class=r>2</td></tr>
-<tr><td>the T223 cursor: hidden in insert, underscore elsewhere</td><td>the default</td><td class=r>1</td></tr>
-<tr><td>auto-save-visited, auto-revert, save-place, precious-file saves</td><td>core defaults</td><td class=r>1</td></tr>
-<tr><td>vertico and orderless, corfu, consult, projectile with fd</td><td>one minibuffer with orderless matching; fd and rg for files and search</td><td class=r>4</td></tr>
-<tr><td>lsp-mode for Clojure, Go, Python (ty), JavaScript, shell, Quint</td><td>a small LSP client, step 13</td><td class=r>4</td></tr>
-<tr><td>CIDER with bb, Geiser with Guile, eval overlays</td><td>an nREPL client written in fastbb; Guile through its REPL</td><td class=r>5</td></tr>
-<tr><td>treemacs, workspaces, per-project sessions</td><td>a file tree view and saved layouts</td><td class=r>5</td></tr>
-<tr><td>vc-gutter; jjui in a Rex layer; no magit in your config</td><td>a gutter from jj diff; jjui stays where it is</td><td class=r>5</td></tr>
-<tr><td>bbh's Inbox and Router composer (bbh-super.el, 1,446 lines), agent-shell (1,650), bbh-image, the Dusk palette</td><td>the Inbox rewritten in fastbb, running inside Tern next to bbh's own Clojure</td><td class=r>6</td></tr>
-<tr><td>ghostel terminals</td><td>none: terminals stay Rex panes</td><td class=r>none</td></tr>
-<tr><td>Org, Markdown with view in Chrome</td><td>Markdown and view early; Org only as plain outline folding</td><td class=r>5</td></tr></table>
-<p>The bbh row is the heaviest. Your bbh-super Emacs daemon is the largest process of its kind on the machine:</p>
-<pre><code>ps -eo rss,args --sort=-rss | grep emacs</code></pre>
-<pre class=out><code>464928 emacs ... --fg-daemon=bbh-super
- 93344 emacs ... --eval (... (eng/bbh ...))</code></pre>
-<p>That is 465 MB and 93 MB of resident memory (measured). bbh is Clojure, and Tern's config language runs bbh's Clojure. So the Inbox could become a Tern module whose model is bbh's own code, in the same process, with no Lisp sent between programs.</p>
-<p class=so><b>So:</b> Doom's leader, which-key, M-x, describe and modules become plain Clojure data the core reads directly, and your own config maps onto six stages, with bbh's Inbox as the largest and most valuable piece.</p>
-</section>
-
-<section id=s15>
-<h2>15. Where it runs</h2>
-<p><span class=newthought>Today your Emacs</span> is a terminal program, emacs-no-x 31.1, running in a Rex pane and shown by Ghostty. Tern could live in the same place, or draw its own window. There are three ways, cheapest first.</p>
-<div class=multiples>
-<figure><svg viewBox='0 0 120 120' role=img aria-label='Terminal program inside a Rex pane'>
-<rect x=10 y=6 width=100 height=22 fill=none stroke='#33302e'/><text x=18 y=21 font-size=12>Tern grid</text>
-<rect x=10 y=36 width=100 height=22 fill=none stroke='#33302e'/><text x=18 y=51 font-size=12>escape codes</text>
-<rect x=10 y=66 width=100 height=22 fill=none stroke='#33302e'/><text x=16 y=81 font-size=12>Rex, rexg</text>
-<rect x=10 y=96 width=100 height=22 fill=none stroke='#33302e'/><text x=18 y=111 font-size=12>Ghostty</text>
-</svg><figcaption>A. in a Rex pane, as Emacs is now</figcaption></figure>
-<figure><svg viewBox='0 0 120 120' role=img aria-label='Own window drawn on the CPU'>
-<rect x=10 y=6 width=100 height=22 fill=none stroke='#33302e'/><text x=18 y=21 font-size=12>Tern grid</text>
-<rect x=10 y=36 width=100 height=22 fill=none stroke='#990f3d'/><text x=16 y=51 font-size=12 fill='#990f3d'>FreeType, shm</text>
-<rect x=10 y=66 width=100 height=22 fill=none stroke='#33302e'/><text x=18 y=81 font-size=12>Hyprland</text>
-</svg><figcaption>B. its own window, as rexg-panes draws panes</figcaption></figure>
-<figure><svg viewBox='0 0 120 120' role=img aria-label='Own window drawn on the GPU'>
-<rect x=10 y=6 width=100 height=22 fill=none stroke='#33302e'/><text x=18 y=21 font-size=12>Tern grid</text>
-<rect x=10 y=36 width=100 height=22 fill=none stroke='#33302e'/><text x=18 y=51 font-size=12>atlas on GPU</text>
-<rect x=10 y=66 width=100 height=22 fill=none stroke='#33302e'/><text x=18 y=81 font-size=12>Hyprland</text>
-</svg><figcaption>C. its own window on the GPU</figcaption></figure>
-</div>
-<p><b>A, a Rex pane.</b> It works on day one. Rex keeps the session, resumes it after a restart, and rexctl can read its screen. Your T223 cursor rule is two escape codes: an underscore shape, and hiding the cursor in insert mode. The cost is the layers. Every frame is encoded as escape codes, and then parsed again by Rex, by rexg-render and by Ghostty, three copies of the screen.<span class=sn></span><span class=sidenote>/home/engstrand/guix/docs/ghostty-rex-explained.html counts the three: Rex's copy, rexg-render's, then Ghostty's. /home/engstrand/guix/docs/cursor-modes.html describes the T223 rule.</span> Terminals also cannot tell some keys apart, such as Ctrl+i from Tab, unless the program asks for the kitty keyboard protocol.</p>
-<p><b>B, its own window.</b> rexg-panes from T232 already draws each Rex pane as a Wayland window of its own, with FreeType into shared memory and your Ghostty font, theme and 1.6 scale. Tern can do the same with its own grid, and join Rex's windows hub as a placeholder pane, the way a Chrome pane does. Keys then come from Wayland straight to Tern, and the pixels are painted from Tern's own memory, so the path is zero copy from buffer to screen. Step 10's 0.057 ms per typed letter was measured on this kind of drawing.<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/build/ghostty-rex/csrc/rexg-panes.c ; /home/engstrand/guix/docs/rex-chrome-pane.html</span></p>
-<p><b>C, the GPU.</b> Asahi's Mesa drives the M1's GPU with OpenGL ES and Vulkan, and Ghostty and Hyprland already use it. Tern does not need it (inferred): a full redraw on the CPU takes a fifth of a frame (measured in T232). It is worth doing only if smooth scrolling or a large display measures too slow.</p>
-<p>Tern would also borrow one idea from libghostty-vt: its render state hands out only the rows that changed since the last frame. Tern's grid would keep the same per-row dirty flags. It has no use for the parser, since it makes its grid directly.</p>
-<p class=so><b>So:</b> start as a terminal program in a Rex pane, which costs nothing to set up, then draw its own window the way rexg-panes does, which removes every layer between the buffer and the pixels; leave the GPU until a measurement asks for it.</p>
-</section>
-
-<section id=s16>
-<h2>16. A staged plan, and whether to build it at all</h2>
-<p><span class=newthought>Each stage ends in a gate</span>: a measured test that decides whether the next stage starts. A gate that fails means stopping, not pushing on. The weeks are focused work with agents (guess).</p>
-<figure>
-<figcaption>Six stages. The red ticks on the axis are the two gates that decide whether Tern is worth finishing: whether fastbb embeds cleanly, and whether its Vim matches Neovim.</figcaption>
-<svg viewBox='0 0 360 150' role=img aria-label='Six stages on a timeline of weeks with gates'>
-<text x=84 y=112 font-size=12 fill='#990f3d'>gates</text>
-<line x1=10 y1=122 x2=350 y2=122 stroke='#ccc1b7'/>
-<text x=10 y=140 font-size=12>0</text><text x=110 y=140 font-size=12>10</text><text x=210 y=140 font-size=12>20</text><text x=310 y=140 font-size=12>30 weeks</text>
-<rect x=10 y=10 width=30 height=14 fill='#e6d9ce' stroke='#33302e'/><text x=46 y=21 font-size=12>1 core buffer, 2 to 3</text>
-<rect x=40 y=28 width=40 height=14 fill='#e6d9ce' stroke='#33302e'/><text x=86 y=39 font-size=12>2 fastbb inside, 3 to 4</text><line x1=80 y1=116 x2=80 y2=128 stroke='#990f3d' stroke-width='3'/>
-<rect x=80 y=46 width=60 height=14 fill='#e6d9ce' stroke='#33302e'/><text x=146 y=57 font-size=12>3 Vim, parinfer, colour, 4 to 6</text><line x1=140 y1=116 x2=140 y2=128 stroke='#990f3d' stroke-width='3'/>
-<rect x=140 y=64 width=60 height=14 fill='#e6d9ce' stroke='#33302e'/><text x=206 y=75 font-size=12>4 LSP, completion, 4 to 6</text>
-<rect x=200 y=82 width=60 height=14 fill='#e6d9ce' stroke='#33302e'/><text x=266 y=93 font-size=12>5 window</text>
-<rect x=260 y=100 width=80 height=14 fill='#e6d9ce' stroke='#33302e'/><text x=190 y=111 font-size=12>6 bbh Inbox</text>
-</svg>
-</figure>
-<table><tr><th>stage</th><th>builds</th><th>go only if</th></tr>
-<tr><td>1</td><td>the piece tree with delete rebalancing, undo groups and the undo tree, anchors, UTF-16 counts, open and save, a bare terminal view</td><td>100 MB opens in under 20 ms; a key reaches the screen in under 1 ms at the 99th percentile; a billion random edits match a plain array</td></tr>
-<tr><td>2</td><td>fastbb linked in: the buffer API, keymaps, leader.edn, which-key, M-x, describe, live reload</td><td>fastbb's own test corpus still passes inside Tern; config loads in under 10 ms; a runaway hook is stopped</td></tr>
-<tr><td>3</td><td>the Vim core, parinfer, line lexers and tree-sitter</td><td>99% of 2,000 key sequences leave the same text and cursor as headless Neovim; parinfer passes parinfer-rust's cases; you edit Clojure in it for a week</td></tr>
-<tr><td>4</td><td>the LSP client, the minibuffer with orderless matching, project files and search</td><td>two weeks of Python, Go and Clojure without opening Doom to edit</td></tr>
-<tr><td>5</td><td>its own window, nREPL and Guile REPLs, the tree view, sessions, the jj gutter, Markdown</td><td>under 0.1 ms to draw a typed letter; under 50 MB with 20 files open</td></tr>
-<tr><td>6</td><td>bbh's Inbox and composer as a Tern module</td><td>bbh-super.el's tests pass against it; the 465 MB daemon is retired</td></tr></table>
-<p>That is 21 to 33 weeks (guess) before Tern can replace Doom for everything you do in it, and most of it is features, not speed. Stage 1 is the cheap experiment: its gate needs no fastbb at all.</p>
-<p><span class=newthought>The honest comparison.</span> Four things you could do instead, from their documentation and your config (inferred; none was benchmarked here):</p>
-<table><tr><th>choice</th><th>you keep or gain</th><th>you lose</th></tr>
-<tr><td>keep Doom Emacs</td><td>everything you have: Org, about 190 packages, bbh's Inbox and agent-shell, Geiser, quint-mode, ghostel; no work</td><td>nothing; you keep paying 465 MB and 93 MB of memory, Emacs Lisp beside your Clojure, and one thread for everything</td></tr>
-<tr><td>Neovim (0.12.6 is installed)</td><td>real Vim, fast, at home in a Rex pane, tree-sitter and LSP built in; parinfer-rust and Conjure for Clojure exist</td><td>Doom's describe and modules (Lua plugins come close), Org, and bbh's Emacs UI, which would be rewritten in Lua; config in Lua, not Clojure</td></tr>
-<tr><td>Helix</td><td>a rope, tree-sitter and LSP out of the box, fast</td><td>Vim's grammar: its keys select first, then act, as Kakoune's do; no stable plugin system; TOML config; no parinfer</td></tr>
-<tr><td>Zed</td><td>a GPU renderer, the SumTree, collaboration, a Vim mode</td><td>the terminal: it cannot run in a Rex pane; config in JSON; extensions in WebAssembly; a much larger process</td></tr>
-<tr><td>build Tern</td><td>one language, Clojure, for the editor, bbh and your scripts; bbh's Inbox in the same process; no copies between layers; every layer yours</td><td>21 to 33 weeks; Org, magit-style tooling and Emacs's packages; the risk that a gate fails half way</td></tr></table>
-<p>My recommendation: keep Doom as your editor for now and build stage 1, then stage 2, as an experiment. If fastbb embeds cleanly and the stage 3 Vim gate passes, Tern becomes worth finishing, mainly because bbh's Inbox can live inside it in Clojure. If either fails, Neovim is the better way out of Emacs, and nothing from stage 1 is wasted, since the spike and the piece tree stand alone.</p>
-<p class=so><b>So:</b> six gated stages, 21 to 33 weeks in all; build only the first two now, because they answer the two questions that decide everything else.</p>
+<h2>14. Safe to experiment</h2>
+<p>Your config runs inside the editor, on the same thread that reads your keys. A loop that never ends would freeze it. So Tern gives every hook a deadline of 50 ms. fastbb checks the clock every few thousand steps, and stops code that runs over. In the tests, a hook written to loop forever is stopped after 51 ms, and the editor carries on.</p>
+<p>Reloads are safe in the same way (step 7). Before a reload Tern copies its keys, commands, hooks and settings, and puts them back if the new file fails.</p>
+<p class=so><b>So:</b> no config you write can hang Tern or lose the config that worked.</p>
 </section>
 
 <section id=whole>
 <h2>The whole picture</h2>
-<p>A file is a row of bytes that is slow to change in the middle (1). A gap buffer makes typing in one place free but jumps, lookups and stable copies slow (2). A tree of short runs with byte and newline counts in every node makes every edit and lookup a short walk (3). A piece table fills that tree with pointers into the untouched file and an append-only add buffer (4). Copying only the path an edit walks keeps every old version valid, so undo and snapshots cost a pointer (5). Measured in Zig, the persistent piece tree edits in about 1 µs, finds a line in under 1 µs and undoes in 22 ns at 100 MB, with 1.7 MB of its own memory (6). It also counts UTF-16 units for language servers and never scans more than the screen shows (7), and its add buffer gives permanent anchors (8). A line lexer, tree-sitter and a per-line paren summary make colours and parinfer local (9). A glyph cache and damage tracking draw a typed letter in 0.06 ms on the CPU (10). fastbb's non-moving heap lets config code, core and renderer share one memory (11), kept safe by one writer, pinned versions, generational handles and fixed limits (12). Copies happen only at the edges: the language server, the clipboard and the disk (13). Doom's ideas become Clojure data, and your config maps onto six stages (14). Tern starts in a Rex pane and later draws its own window (15). Build stages 1 and 2 first, and let their gates decide (16).</p>
-<figure>
-<figcaption>Tern in one picture. A key flows down through the Zig core and fastbb commands to the shared piece tree, the trees beside it, and the screen. Everything inside the box shares memory. The three edges below it each make one copy.</figcaption>
-<svg viewBox='0 0 360 300' role=img aria-label='Tern architecture from key to screen'>
-<rect x=1 y=1 width=358 height=228 fill=none stroke='#ccc1b7'/><text x=8 y=16 font-size=12 fill='#66605c'>one process, shared memory</text>
-<text x=10 y=40 font-size=12>key</text><line x1=40 y1=36 x2=70 y2=36 stroke='#33302e'/>
-<rect x=70 y=24 width=130 height=24 fill=none stroke='#33302e'/><text x=78 y=40 font-size=12>Vim core, Zig</text>
-<rect x=212 y=24 width=140 height=24 fill=none stroke='#33302e'/><text x=220 y=40 font-size=12>commands, fastbb</text>
-<line x1=135 y1=48 x2=135 y2=70 stroke='#33302e'/><line x1=282 y1=48 x2=230 y2=70 stroke='#33302e'/>
-<rect x=70 y=70 width=282 height=40 fill='#e6d9ce' stroke='#990f3d'/><text x=78 y=86 font-size=12>piece tree versions: bytes, newlines,</text><text x=78 y=102 font-size=12>UTF-16 counts; undo tree; anchors</text>
-<line x1=135 y1=110 x2=135 y2=130 stroke='#33302e'/><line x1=282 y1=110 x2=282 y2=130 stroke='#33302e'/>
-<rect x=70 y=130 width=130 height=40 fill=none stroke='#33302e'/><text x=78 y=146 font-size=12>line tree: parens,</text><text x=78 y=162 font-size=12>parinfer, lexer</text>
-<rect x=212 y=130 width=140 height=40 fill=none stroke='#33302e'/><text x=220 y=146 font-size=12>tree-sitter trees,</text><text x=220 y=162 font-size=12>diagnostics</text>
-<line x1=135 y1=170 x2=200 y2=190 stroke='#33302e'/><line x1=282 y1=170 x2=220 y2=190 stroke='#33302e'/>
-<rect x=70 y=190 width=282 height=26 fill=none stroke='#33302e'/><text x=78 y=207 font-size=12>cell grid with dirty rows, glyph cache</text>
-<text x=10 y=246 font-size=12>Rex pane, then own window</text>
-<rect x=10 y=262 width=100 height=30 fill=none stroke='#ccc1b7'/><text x=18 y=282 font-size=12>LSP, JSON</text>
-<rect x=126 y=262 width=100 height=30 fill=none stroke='#ccc1b7'/><text x=134 y=282 font-size=12>clipboard</text>
-<rect x=242 y=262 width=110 height=30 fill=none stroke='#ccc1b7'/><text x=250 y=282 font-size=12>disk, writev</text>
-<line x1=200 y1=216 x2=200 y2=236 stroke='#33302e'/>
-</svg>
-</figure>
-<p>Where your setup touches each part: the leader bindings come from your leader.edn; the cursor follows T223; the window joins Rex the way rexg-panes and the Chrome pane do; the config language is fastbb from T249; and the module that makes it all worth it is bbh's Inbox.</p>
+<figure><figcaption>One key's trip, with the step that explains each part.</figcaption><svg viewBox='0 0 360 300' role=img aria-label='A key passes through each part'>
+<defs><marker id=ah viewBox='0 0 8 8' refX=7 refY=4 markerWidth=7 markerHeight=7 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#33302e'/></marker></defs>
+<text x=10 y=20 font-size=13>you press a key in the terminal</text>
+<line x1=60 y1=26 x2=60 y2=46 stroke='#33302e' marker-end='url(#ah)'/>
+<text x=10 y=62 font-size=13 fill='#990f3d'>Clojure keymaps look first (3, 4, 7)</text>
+<line x1=60 y1=68 x2=60 y2=88 stroke='#33302e' marker-end='url(#ah)'/>
+<text x=10 y=104 font-size=13>else the Vim engine takes it (2, 11)</text>
+<line x1=60 y1=110 x2=60 y2=130 stroke='#33302e' marker-end='url(#ah)'/>
+<text x=10 y=146 font-size=13>an edit: new pieces, a new root (9, 10)</text>
+<line x1=60 y1=152 x2=60 y2=172 stroke='#33302e' marker-end='url(#ah)'/>
+<text x=10 y=188 font-size=13>only the changed cells are drawn (12)</text>
+<line x1=60 y1=194 x2=60 y2=214 stroke='#33302e' marker-end='url(#ah)'/>
+<text x=10 y=230 font-size=13>under 0.1 ms later, the screen shows it</text>
+<text x=10 y=268 font-size=12 fill='#66605c'>all in one process (8), started from a saved</text>
+<text x=10 y=284 font-size=12 fill='#66605c'>image (13), with limits on your code (14)</text>
+</svg></figure>
+<p>Tern is a modal editor in your terminal with Vim's keys (1, 2), Doom's space-bar menus (3) and named commands (4) for everyday work (5). It installs as one file (6) and you change it in Clojure (7). Inside, a Zig core and a Clojure layer share one process (8). Text lives in a piece tree that never moves bytes (9) and keeps every version for undo (10). The Vim engine is checked against Neovim (11), only changed cells are drawn (12), the Clojure is saved as an image at build time (13), and limits keep your own code from hurting it (14).</p>
+<p>Some modules only matter if you use the tools they talk to. <code>SPC o t</code> opens a shell in a pane of Rex, a terminal multiplexer. <code>SPC i</code> opens the inbox of bbh, an agent tool the author uses. Without those programs these keys just say so.</p>
+<p>Source, issues and the licence (MIT): <a href='https://github.com/doueng/tern'>github.com/doueng/tern</a></p>
 </section>
-
 </article></body></html>

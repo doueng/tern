@@ -1,4 +1,4 @@
-; tern.control (T273): Cmd+F's window chooser lists this Tern's windows,
+; tern.control: a window chooser lists this Tern's windows,
 ; buffers and views over its loopback port and shows the one it picks; a
 ; wake! ends the loop's wait for a key at once.
 ;   sleep 30 | XDG_RUNTIME_DIR=$(mktemp -d) REX_BLOCK=block:test TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/control.clj")'

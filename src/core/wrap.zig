@@ -1,4 +1,4 @@
-//! Soft wrap (T252, docs/decisions.edn 59): a line drawn as visual rows
+//! Soft wrap: a line drawn as visual rows
 //! no wider than the window's text area, broken after the last blank that
 //! fits, as Emacs's visual-line-mode, or at the cell when one word is wider
 //! than the row. Display only: the text never changes.
@@ -68,7 +68,7 @@ pub const Rows = struct {
     width: u64,
     ts: u64,
     a: std.mem.Allocator,
-    /// Lines folds hide (T262): next and prev step over them.
+    /// Lines folds hide: next and prev step over them.
     hidden: []const fold.Range = &.{},
     line: u64 = 0,
     ls: u64 = 0,

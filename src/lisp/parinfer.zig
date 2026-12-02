@@ -5,7 +5,7 @@
 //! result's arrays live in one arena, and a column counts code points
 //! (JS counts UTF-16 units; they differ only outside the BMP).
 //! returnParens is not ported: Tern's structural editing reads the paren
-//! tree from its own lexer (docs/decisions.html).
+//! tree from its own lexer.
 //! Tests: parinfer.js's 154 cases (test/parinfer/*.json), run by zig build test.
 const std = @import("std");
 const Allocator = std.mem.Allocator;

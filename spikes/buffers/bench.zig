@@ -1,4 +1,4 @@
-//! Buffer spike for docs/design.html, step 9: three text buffers under one
+//! Buffer spike: three text buffers under one
 //! workload. Not editor code: no rebalancing on delete, no UTF-8 handling,
 //! one thread. Each run is one process, so peak RSS is per structure.
 //!

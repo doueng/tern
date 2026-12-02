@@ -1,7 +1,7 @@
 (ns nvim-diff
-  "Stage 3's gate: generated key sequences run in headless Neovim and in
-  Tern, compared on lines and cursor (docs/design.html, step 16: 99% of
-  2,000 sequences must agree).
+  "The Vim gate: generated key sequences run in headless Neovim and in
+  Tern, compared on lines and cursor (the goal: 99% of 2,000 sequences
+  agree).
 
     bb test/nvim/diff.clj [N] [SEED]      N cases (2000), seed (1)
     TERN=build/tern                       the binary under test

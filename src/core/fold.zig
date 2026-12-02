@@ -1,4 +1,4 @@
-//! Folds: ranges of lines a window skips (T262, docs/decisions.html 47-48).
+//! Folds: ranges of lines a window skips.
 //! A buffer keeps each fold as the position of the line it hangs on,
 //! moved by edits (buffer.zig); which lines it hides is worked out from the
 //! text when the text changes (org.foldRange), so a fold never holds a stale

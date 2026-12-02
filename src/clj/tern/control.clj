@@ -1,7 +1,6 @@
 (ns tern.control
-  "Other programs reach this Tern here (T273): Cmd+F's window chooser in
-  ~/guix (desktop/bin/winhint) lists its windows, buffers and views and
-  shows the one picked. A loopback port, named in this Tern's
+  "Other programs reach this Tern here: a window chooser, say, lists
+  its windows, buffers and views and shows the one picked. A loopback port, named in this Tern's
   $XDG_RUNTIME_DIR/tern/PID.edn as :control beside :rex-block (the Rex pane
   it runs in), takes one EDN request per line and answers with one EDN line:
 
