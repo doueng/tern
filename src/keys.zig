@@ -54,6 +54,7 @@ const names = [_]struct { k: Key, n: []const u8 }{
     .{ .k = right, .n = "<right>" },   .{ .k = up, .n = "<up>" },          .{ .k = down, .n = "<down>" },
     .{ .k = home, .n = "<home>" },     .{ .k = end, .n = "<end>" },        .{ .k = page_up, .n = "<prior>" },
     .{ .k = page_down, .n = "<next>" }, .{ .k = insert, .n = "<insert>" }, .{ .k = ' ', .n = "SPC" },
+    .{ .k = paste, .n = "<paste>" },
 };
 
 /// The key's Doom name into out.

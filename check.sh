@@ -26,6 +26,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 if [ -f local.env ]; then . ./local.env; fi
+# Tern's unnamed register is the Wayland clipboard: no test may touch yours.
+unset WAYLAND_DISPLAY
 export TERN_ORG_FILES=${TERN_ORG_FILES:-} TERN_ORG_ALIGNED=${TERN_ORG_ALIGNED:-}
 if [ -n "${ZIG:-}" ]; then zig() { "$ZIG" "$@"; }
 elif command -v guix >/dev/null; then zig() { guix shell zig@0.15 --preserve='^TERN_ORG' -- zig "$@"; }
@@ -39,7 +41,7 @@ zig build test
 echo '== bbh view (tern.bbh.view: folds, transcripts, images, selection)'
 bb -cp src/clj test/bbh/view_test.clj
 
-echo '== bbh keys (M-j and M-k page the views, from the composer and the list too, in normal and insert)'
+echo '== bbh keys (M-j and M-k page the views, from the composer and the list too, in normal and insert; Cmd+V in a transcript pastes into its composer)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/bbh/keys_test.clj")'
 
 echo '== release build'
@@ -65,6 +67,9 @@ TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/org/org_test.clj")' >/de
 echo '== wrap (off by default, SPC t w, j by visual rows, t/wrap!)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/wrap.clj")'
 python3 -I test/screen.py wrap rel/tern
+
+echo '== clipboard (y and d copy, p reads it, a bracketed paste (Cmd+V) is p; a fake wl-copy and wl-paste)'
+python3 -I test/screen.py clipboard rel/tern
 
 echo '== read-only buffers refuse edits'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/readonly.clj")'

@@ -221,6 +221,17 @@
 (def ^:private k-cg (tern.core/parse-key "C-g"))
 (def ^:private k-cw (tern.core/parse-key "C-w"))
 (def ^:private k-cu (tern.core/parse-key "C-u"))
+(def ^:private k-paste (tern.core/parse-key "<paste>"))
+
+(defn- one-line
+  "Text pasted into a prompt, as one line: a newline becomes a space."
+  [s]
+  (str/replace (or s "") #"\r?\n" " "))
+
+(defn- pasted
+  "A bracketed paste (Cmd+V) as one line of a prompt's text."
+  []
+  (one-line (tern.core/paste-text)))
 
 (defn- char-key? [k] (and (>= k 32) (< k 0x110000) (not= k 127)))
 
@@ -252,6 +263,7 @@
             (= k k-del) (recur (if (seq query) (subs query 0 (dec (count query))) query) 0 cur)
             (= k k-cw) (recur (str/replace query #"\S*\s*$" "") 0 cur)
             (= k k-cu) (recur "" 0 cur)
+            (= k k-paste) (recur (str query (pasted)) 0 cur)
             (char-key? k) (recur (str query (key-char k)) 0 cur)
             :else (recur query sel cur)))))))
 
@@ -270,7 +282,8 @@
          (= k k-del) (recur (if (seq s) (subs s 0 (dec (count s))) s))
          (= k k-cw) (recur (str/replace s #"\S*\s*$" ""))
          (= k k-cu) (recur "")
-         (= k (tern.core/parse-key "C-v")) (recur (str s (tern.core/register "+")))
+         (= k k-paste) (recur (str s (pasted)))
+         (= k (tern.core/parse-key "C-v")) (recur (str s (one-line (tern.core/register "+"))))
          (char-key? k) (recur (str s (key-char k)))
          :else (recur s))))))
 

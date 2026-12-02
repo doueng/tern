@@ -82,13 +82,9 @@ fn pasteText(s: []const u8) void {
         vim.cmd_at += s.len;
         return;
     }
-    // Normal: put after the cursor, as p from a register would.
-    const w = ed.win();
-    const b = ed.curBuf();
-    const at = if (b.len() == 0) 0 else text.nextChar(b, w.cursor);
-    b.insert(at, s) catch |e| return engineError(e);
-    b.commit() catch {};
-    w.cursor = at;
+    // Normal and Visual: as p, with the pasted text as the clipboard.
+    vim.pasteNormal(s) catch |e| return engineError(e);
+    drain();
 }
 
 // Keys and the loop.
@@ -822,7 +818,25 @@ fn register(args: []Value) E!Value {
     const c = try bytes(args[0], "register");
     if (c.len == 0) return .nil;
     const i = Editor.regIndex(c[0]) orelse return .nil;
+    vim.syncClipboard(i);
     return strV(ed.reg(i).text);
+}
+
+/// (paste-text): the last bracketed paste's text, for a reader that got
+/// the <paste> key (a popup's line).
+fn pasteTextV(args: []Value) E!Value {
+    try arity(args, 0, "paste-text");
+    return strV(term.paste.items);
+}
+
+/// (paste! s): s becomes the last bracketed paste's text, so a <paste>
+/// key fed after it pastes s, as Cmd+V would (tests, scripts).
+fn setPaste(args: []Value) E!Value {
+    try arity(args, 1, "paste!");
+    const s = try bytes(args[0], "paste!");
+    term.paste.clearRetainingCapacity();
+    term.paste.appendSlice(gpa, s) catch return api.err.outOfMemory();
+    return .nil;
 }
 
 fn setRegister(args: []Value) E!Value {
@@ -1084,6 +1098,8 @@ const entries = [_]Entry{
     .{ .name = "exec!", .f = execBang },
     .{ .name = "register", .f = register },
     .{ .name = "set-register!", .f = setRegister },
+    .{ .name = "paste-text", .f = pasteTextV },
+    .{ .name = "paste!", .f = setPaste },
     .{ .name = "option", .f = option },
     .{ .name = "utf16-col", .f = lsp },
     .{ .name = "byte-col", .f = byteCol },

@@ -168,7 +168,10 @@ pub const Options = struct {
     cursorline: bool = true,
     list: bool = false,
     parinfer: bool = true,
-    /// Copy yanks to the system clipboard (Doom's select-enable-clipboard).
+    /// The unnamed register is the system clipboard (Vim's
+    /// clipboard=unnamedplus): yanks and deletes copy to it, p reads it.
+    /// Off here, so tests and --batch never touch it; tern turns it on
+    /// (main.zig), and :set noclipboard turns it off.
     clipboard: bool = false,
     wrapscan: bool = true,
     signcolumn: bool = true,

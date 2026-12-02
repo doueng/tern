@@ -47,6 +47,8 @@ fn setupEditor() !void {
     const ed = &natives.ed;
     ed.* = .{};
     try ed.init();
+    // One clipboard: y and p meet Cmd+V and other programs' copies.
+    ed.opts.clipboard = true;
     natives.vim = .{ .ed = ed };
     lisp.install(&natives.vim);
 }

@@ -302,3 +302,34 @@ test "ex substitute and global" {
     try check("foo bar foo\nfoo\n", ":%s/foo/x/g<CR>", "{\"lines\":[\"x bar x\",\"x\"],\"line\":2,\"col\":0,\"mode\":\"normal\"}");
     try check("a1\nb\na2\n", ":g/a/d<CR>", "{\"lines\":[\"b\"],\"line\":1,\"col\":0,\"mode\":\"normal\"}");
 }
+
+// Visual p over a line's last word puts the text there, not on the next
+// line (Neovim: "one one").
+test "visual p at a line's end stays on the line" {
+    try check("one two\nthree\n", "yiwwviwp", "{\"lines\":[\"one one\",\"three\"],\"line\":1,\"col\":6,\"mode\":\"normal\"}");
+}
+
+// A bracketed paste (Cmd+V) in Normal mode puts its text as p would put
+// the same text from the clipboard: a trailing newline makes it lines.
+test "a bracketed paste in Normal mode is p of its text" {
+    const ed = try gpa.create(Editor);
+    defer gpa.destroy(ed);
+    ed.* = .{};
+    try ed.init();
+    ed.arrange();
+    var v = engine.Vim{ .ed = ed };
+    try headless.run(ed, &v, "ab\ncd\n", "");
+    try v.pasteNormal("X");
+    try v.pasteNormal("L\n");
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    try headless.json(ed, &v, &out);
+    try std.testing.expectEqualStrings("{\"lines\":[\"aXb\",\"L\",\"cd\"],\"line\":2,\"col\":0,\"mode\":\"normal\"}", out.items);
+    // Dropped while an operator waits.
+    try feed(&v, "d");
+    try v.pasteNormal("Y");
+    try feed(&v, "<Esc>");
+    out.clearRetainingCapacity();
+    try headless.json(ed, &v, &out);
+    try std.testing.expectEqualStrings("{\"lines\":[\"aXb\",\"L\",\"cd\"],\"line\":2,\"col\":0,\"mode\":\"normal\"}", out.items);
+}

@@ -110,6 +110,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <h2>2. Keys have modes</h2>
 <p>In most editors a letter key types that letter. In Tern, as in Vim, that depends on the mode. In <b>Normal mode</b>, where Tern starts, letters are commands: <code>w</code> jumps a word, <code>dd</code> deletes a line, <code>u</code> undoes. Press <code>i</code> and you are in <b>Insert mode</b>, where letters are text. <code>Esc</code> takes you back. An editor built this way is called <b>modal</b>.</p>
 <p>Tern's keys are Vim's own: counts (<code>3dd</code>), text objects (<code>ci(</code>), registers, macros, the dot repeat, search and <code>:</code> commands. If you know Vim, you know Tern.</p>
+<p>The unnamed register is the system clipboard, as Vim's <code>clipboard=unnamedplus</code>: <code>y</code>, <code>d</code> and <code>c</code> copy to it, <code>p</code> puts what any program copied, and the terminal's paste (Cmd+V, Ctrl+Shift+V) puts the same text, at the cursor in Insert mode and as <code>p</code> does in Normal and Visual. <code>:set noclipboard</code> keeps them apart. On Wayland it uses <code>wl-copy</code> and <code>wl-paste</code>.</p>
 <p class=so><b>So:</b> in Normal mode letters are commands, in Insert mode they are text, and both use Vim's keys.</p>
 </section>
 

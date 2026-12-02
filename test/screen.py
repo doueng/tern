@@ -1,6 +1,6 @@
 """Tern in a pty, read back as a screen: a small terminal emulator over
 what Tern writes (cursor moves, SGR colours, text), so tests can check the
-cells, their colours and the cursor. Run a named check:
+cells, their colours and the cursor. Run a named check (wrap, reload, clipboard):
     python3 -I test/screen.py wrap rel/tern
 Each check prints what it saw and exits 1 on a failure."""
 import os, pty, select, sys, time, fcntl, termios, struct, tempfile, re, shutil
@@ -272,6 +272,82 @@ def reload_check(tern):
         a.close(); b.close()
         shutil.rmtree(d, ignore_errors=True)
 
+def clipboard_check(tern):
+    # The unnamed register is the clipboard: y and d copy to it, p reads
+    # it, and a bracketed paste (Cmd+V: keyway's Shift+Insert, Ghostty's
+    # paste_from_clipboard) puts what p would. A fake wl-copy and wl-paste
+    # keep the clipboard in a file, so the test never touches the real one.
+    d = tempfile.mkdtemp(prefix='tern-clip.')
+    bin_, home, clip = (os.path.join(d, x) for x in ('bin', 'home', 'clip'))
+    for x in (bin_, home): os.makedirs(x)
+    for name, body in (('wl-copy', 'cat > "$CLIP"'), ('wl-paste', 'cat "$CLIP" 2>/dev/null')):
+        with open(os.path.join(bin_, name), 'w') as f: f.write('#!/bin/sh\n' + body + '\n')
+        os.chmod(os.path.join(bin_, name), 0o755)
+    path = os.path.join(d, 'a.txt')
+    env = {'HOME': home, 'TERN_LEADER': '/dev/null', 'WAYLAND_DISPLAY': 'fake', 'CLIP': clip,
+           'XDG_RUNTIME_DIR': d, 'XDG_CONFIG_HOME': os.path.join(d, 'cfg'),
+           'PATH': bin_ + ':' + os.environ.get('PATH', '')}
+    def setup(txt, cb=None):
+        with open(path, 'w') as f: f.write(txt)
+        if cb is not None:
+            with open(clip, 'w') as f: f.write(cb)
+        scr.send([':e!\r', 'gg0'])
+    def saved():
+        scr.send([':w\r'])
+        return open(path).read()
+    def clip_now():
+        return open(clip).read() if os.path.exists(clip) else None
+    paste = lambda s: '\x1b[200~' + s + '\x1b[201~'
+    base = 'one two\nthree\n'
+    with open(path, 'w') as f: f.write(base)
+    scr = Screen([os.path.abspath(tern), 'a.txt'], 60, 12, env, cwd=d)
+    try:
+        scr.pump(most=5)
+        setup(base, '')
+        scr.send('yy')
+        check('yy copies the line to the clipboard, newline and all', clip_now() == 'one two\n', scr)
+        scr.send('jp')
+        check('p after yy puts it as a line below', saved() == 'one two\nthree\none two\n', scr)
+        setup(base)
+        scr.send('yy')
+        scr.send(['j', paste('one two\n')])
+        check('Cmd+V of that line puts it as p did', saved() == 'one two\nthree\none two\n', scr)
+        setup(base, 'EXT')
+        scr.send('p')
+        check('p puts text copied elsewhere, charwise after the cursor', saved() == 'oEXTne two\nthree\n', scr)
+        setup(base)
+        scr.send([paste('EXT')])
+        check('Cmd+V in normal mode is the same p', saved() == 'oEXTne two\nthree\n', scr)
+        setup(base, 'L1\nL2\n')
+        scr.send('P')
+        check('P puts copied lines (ending in a newline) above', saved() == 'L1\nL2\none two\nthree\n', scr)
+        setup(base)
+        scr.send(['w', 'i', paste('A\nB'), '\x1b'])
+        check('Cmd+V in insert mode inserts at the cursor', saved() == 'one A\nBtwo\nthree\n', scr)
+        setup(base, 'NEW')
+        scr.send('wviw')
+        scr.send([paste('NEW')])
+        check('Cmd+V over a visual selection replaces it, as p does', saved() == 'one NEW\nthree\n', scr)
+        setup(base, '')
+        scr.send('dw')
+        check('dw copies the deleted word', clip_now() == 'one ', scr)
+        setup(base, 'X')
+        scr.send('jyiw')
+        check('yiw copies the word', clip_now() == 'three', scr)
+        scr.send('kP')
+        check('and P puts it charwise', saved() == 'threeone two\nthree\n', scr)
+        setup(base, 'KEEP')
+        scr.send([':set noclipboard\r', 'yy', 'p'])
+        check(':set noclipboard keeps yanks and p off the clipboard', clip_now() == 'KEEP' and saved() == 'one two\none two\nthree\n', scr)
+        scr.send([' :', paste('describe-ke\n')])
+        shown = '\n'.join(scr.text(y) for y in range(scr.rows))
+        check('Cmd+V in a prompt types the text, a newline as a space', 'describe-ke _' in shown, scr)
+        scr.send(['\x1b'])
+    finally:
+        scr.close()
+        shutil.rmtree(d, ignore_errors=True)
+
 if __name__ == '__main__':
-    {'wrap': lambda t: (wrap_check(t), wrap_org_check(t)), 'reload': reload_check}[sys.argv[1]](sys.argv[2])
+    {'wrap': lambda t: (wrap_check(t), wrap_org_check(t)), 'reload': reload_check,
+     'clipboard': clipboard_check}[sys.argv[1]](sys.argv[2])
     sys.exit(1 if FAILS else 0)

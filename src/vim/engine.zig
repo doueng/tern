@@ -123,6 +123,9 @@ pub const Vim = struct {
     visual_op: bool = false,
     /// s or S under way: its characters, then its candidates and labels.
     jmp: Jump = .{},
+    /// A bracketed paste's text while its p runs: the clipboard's bytes,
+    /// already read by the terminal.
+    paste_text: ?[]const u8 = null,
 
     pub fn buf(v: *Vim) *Buffer {
         return v.ed.curBuf();
@@ -157,6 +160,17 @@ pub const Vim = struct {
 
     pub fn idle(v: *Vim) bool {
         return (v.mode == .normal or v.mode == .visual or v.mode == .visual_line or v.mode == .visual_block) and v.pending == .none and v.op == .none and v.count == 0 and v.reg == null;
+    }
+
+    /// A bracketed paste (Cmd+V, Ghostty's paste_from_clipboard) in
+    /// Normal or Visual: the text goes into the unnamed register as the
+    /// clipboard would, and p puts it, so Cmd+V and p paste the same.
+    /// Elsewhere (a pending operator, a count) it is dropped.
+    pub fn pasteNormal(v: *Vim, s: []const u8) !void {
+        if (!v.idle() or s.len == 0) return;
+        v.paste_text = s;
+        defer v.paste_text = null;
+        try v.feed('p', true, false);
     }
 
     pub fn isVisual(v: *const Vim) bool {
@@ -1350,7 +1364,7 @@ pub const Vim = struct {
             try ed.setReg(i, kind, s, width, r >= 'A' and r <= 'Z');
             const ri = ed.reg(i);
             try ed.setReg(0, ri.kind, ri.text, ri.width, false);
-            if (r == '+' or r == '*') clipboardCopy(s);
+            if (r == '+' or r == '*') clipboardCopy(kind, s);
             return;
         }
         try ed.setReg(0, kind, s, width, false);
@@ -1367,7 +1381,7 @@ pub const Vim = struct {
         } else {
             try ed.setReg(Editor.regIndex('-').?, kind, s, width, false);
         }
-        if (ed.opts.clipboard) clipboardCopy(s);
+        if (ed.opts.clipboard) clipboardCopy(kind, s);
     }
 
     /// Deletes the region's text; for lines, keeps Vim's line model (the
@@ -1694,10 +1708,26 @@ pub const Vim = struct {
 
     // Put, join, replace, increment.
 
+    /// Puts a register: the clipboard first when it is the register's
+    /// source ("+ and "*, or the unnamed one with 'clipboard').
     fn put(v: *Vim, before: bool, gp: bool, count: u64) !void {
-        const b = v.buf();
         const ri = Editor.regIndex(v.reg orelse '"') orelse return v.fail();
-        if (ri == Editor.regIndex('+').? or ri == Editor.regIndex('*').?) clipboardPaste(v.ed, ri);
+        v.syncClipboard(ri);
+        return v.putReg(ri, before, gp, count);
+    }
+
+    /// Brings the clipboard into register i when it is i's source. A
+    /// bracketed paste's bytes (paste_text) stand in for wl-paste.
+    pub fn syncClipboard(v: *Vim, i: usize) void {
+        const plus = Editor.regIndex('+').?;
+        const star = Editor.regIndex('*').?;
+        if (v.paste_text) |s| return adoptClipboard(v.ed, i, s);
+        if (!(i == plus or i == star or (i == 0 and v.ed.opts.clipboard))) return;
+        clipboardPaste(v.ed, i);
+    }
+
+    fn putReg(v: *Vim, ri: usize, before: bool, gp: bool, count: u64) !void {
+        const b = v.buf();
         const r = v.ed.reg(ri);
         if (r.text.len == 0) return v.fail();
         const reg_text = try gpa.dupe(u8, r.text);
@@ -1707,7 +1737,9 @@ pub const Vim = struct {
         const line = text.lineOf(b, p);
         switch (kind) {
             .char => {
-                const at = if (before or text.empty(b, line)) p else text.nextChar(b, p);
+                // At the line's end (a visual p that took its last word), after
+                // is where the cursor is, not past the newline.
+                const at = if (before or text.empty(b, line) or p >= text.nul(b, line)) p else text.nextChar(b, p);
                 var all: std.ArrayList(u8) = .empty;
                 defer all.deinit(gpa);
                 var t: u64 = 0;
@@ -2099,6 +2131,7 @@ pub const Vim = struct {
             'p', 'P' => {
                 const r = v.selection();
                 const ri = Editor.regIndex(v.reg orelse '"') orelse return true;
+                v.syncClipboard(ri);
                 const saved = v.ed.reg(ri).*;
                 const copy = try gpa.dupe(u8, saved.text);
                 defer gpa.free(copy);
@@ -2122,16 +2155,16 @@ pub const Vim = struct {
                 v.reg = null;
                 const before = !(r.kind == .char and r.from >= text.nul(b, text.lineOf(b, r.from)) and r.from > text.start(b, text.lineOf(b, r.from)));
                 if (r.kind == .line and saved.kind == .line and r.l1 > text.lastLine(b)) {
-                    try v.put(false, false, 1);
+                    try v.putReg(0, false, false, 1);
                 } else if (r.kind == .line and saved.kind == .line and r.l2 >= text.lastLine(b) + 1) {
-                    try v.put(false, false, 1);
+                    try v.putReg(0, false, false, 1);
                 } else if (r.kind == .char and saved.kind == .line) {
                     // Lines into a charwise selection: split the line.
                     try v.ins(v.cur(), "\n");
                     v.setCur(v.cur() + 1);
-                    try v.put(true, false, 1);
+                    try v.putReg(0, true, false, 1);
                 } else {
-                    try v.put(before, false, 1);
+                    try v.putReg(0, before, false, 1);
                 }
                 v.ed.regs[ri2] = .{};
                 v.ed.regs[0] = save0;
@@ -2485,7 +2518,7 @@ pub const Vim = struct {
 
     fn insertRegister(v: *Vim, c: u21) !void {
         const i = Editor.regIndex(c) orelse return;
-        if (i == Editor.regIndex('+').? or i == Editor.regIndex('*').?) clipboardPaste(v.ed, i);
+        v.syncClipboard(i);
         const r = v.ed.reg(i);
         const t = try gpa.dupe(u8, r.text);
         defer gpa.free(t);
@@ -2851,8 +2884,9 @@ fn keyText(k: Key, scratch: *std.ArrayList(u8)) ?[]const u8 {
 }
 
 /// Sends text to the Wayland clipboard (wl-copy), the one copy that
-/// leaves the process. Best effort.
-pub fn clipboardCopy(s: []const u8) void {
+/// leaves the process. Best effort. Lines end in a newline there, as
+/// Vim's do, so another program or Tern reads them back as lines.
+pub fn clipboardCopy(kind: ed_mod.RegKind, s: []const u8) void {
     if (std.posix.getenv("WAYLAND_DISPLAY") == null) return;
     var child = std.process.Child.init(&.{"wl-copy"}, gpa);
     child.stdin_behavior = .Pipe;
@@ -2860,6 +2894,7 @@ pub fn clipboardCopy(s: []const u8) void {
     child.stderr_behavior = .Ignore;
     child.spawn() catch return;
     child.stdin.?.writeAll(s) catch {};
+    if (kind == .line and (s.len == 0 or s[s.len - 1] != '\n')) child.stdin.?.writeAll("\n") catch {};
     child.stdin.?.close();
     child.stdin = null;
     _ = child.wait() catch {};
@@ -2871,6 +2906,19 @@ pub fn clipboardPaste(ed: *Editor, i: usize) void {
     const r = std.process.Child.run(.{ .allocator = gpa, .argv = &.{ "wl-paste", "--no-newline" } }) catch return;
     defer gpa.free(r.stdout);
     defer gpa.free(r.stderr);
-    if (r.stdout.len == 0) return;
-    ed.setReg(i, .char, r.stdout, 0, false) catch {};
+    if (r.term != .Exited or r.term.Exited != 0) return;
+    adoptClipboard(ed, i, r.stdout);
+}
+
+/// Clipboard bytes into register i, where the kind is decided: the
+/// register's own text come back keeps its kind (a yy pastes as lines);
+/// other text is lines when it ends in a newline, else characters, as
+/// Neovim's clipboard provider decides.
+pub fn adoptClipboard(ed: *Editor, i: usize, s: []const u8) void {
+    if (s.len == 0) return;
+    const r = ed.reg(i);
+    if (std.mem.eql(u8, r.text, s)) return;
+    if (r.kind == .line and s.len == r.text.len + 1 and s[r.text.len] == '\n' and std.mem.startsWith(u8, s, r.text)) return;
+    const kind: ed_mod.RegKind = if (s[s.len - 1] == '\n') .line else .char;
+    ed.setReg(i, kind, s, 0, false) catch {};
 }

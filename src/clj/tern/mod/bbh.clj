@@ -939,6 +939,11 @@
       (compose! {:kind :say :to :router})
       (compose! {:kind :say :to thread}))))
 
+(defcommand bbh-write-paste "Cmd+V in a Router or Worker transcript: the text goes into its composer, as i then Cmd+V would put it." []
+  (t/run-command "bbh-write")
+  (when (and (current? compose-buf) (= :insert (tern.core/mode)))
+    (tern.core/feed (tern.core/parse-key "<paste>"))))
+
 (defcommand bbh-say "Say something to bbh's Router (name a thread as T12 to aim it)." []
   (compose! {:kind :say :to :router}))
 
@@ -1076,7 +1081,8 @@
 
 (def transcript-keys
   [["i" "bbh-write"] ["a" "bbh-write"] ["C-n" "bbh-write"] ["TAB" "bbh-transcript-fold"]
-   ["RET" "bbh-open-at-point"] ["g r" "bbh-transcript-reload"] ["g x" "bbh-open-at-point"]])
+   ["RET" "bbh-open-at-point"] ["g r" "bbh-transcript-reload"] ["g x" "bbh-open-at-point"]
+   ["<paste>" "bbh-write-paste"]])
 
 (defn- page-window
   "The window M-j and M-k page: from the composer, the view above it; from

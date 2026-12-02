@@ -3,6 +3,7 @@
 ;; composer's eng/bbh-output-page-down and -up did (T283), in normal and
 ;; insert state. From the composer they page the view above it and leave the
 ;; cursor in the composer; in a view or the Inbox's panes, that window.
+;; Cmd+V (a bracketed paste) in a transcript goes into its composer.
 ;;   TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/bbh/keys_test.clj")'
 (require '[clojure.string :as str] '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.org] '[tern.mod.bbh :as bbh])
 (tern.default/init!)
@@ -54,6 +55,21 @@
   (press "M-k")
   (check "M-k in the view pages it up" (= t0 (top "*bbh Router*")) [t0 (top "*bbh Router*")])
   (check "the view is unchanged" (= body (tern.core/text 0 (tern.core/buf-len)))))
+
+;; Cmd+V (a bracketed paste) in the transcript: into its composer, at the end.
+(tern.core/select-window! (:index (win bbh/compose-buf)))
+(tern.core/scratch! bbh/compose-buf "draft ")
+(tern.core/select-window! (:index (win "*bbh Router*")))
+(tern.core/paste! "pasted text")
+(press "<paste>")
+(check "Cmd+V in a transcript goes to the composer" (bbh/current? bbh/compose-buf))
+(check "after what it held, in insert" (and (= "draft pasted text" (tern.core/text 0 (tern.core/buf-len))) (= :insert (tern.core/mode)))
+       [(tern.core/text 0 (tern.core/buf-len)) (tern.core/mode)])
+(check "the transcript is unchanged" (= body (bbh/in-window (win "*bbh Router*") #(tern.core/text 0 (tern.core/buf-len)))))
+(tern.core/paste! " more")
+(press "<paste>")
+(check "Cmd+V in the composer, in insert, types at the cursor" (= "draft pasted text more" (tern.core/text 0 (tern.core/buf-len))) (tern.core/text 0 (tern.core/buf-len)))
+(press "<escape>")
 
 ;; The Inbox's thread pane, as its other buffers.
 (t/ex! "only")
