@@ -39,6 +39,9 @@ zig build test
 echo '== bbh view (tern.bbh.view: folds, transcripts, images, selection)'
 bb -cp src/clj test/bbh/view_test.clj
 
+echo '== bbh keys (M-j and M-k page the views, from the composer and the list too, in normal and insert)'
+TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/bbh/keys_test.clj")'
+
 echo '== release build'
 zig build -p rel --release -Dstrip=true
 

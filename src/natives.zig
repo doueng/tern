@@ -680,6 +680,43 @@ fn splitAbove(args: []Value) E!Value {
     return .nil;
 }
 
+/// (scroll-window! i pages): window i paged down (pages > 0) or up, as
+/// C-f and C-b page it, whatever the mode and without making it current:
+/// two lines stay in view and the cursor moves only as far as it must to
+/// stay on screen. Paging down stops with the buffer's last line on the
+/// bottom row and the cursor on it, so a view that follows its end (a bbh
+/// transcript) follows again. The new top line.
+fn scrollWindow(args: []Value) E!Value {
+    try arity(args, 2, "scroll-window!");
+    const i = try uint(args[0], "scroll-window!");
+    const pages = try int(args[1], "scroll-window!");
+    if (i >= ed_mod.wins_max or !ed.wins[@intCast(i)].used) return fail("scroll-window!: no window {d}", .{i});
+    const w = &ed.wins[@intCast(i)];
+    const b = ed.buffer(w.buf) orelse return fail("scroll-window!: window {d} has no buffer", .{i});
+    const rows: u64 = w.h -| 1;
+    const page: u64 = @max(rows -| 2, 1);
+    const last = text.lastLine(b);
+    const max_top = (last + 1) -| @max(rows, 1);
+    const line = text.lineOf(b, @min(w.cursor, b.len()));
+    var to = line;
+    const n: u64 = @min(@abs(pages), 1000);
+    if (pages > 0) {
+        if (w.top + n * page >= max_top) {
+            w.top = max_top;
+            to = last;
+        } else {
+            w.top += n * page;
+            to = @max(line, w.top);
+        }
+    } else if (pages < 0) {
+        w.top = @min(w.top, max_top) -| n * page;
+        to = @min(line, w.top + rows -| 1);
+    }
+    w.top_skip = 0;
+    if (to != line) w.cursor = text.firstNonBlank(b, to);
+    return fixV(w.top);
+}
+
 /// (select-window! i): window i becomes the current one.
 fn selectWindow(args: []Value) E!Value {
     try arity(args, 1, "select-window!");
@@ -1037,6 +1074,7 @@ const entries = [_]Entry{
     .{ .name = "windows", .f = windowList },
     .{ .name = "wake!", .f = wake },
     .{ .name = "select-window!", .f = selectWindow },
+    .{ .name = "scroll-window!", .f = scrollWindow },
     .{ .name = "split-below!", .f = splitBelow },
     .{ .name = "split-above!", .f = splitAbove },
     .{ .name = "diags-here", .f = diagsAt },

@@ -1078,11 +1078,38 @@
   [["i" "bbh-write"] ["a" "bbh-write"] ["C-n" "bbh-write"] ["TAB" "bbh-transcript-fold"]
    ["RET" "bbh-open-at-point"] ["g r" "bbh-transcript-reload"] ["g x" "bbh-open-at-point"]])
 
+(defn- page-window
+  "The window M-j and M-k page: from the composer, the view above it; from
+  the thread list, the thread under it; else this one."
+  []
+  (let [here (tern.core/window)
+        me (some #(when (= here (:index %)) %) (tern.core/windows))]
+    (cond (current? compose-buf)
+          (let [names (into {} (map (juxt :handle :name)) (tern.core/buffers))
+                views (filter #(let [n (names (:buffer %))]
+                                 (or (contains? @transcripts n) (#{thread-buf outline-buf} n)))
+                              (tern.core/windows))]
+            (or (some #(when (= (:y me) (+ (:y %) (:h %))) %) views) (first views) me))
+          (current? list-buf) (or (window-of thread-buf) me)
+          :else me)))
+
+(defn- page! [n]
+  (when-let [w (page-window)] (tern.core/scroll-window! (:index w) n)))
+
+(defcommand bbh-page-down "Page the view down (M-j), from the composer or the thread list too, as the Emacs composer's M-j; at the end it follows again." []
+  (page! 1))
+(defcommand bbh-page-up "Page the view up (M-k), from the composer or the thread list too, as the Emacs composer's M-k." []
+  (page! -1))
+
+(def page-keys
+  "In every bbh buffer, normal state and insert, as in the Emacs composer."
+  [["M-j" "bbh-page-down"] ["M-k" "bbh-page-up"]])
+
 (defcommand bbh-inbox-help "The bbh keys of this buffer." []
   (let [n (:name (t/buffer))
         ks (cond (= n list-buf) list-keys (str/starts-with? n "*bbh ") (if (contains? @transcripts n) transcript-keys inbox-keys) :else inbox-keys)]
     (t/show-text! "*bbh help*" (str/join "\n" (cons "bbh keys   q closes"
-                                                    (for [[k c] ks] (format "%-10s %-28s %s" k c (first (str/split-lines (:doc (get @t/commands c) "")))))))))) 
+                                                    (for [[k c] (concat ks page-keys)] (format "%-10s %-28s %s" k c (first (str/split-lines (:doc (get @t/commands c) "")))))))))) 
 
 (defcommand bbh-inbox-quit "Close the Inbox's views." []
   (doseq [n [list-buf thread-buf outline-buf]] (when-let [h (handle-of n)] (tern.core/kill-buffer! h)))
@@ -1091,6 +1118,9 @@
 (defn bind-keys! []
   (doseq [b [outline-buf thread-buf]
           [k c] inbox-keys]
+    (t/bind! [:buffer b] k c))
+  (doseq [b [outline-buf thread-buf list-buf compose-buf "*bbh docs*" "*bbh images*"]
+          [k c] page-keys]
     (t/bind! [:buffer b] k c))
   (doseq [n (range 1 10)
           b [outline-buf thread-buf list-buf]]
@@ -1110,7 +1140,7 @@
     (t/bind! [:normal] k c l)))
 
 (defn transcript-keys! [name]
-  (doseq [[k c] transcript-keys] (t/bind! [:buffer name] k c)))
+  (doseq [[k c] (concat transcript-keys page-keys)] (t/bind! [:buffer name] k c)))
 
 (defn init! []
   (bind-keys!)
