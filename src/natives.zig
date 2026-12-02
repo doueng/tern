@@ -731,6 +731,44 @@ fn enterTerminal(args: []Value) E!Value {
     return .nil;
 }
 
+/// (exec! path argv): this process becomes the program at path, run with
+/// argv (a vector of strings, argv[0] first) and this environment: Tern's
+/// restart in place (SPC q r), same pid and terminal. The terminal is left
+/// first, and every descriptor past stdio closes on exec, so sockets and
+/// language servers' pipes do not leak into the new Tern. Returns only when
+/// exec fails, with the terminal entered again.
+fn execBang(args: []Value) E!Value {
+    try arity(args, 2, "exec!");
+    const path = try bytes(args[0], "exec!");
+    const v = args[1];
+    if (!v.is(.vector)) return fail("exec!: argv must be a vector", .{});
+    const n = api.coll.vecCount(v);
+    if (n == 0 or n > 256) return fail("exec!: argv has {d} strings", .{n});
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const argv = a.allocSentinel(?[*:0]const u8, n, null) catch return api.err.outOfMemory();
+    for (0..n) |i| {
+        const s = api.coll.vecNth(v, @intCast(i));
+        if (!s.is(.string)) return fail("exec!: argv must hold strings", .{});
+        argv[i] = (a.dupeZ(u8, s.as(api.value.Str).bytes()) catch return api.err.outOfMemory()).ptr;
+    }
+    const path_z = a.dupeZ(u8, path) catch return api.err.outOfMemory();
+    std.posix.accessZ(path_z, std.posix.X_OK) catch return fail("exec!: {s} is not executable", .{path});
+    const was = in_terminal;
+    if (in_terminal) term.leave();
+    in_terminal = false;
+    // CLOSE_RANGE_CLOEXEC (4): mark, not close, so a failed exec loses nothing.
+    _ = std.os.linux.syscall3(.close_range, 3, std.math.maxInt(u32), 4);
+    const err = std.posix.execveZ(path_z, argv, @ptrCast(std.c.environ));
+    if (was) {
+        term.enter() catch {};
+        in_terminal = true;
+        draw.invalidate();
+    }
+    return fail("exec!: {s}: {s}", .{ path, @errorName(err) });
+}
+
 fn register(args: []Value) E!Value {
     try arity(args, 1, "register");
     const c = try bytes(args[0], "register");
@@ -993,6 +1031,7 @@ const entries = [_]Entry{
     .{ .name = "deadline!", .f = deadline },
     .{ .name = "leave-terminal!", .f = leaveTerminal },
     .{ .name = "enter-terminal!", .f = enterTerminal },
+    .{ .name = "exec!", .f = execBang },
     .{ .name = "register", .f = register },
     .{ .name = "set-register!", .f = setRegister },
     .{ .name = "option", .f = option },

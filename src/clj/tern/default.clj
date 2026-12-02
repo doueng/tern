@@ -5,7 +5,8 @@
   modules."
   (:require [clojure.string :as str]
             [clojure.edn :as edn]
-            [tern.api :as t :refer [defcommand]]))
+            [tern.api :as t :refer [defcommand]]
+            [tern.reload]))
 
 (defn state-dir []
   (let [d (str (or (System/getenv "XDG_STATE_HOME") (str (System/getenv "HOME") "/.local/state")) "/tern")]
@@ -60,11 +61,15 @@
   (t/show-text! "*Help*" (str/join "\n" (for [[k {:keys [doc]}] @t/module-table]
                                             (str (if (@t/enabled k) "[x] " "[ ] ") (name k) "  " doc)))))
 
-(defcommand reload-config "Load ~/.config/tern/init.clj again." []
-  ((resolve 'tern.main/load-config!)))
+(defcommand reload-config "SPC h r r: load ~/.config/tern/init.clj again, here and in every other running Tern. A config that fails keeps the one before it." []
+  (tern.reload/load-config! :key)
+  (tern.reload/request! :reload))
+
+(defcommand restart "SPC q r: restart Tern on the build installed now, in place, reopening its files at their cursors (Doom's restart-and-restore). Saves files first; refuses while a buffer without a file has typed text." []
+  (tern.reload/restart!))
 
 (defcommand open-config "Open ~/.config/tern/init.clj." []
-  (let [d ((resolve 'tern.main/config-dir))]
+  (let [d (tern.reload/config-dir)]
     (.mkdirs (java.io.File. d))
     (tern.core/open! (str d "/init.clj"))))
 
@@ -297,7 +302,7 @@
                      #(future (t/sh "/" (str (System/getenv "HOME") "/.local/bin/keyleader") "run" ks)))
                    cmd)
                  label))
-      (swap! (deref (resolve 'tern.main/watched)) assoc p (.lastModified (java.io.File. p))))))
+      (swap! t/watched assoc p (.lastModified (java.io.File. p))))))
 
 (defn default-keys! []
   (doseq [[ks label] [["SPC f" "Files"] ["SPC b" "Buffers"] ["SPC w" "Windows"] ["SPC s" "Search"]
@@ -317,7 +322,7 @@
                     ["SPC h k" "describe-key"] ["SPC h f" "describe-command"] ["SPC h v" "describe-variable"]
                     ["SPC h m" "describe-module"] ["SPC h r r" "reload-config"] ["SPC t l" "toggle-line-numbers"] ["SPC t L" "toggle-line-numbers-global"]
                     ["SPC t w" "toggle-wrap"] ["SPC t W" "toggle-wrap-global"]
-                    ["SPC t p" "toggle-parinfer"] ["SPC q q" "quit"] ["SPC q Q" "quit-force"] ["SPC c x" "show-diagnostic"]]]
+                    ["SPC t p" "toggle-parinfer"] ["SPC q q" "quit"] ["SPC q Q" "quit-force"] ["SPC q r" "restart"] ["SPC c x" "show-diagnostic"]]]
     (t/bind! [:normal :visual] ks cmd))
   ;; C-h C-j C-k C-l move between windows in every mode (the person's
   ;; most used keys), and on into Rex and Hyprland at the edge.

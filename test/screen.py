@@ -194,6 +194,84 @@ def wrap_org_check(tern):
     finally:
         scr.close()
 
+def wait_for(pred, most=5.0, scrs=()):
+    end = time.monotonic() + most
+    while time.monotonic() < end:
+        for s in scrs: s.pump(quiet=0.05, most=0.2)
+        if pred(): return True
+        time.sleep(0.05)
+    return pred()
+
+def reload_check(tern):
+    # Two Terns share one XDG_RUNTIME_DIR (T252): SPC h r r in one reloads
+    # both, a broken config keeps the old one and says file:line, and a
+    # refresh request restarts a Tern on a new build in place, same pid,
+    # its file reopened at its cursor, while a busy one refuses.
+    d = tempfile.mkdtemp(prefix='tern-reload.')
+    run, cfg, home, bin_ = (os.path.join(d, x) for x in ('run', 'cfg', 'home', 'bin'))
+    for x in (run, os.path.join(cfg, 'tern'), home, bin_): os.makedirs(x)
+    shutil.copy(os.path.abspath(tern), os.path.join(bin_, 'tern'))
+    # Rex runs the Inbox's Tern as argv[0] bbh, which on PATH is bbh's CLI.
+    with open(os.path.join(bin_, 'bbh'), 'w') as f: f.write('#!/bin/sh\necho NOT-TERN; sleep 30\n')
+    os.chmod(os.path.join(bin_, 'bbh'), 0o755)
+    init = os.path.join(cfg, 'tern', 'init.clj')
+    def write_init(v, extra=''):
+        with open(init, 'w') as f:
+            f.write('(ns user.config (:require [tern.api :as t]))\n(t/reload-on-save! false)\n'
+                    '(t/command! "hi" "" #(t/message "hi-%s"))\n(t/bind! :normal "SPC z z" "hi")\n%s' % (v, extra))
+    write_init('v1')
+    for n in ('a', 'b'):
+        with open(os.path.join(d, n + '.txt'), 'w') as f: f.write(''.join('%s line %d\n' % (n, i) for i in range(1, 20)))
+    env = {'HOME': home, 'TERN_LEADER': '/dev/null', 'XDG_RUNTIME_DIR': run, 'XDG_CONFIG_HOME': cfg,
+           'XDG_STATE_HOME': os.path.join(d, 'state'), 'PATH': bin_ + ':' + os.environ.get('PATH', '')}
+    a = Screen(['tern', 'a.txt'], 120, 12, env, cwd=d)
+    b = Screen(['bash', '-c', 'exec -a bbh tern b.txt'], 120, 12, env, cwd=d)
+    msg = lambda s: s.text(s.rows - 1)
+    reg = lambda s: os.path.join(run, 'tern', '%d.edn' % s.pid)
+    try:
+        a.pump(most=5); b.pump(most=5)
+        check('both Terns register', wait_for(lambda: os.path.exists(reg(a)) and os.path.exists(reg(b)), scrs=(a, b)))
+        b.send(' zz')
+        check('SPC z z runs the v1 command', 'hi-v1' in msg(b), b)
+        write_init('v2')
+        b.pump(quiet=0.3, most=1.5)
+        b.send(' zz')
+        check('with reload-on-save off, a save waits', 'hi-v1' in msg(b), b)
+        a.send(' hrr')
+        check('SPC h r r says it reloaded, and that one other Tern did too', 'config reloaded' in msg(a) and '1 other Tern too' in msg(a), a)
+        wait_for(lambda: False, most=1.5, scrs=(b,))
+        b.send(' zz')
+        check('the other Tern reloaded: SPC z z runs v2', 'hi-v2' in msg(b), b)
+        write_init('v3', '\n(this-is-not-defined)\n')
+        a.send(' hrr')
+        check('a broken config: the error names init.clj:6 and keeps the old one',
+              'kept the old config' in msg(a) and 'init.clj:6: Unable to resolve symbol' in msg(a), a)
+        a.send(' zz')
+        check('the old config still runs', 'hi-v2' in msg(a), a)
+        write_init('v4')
+        # A new build: a new file where the launcher (tern on PATH) points.
+        os.remove(os.path.join(bin_, 'tern'))
+        shutil.copy(os.path.abspath(tern), os.path.join(bin_, 'tern'))
+        a.send('5G')
+        b.send('ix')
+        with open(os.path.join(run, 'tern', 'request.edn'), 'w') as f: f.write('{:id "refresh-1" :op :refresh :from 1}')
+        ok = wait_for(lambda: 'restarted on the new build' in msg(a), most=8, scrs=(a, b))
+        check('make refresh restarts the idle Tern on the new build', ok, a)
+        check('in place: the same pid, its file back at line 5', os.path.exists('/proc/%d' % a.pid) and a.line_col() is not None and a.line_col()[0] == 5 and 'a line 5' in ''.join(a.text(y) for y in range(a.rows)), a)
+        a.send(' zz')
+        check('and it loaded the config as it is now', 'hi-v4' in msg(a), a)
+        wait_for(lambda: 'refused' in open(reg(b)).read(), most=3, scrs=(b,))
+        check('the Tern in Insert mode refuses and says so', 'busy' in open(reg(b)).read() and 'restart: busy' in msg(b), b)
+        b.send('\x1b')
+        b.send(' qr')
+        ok = wait_for(lambda: 'restarted on the new build' in msg(b), most=8, scrs=(b,))
+        check('SPC q r restarts it, keeping b.txt', ok and 'b.txt' in b.status(), b)
+        argv0 = open('/proc/%d/cmdline' % b.pid).read().split('\0')[0]
+        check('run as bbh, it restarts as Tern, still named bbh', os.path.realpath('/proc/%d/exe' % b.pid) == os.path.realpath(os.path.join(bin_, 'tern')) and argv0 == 'bbh', b)
+    finally:
+        a.close(); b.close()
+        shutil.rmtree(d, ignore_errors=True)
+
 if __name__ == '__main__':
-    {'wrap': lambda t: (wrap_check(t), wrap_org_check(t))}[sys.argv[1]](sys.argv[2])
+    {'wrap': lambda t: (wrap_check(t), wrap_org_check(t)), 'reload': reload_check}[sys.argv[1]](sys.argv[2])
     sys.exit(1 if FAILS else 0)

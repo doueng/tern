@@ -3,7 +3,8 @@
   pause on a prefix), else hand it to the Vim engine; run what the engine
   asked for, timers, posted work and config reloads; draw."
   (:require [clojure.string :as str]
-            [tern.api :as t]))
+            [tern.api :as t]
+            [tern.reload :as reload]))
 
 (def which-key-ms 400)
 (def timeout-ms 600)
@@ -122,37 +123,6 @@
     (get @t/commands r) (t/run-command r)
     :else (t/error-message "nothing handles" r)))
 
-;; Config: ~/.config/tern/init.clj, loaded at start and again when it or
-;; a file it lists in (tern.api/watch!) changes.
-
-(defn config-dir []
-  (str (or (System/getenv "XDG_CONFIG_HOME") (str (System/getenv "HOME") "/.config")) "/tern"))
-
-(defonce watched (atom {}))
-
-(defn- mtime [p] (let [f (java.io.File. p)] (when (.exists f) (.lastModified f))))
-
-(defn load-config! []
-  (let [p (str (config-dir) "/init.clj")]
-    ;; Watched even while missing, so the first one loads once saved.
-    (swap! watched update p identity)
-    (when (.exists (java.io.File. p))
-      (let [t0 (System/nanoTime)]
-        (try (load-file p)
-             (swap! watched assoc p (mtime p))
-             (t/message (format "config loaded in %.1f ms" (/ (- (System/nanoTime) t0) 1e6)))
-             (catch Throwable e
-               (swap! watched assoc p (mtime p))
-               (t/error-message "config:" (ex-message e))))))))
-
-(defn check-reload! []
-  (doseq [[p m] @watched]
-    (when (not= m (mtime p))
-      (swap! watched assoc p (mtime p))
-      (if (str/ends-with? p "init.clj")
-        (load-config!)
-        (t/run-hook :file-changed p)))))
-
 (defn- run-timers! []
   (let [now (System/currentTimeMillis)]
     (doseq [[id {:keys [ms f next]}] @t/timers]
@@ -187,7 +157,9 @@
     (when-let [r (tern.core/take-request)] (handle-request r))
     (run-posted!)
     (run-timers!)
-    (check-reload!)))
+    ;; Config: init.clj when saved, and requests from other Terns (tern.reload).
+    (reload/check-reload!)
+    (reload/check-requests! (seq @pending))))
 
 (declare run)
 
@@ -208,8 +180,12 @@
   (try
     (require 'tern.default)
     ((resolve 'tern.default/init!))
-    (load-config!)
-    (doseq [f files] (tern.core/open! f))
+    (reload/start!)
+    (reload/load-config!)
+    ;; tern --restore FILE: a restart in place (SPC q r) reopens its files.
+    (if (= "--restore" (first files))
+      (reload/restore! (second files))
+      (doseq [f files] (tern.core/open! f)))
     (t/run-hook :startup)
     (loop []
       (try (step!)

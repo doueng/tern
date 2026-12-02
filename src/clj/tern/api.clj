@@ -128,6 +128,33 @@
         (try (init)
              (catch Throwable e (error-message (str "module " k ": " (ex-message e)))))))))
 
+;; Config reload (tern.reload): settings a config sets, and the files
+;; whose save loads init.clj again.
+
+(def default-settings {:reload-on-save true})
+
+;; Each load of init.clj starts from the defaults, so a line taken out of it
+;; stops counting.
+(defonce settings (atom default-settings))
+
+(defn reload-on-save!
+  "Whether saving init.clj (or a file it lists in watch!) reloads the
+  config in every running Tern; on by default. Off, SPC h r r does it."
+  [on?]
+  (swap! settings assoc :reload-on-save (boolean on?)))
+
+(defonce watched (atom {}))
+(defonce config-files (atom #{}))
+
+(defn watch!
+  "A file init.clj loads, as (load-file p): saving it reloads the config,
+  as saving init.clj does."
+  [p]
+  (let [p (str p)]
+    (swap! config-files conj p)
+    (swap! watched update p #(or % (let [f (java.io.File. p)] (when (.exists f) (.lastModified f)))))
+    p))
+
 ;; Messages.
 
 (defn message [& xs] (tern.core/message (str/join " " xs)))

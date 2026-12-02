@@ -38,10 +38,11 @@ zig build -p rel --release -Dstrip=true
 echo '== line numbers (off by default, SPC t l, M-x, t/line-numbers!)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/line_numbers.clj")'
 
-echo '== config reload (init.clj, the first one too, loads when saved)'
+echo '== config reload (init.clj loads when saved; a broken one keeps the old; SPC h r r and make refresh reach every Tern; SPC q r restarts in place)'
 cfg=$(mktemp -d)
-XDG_CONFIG_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/config_reload.clj")'
+XDG_RUNTIME_DIR=$cfg XDG_CONFIG_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/config_reload.clj")'
 rm -rf "$cfg"
+python3 -I test/screen.py reload rel/tern
 
 echo '== org (tern.mod.org through the keymaps)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/org/org_test.clj")' >/dev/null
