@@ -41,6 +41,10 @@ zig build test
 echo '== bbh view (tern.bbh.view: folds, transcripts, images, selection)'
 bb -cp src/clj test/bbh/view_test.clj
 
+echo '== release build'
+zig build -p rel --release -Dstrip=true
+
+# After the release build, so these test this checkout's bbh module, not the last build's.
 echo '== bbh keys (M-j and M-k page the views, from the composer and the list too, in normal and insert; Cmd+V in a transcript pastes into its composer; r in the Inbox marks the thread read)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/bbh/keys_test.clj")'
 
@@ -48,9 +52,6 @@ echo '== bbh popup (Cmd+I: RET breaks a line in insert and sends in normal, C-n 
 cfg=$(mktemp -d)
 XDG_STATE_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/bbh/popup_test.clj")'
 rm -rf "$cfg"
-
-echo '== release build'
-zig build -p rel --release -Dstrip=true
 
 echo '== line numbers (off by default, SPC t l, M-x, t/line-numbers!)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/line_numbers.clj")'
