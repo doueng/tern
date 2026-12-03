@@ -41,7 +41,7 @@ zig build test
 echo '== bbh view (tern.bbh.view: folds, transcripts, images, selection)'
 bb -cp src/clj test/bbh/view_test.clj
 
-echo '== bbh keys (M-j and M-k page the views, from the composer and the list too, in normal and insert; Cmd+V in a transcript pastes into its composer)'
+echo '== bbh keys (M-j and M-k page the views, from the composer and the list too, in normal and insert; Cmd+V in a transcript pastes into its composer; r in the Inbox marks the thread read)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/bbh/keys_test.clj")'
 
 echo '== bbh popup (Cmd+I: RET breaks a line in insert and sends in normal, C-n sends, ESC keeps the draft, C-c C-k discards, a refusal keeps the text)'

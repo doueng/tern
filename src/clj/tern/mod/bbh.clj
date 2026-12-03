@@ -212,7 +212,7 @@
                   (str "   " (if-let [w (:worker rows)] (str w "'s transcript") "its Worker's transcript")
                        "   RET opens it   J jjui")]))))
 
-(def thread-header "1-9 pick  . recommended  i answer  s/C-n send  TAB fold  RET open  o list  ]t next waiting  J jjui  gv one buffer  g? help")
+(def thread-header "1-9 pick  . recommended  i answer  n note  s/C-n send  r read  TAB fold  RET open  o list  ]t next waiting  J jjui  gv one buffer  g? help")
 
 (defn- place
   "Where the cursor is in a view drawn from SRC: the heading key above it
@@ -540,9 +540,6 @@
                 (if a
                   (compose! {:kind :answer :thread thread :ask a :text text})
                   (compose! {:kind :note :thread thread})))))))
-
-(defcommand bbh-inbox-reply "Answer the ask here, or write the thread's note when it has none." []
-  (t/run-command "bbh-inbox-answer"))
 
 (defcommand bbh-inbox-note "Write the thread's note, sent with its picks." []
   (when-let [thread (:thread (here))] (compose! {:kind :note :thread thread})))
@@ -1162,7 +1159,7 @@
 ;;; Keys: the Emacs Inbox's, so the hands need nothing new.
 
 (def inbox-keys
-  [["RET" "bbh-inbox-ret"] ["." "bbh-inbox-pick-recommended"] ["i" "bbh-inbox-answer"] ["r" "bbh-inbox-reply"]
+  [["RET" "bbh-inbox-ret"] ["." "bbh-inbox-pick-recommended"] ["i" "bbh-inbox-answer"] ["r" "bbh-inbox-read"]
    ["s" "bbh-inbox-send"] ["S" "bbh-inbox-send-all"] ["C-n" "bbh-inbox-send"] ["C-c C-k" "bbh-inbox-clear"]
    ["A" "bbh-inbox-approve"] ["m" "bbh-inbox-read"] ["M" "bbh-inbox-read-all"] ["U" "bbh-inbox-unread"]
    ["D" "bbh-inbox-dismiss"] ["a" "bbh-inbox-archive"] ["x" "bbh-inbox-cancel"] ["u" "bbh-inbox-resume"]
@@ -1178,7 +1175,7 @@
    ["<down>" "bbh-threads-next"] ["<up>" "bbh-threads-previous"]
    ["] t" "bbh-inbox-next-waiting"] ["[ t" "bbh-inbox-previous-waiting"] ["o" "bbh-inbox-other-pane"]
    ["TAB" "bbh-inbox-other-pane"] ["i" "bbh-inbox-answer"] ["RET" "bbh-inbox-ret"] ["A" "bbh-inbox-approve"]
-   ["m" "bbh-inbox-read"] ["M" "bbh-inbox-read-all"] ["U" "bbh-inbox-unread"] ["D" "bbh-inbox-dismiss"]
+   ["r" "bbh-inbox-read"] ["m" "bbh-inbox-read"] ["M" "bbh-inbox-read-all"] ["U" "bbh-inbox-unread"] ["D" "bbh-inbox-dismiss"]
    ["a" "bbh-inbox-archive"] ["x" "bbh-inbox-cancel"] ["u" "bbh-inbox-resume"] ["R" "bbh-router"]
    ["J" "bbh-inbox-jjui"] ["g J" "bbh-inbox-jjui-close"] ["S" "bbh-inbox-send-all"]
    ["C-n" "bbh-inbox-send"] ["g r" "bbh-inbox-refresh"] ["g n" "bbh-inbox-do-not-disturb"]
