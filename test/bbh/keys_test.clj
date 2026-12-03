@@ -4,6 +4,8 @@
 ;; insert state. From the composer they page the view above it and leave the
 ;; cursor in the composer; in a view or the Inbox's panes, that window.
 ;; Cmd+V (a bracketed paste) in a transcript goes into its composer.
+;; C-j and C-k move between a transcript and its input box (T297), in
+;; normal and insert; the box returns to insert as it was left.
 ;;   TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/bbh/keys_test.clj")'
 (require '[clojure.string :as str] '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.org] '[tern.mod.bbh :as bbh])
 (tern.default/init!)
@@ -70,6 +72,44 @@
 (press "<paste>")
 (check "Cmd+V in the composer, in insert, types at the cursor" (= "draft pasted text more" (tern.core/text 0 (tern.core/buf-len))) (tern.core/text 0 (tern.core/buf-len)))
 (press "<escape>")
+
+;; C-j and C-k move between a transcript and its input box, in normal and
+;; insert state (T297), for the Router and for a Worker's steer box. A
+;; terminal sends Ctrl+j as LF, which Tern reads as C-j, not RET
+;; (test/screen.py ctrlj and test/ctrlj_e2e.sh check that byte).
+(defn transcript-with-box [name target]
+  (t/ex! "only")
+  (bbh/show! name body "org")
+  (bbh/display! name)
+  (swap! bbh/transcripts assoc name {:target target})
+  (bbh/transcript-keys! name)
+  (tern.core/set-cursor! (tern.core/pos 200 0))
+  (bbh/compose! {:kind :say :to target :text ""} {:focus false}))
+(doseq [[name target] [["*bbh Router*" :router] ["*bbh W9 T9*" "T9"]]]
+  (transcript-with-box name target)
+  (check (str name ": the transcript is current, its box shows") (and (bbh/current? name) (win bbh/compose-buf)))
+  (press "C-j")
+  (check (str name ": C-j in normal moves down to the box") (bbh/current? bbh/compose-buf) (:name (t/buffer)))
+  (check (str name ": C-j leaves the transcript as it was") (= body (bbh/in-window (win name) #(tern.core/text 0 (tern.core/buf-len)))))
+  (press "C-k")
+  (check (str name ": C-k in normal moves up to the transcript") (bbh/current? name) (:name (t/buffer)))
+  (press "i")
+  (check (str name ": i writes in the box, in insert") (and (bbh/current? bbh/compose-buf) (= :insert (tern.core/mode))) [(:name (t/buffer)) (tern.core/mode)])
+  (press "h i")
+  (press "C-k")
+  (check (str name ": C-k in insert moves up to the transcript") (bbh/current? name) (:name (t/buffer)))
+  (check (str name ": in normal there, to read it") (= :normal (tern.core/mode)) (tern.core/mode))
+  (press "C-j")
+  (check (str name ": C-j moves back down to the box") (bbh/current? bbh/compose-buf) (:name (t/buffer)))
+  (check (str name ": the draft stays, with no newline typed") (= "hi" (tern.core/text 0 (tern.core/buf-len))) (tern.core/text 0 (tern.core/buf-len)))
+  (check (str name ": the box is in insert again, as it was left") (= :insert (tern.core/mode)) (tern.core/mode))
+  (press "!")
+  (check (str name ": typing goes on where it stopped") (= "hi!" (tern.core/text 0 (tern.core/buf-len))) (tern.core/text 0 (tern.core/buf-len)))
+  ;; No C-j in the box: at the bottom edge it would run keyleader nav on this desktop.
+  (when (= :insert (tern.core/mode)) (press "<escape>"))
+  (tern.core/scratch! bbh/compose-buf "")
+  ;; The next part's "only" keeps the current window: the transcript's, not the 6-row box.
+  (tern.core/select-window! (:index (win name))))
 
 ;; The Inbox's thread pane, as its other buffers.
 (t/ex! "only")

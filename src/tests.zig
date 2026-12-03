@@ -4,6 +4,7 @@ test {
     _ = @import("core/text.zig");
     _ = @import("core/wrap.zig");
     _ = @import("keys.zig");
+    _ = @import("ui/term.zig");
     _ = @import("vim/search.zig");
     _ = @import("vim/engine_test.zig");
     _ = @import("vim/jump.zig");

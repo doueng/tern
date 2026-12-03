@@ -139,12 +139,16 @@ pub fn next() Key {
         defer list.deinit(gpa);
         const n = if (b[0] < 0x80) 1 else @min(std.unicode.utf8ByteSequenceLength(b[0]) catch 1, b.len);
         keys.decode(b[0..n], &list, gpa) catch {};
+        // Read before consume, which shifts the next bytes into b[0].
+        const first = b[0];
         consume(n);
         if (list.items.len == 0) return keys.none;
-        const k = list.items[0];
         // C-SPC arrives as NUL.
-        if (b[0] == 0) return keys.ctrlKey(' ');
-        return k;
+        if (first == 0) return keys.ctrlKey(' ');
+        // Ctrl+j arrives as LF; Enter is CR (ICRNL is off), so LF is the
+        // key C-j, not RET: C-j moves focus down as C-k moves it up.
+        if (first == '\n') return keys.ctrlKey('j');
+        return list.items[0];
     }
     if (b.len == 1) {
         consume(1);
@@ -213,6 +217,22 @@ fn csi(b: []const u8) Key {
     const k = base orelse return keys.none;
     if (k == keys.paste) return k;
     return k | m;
+}
+
+/// The keys BYTES decode to, as next reads them from the terminal.
+fn decodeAll(bytes: []const u8, a: std.mem.Allocator) ![]Key {
+    @memcpy(in_buf[0..bytes.len], bytes);
+    in_len = bytes.len;
+    var ks: std.ArrayList(Key) = .empty;
+    while (in_len > 0) try ks.append(a, next());
+    return ks.toOwnedSlice(a);
+}
+
+test "Ctrl+j (LF) is C-j and Enter (CR) is RET; Ctrl+k and C-SPC as sent, also with bytes after them" {
+    const a = std.testing.allocator;
+    const ks = try decodeAll("\n\r\x0b\x00\x00x", a);
+    defer a.free(ks);
+    try std.testing.expectEqualSlices(Key, &.{ keys.ctrlKey('j'), keys.enter, keys.ctrlKey('k'), keys.ctrlKey(' '), keys.ctrlKey(' '), 'x' }, ks);
 }
 
 fn readPaste() void {

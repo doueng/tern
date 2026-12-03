@@ -161,11 +161,30 @@
 ;; Windows: inside Tern first, then Rex panes and Hyprland windows at the
 ;; edge, through keyleader when it is installed.
 
+;; Insert state is the buffer's, as in evil: C-k from a box you type in
+;; leaves Insert there, and C-j back returns to Insert where you were.
+(defonce left-in-insert (atom {}))
+
+(defn- resume-insert!
+  "Back in Insert at the cursor this buffer had when focus left it in Insert."
+  []
+  (let [h (:handle (t/buffer))]
+    (when-let [p (get @left-in-insert h)]
+      (swap! left-in-insert dissoc h)
+      (when-not (= :insert (tern.core/mode))
+        (tern.core/feed-keys "i")
+        (tern.core/set-cursor! (min p (tern.core/buf-len)))))))
+
 (defn navigate [dir]
   (let [before (tern.core/window)
         cmd ({"left" "h" "down" "j" "up" "k" "right" "l"} dir)
         n-before (count (tern.core/buffers))]
+    ;; <C-w> in Insert deletes a word: leave Insert first.
+    (when (#{:insert :replace} (tern.core/mode))
+      (swap! left-in-insert assoc (:handle (t/buffer)) (tern.core/cursor))
+      (tern.core/feed-keys "<Esc>"))
     (tern.core/feed-keys (str "<C-w>" cmd))
+    (resume-insert!)
     (when (= before (tern.core/window))
       (let [kl (str (System/getenv "HOME") "/.local/bin/keyleader")]
         (when (.exists (java.io.File. kl))

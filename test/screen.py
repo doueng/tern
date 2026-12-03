@@ -347,7 +347,37 @@ def clipboard_check(tern):
         scr.close()
         shutil.rmtree(d, ignore_errors=True)
 
+def ctrlj_check(tern):
+    # A terminal sends Ctrl+j as LF (0x0a) and Enter as CR: LF is C-j, which
+    # moves focus down as Ctrl+k (0x0b) moves it up, in normal and insert,
+    # and never acts as Enter.
+    d = tempfile.mkdtemp(prefix='tern-ctrlj.')
+    home = os.path.join(d, 'home')
+    os.makedirs(home)
+    for n in ('a', 'b'):
+        with open(os.path.join(d, n + '.txt'), 'w') as f: f.write(n + '1\n' + n + '2\n')
+    env = {'HOME': home, 'TERN_LEADER': '/dev/null', 'XDG_RUNTIME_DIR': d, 'XDG_CONFIG_HOME': os.path.join(d, 'cfg')}
+    read = lambda n: open(os.path.join(d, n + '.txt')).read()
+    scr = Screen([os.path.abspath(tern), 'a.txt'], 60, 16, env, cwd=d)
+    try:
+        scr.pump(most=5)
+        # b.txt on top, a.txt below, the cursor on top.
+        scr.send([':split\r', ':e b.txt\r'])
+        scr.send(['\x0a', 'ix\x1b', ':w\r'])
+        check('Ctrl+j (LF) in normal moves down: x goes into a.txt', read('a') == 'xa1\na2\n' and read('b') == 'b1\nb2\n', scr)
+        scr.send(['\x0b', 'iy\x1b', ':w\r'])
+        check('Ctrl+k in normal moves up: y goes into b.txt', read('b') == 'yb1\nb2\n', scr)
+        scr.send(['i', '\x0a', '\x1b', 'iz\x1b', ':w\r'])
+        check('Ctrl+j in insert moves down too, typing no newline', read('a') == 'zxa1\na2\n' and read('b') == 'yb1\nb2\n', scr)
+        scr.send(['i', '\x0b', '\x1b', 'iw\x1b', ':w\r'])
+        check('Ctrl+k in insert moves up', read('b') == 'wyb1\nb2\n', scr)
+        scr.send(['iq\r\x1b', ':w\r'])
+        check('Enter (CR) in insert still breaks the line', read('b') == 'q\nwyb1\nb2\n', scr)
+    finally:
+        scr.close()
+        shutil.rmtree(d, ignore_errors=True)
+
 if __name__ == '__main__':
     {'wrap': lambda t: (wrap_check(t), wrap_org_check(t)), 'reload': reload_check,
-     'clipboard': clipboard_check}[sys.argv[1]](sys.argv[2])
+     'clipboard': clipboard_check, 'ctrlj': ctrlj_check}[sys.argv[1]](sys.argv[2])
     sys.exit(1 if FAILS else 0)

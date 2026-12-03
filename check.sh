@@ -23,6 +23,8 @@
 #   PARINFER_BB=FILE             parinfer.bb: checks Lisp files are stable
 # A gate whose tool is not named says SKIPPED instead of failing.
 # Zig 0.15: ZIG=path, else through guix shell when Guix is there, else zig.
+# TERN_BIN=path tests that Tern instead of building one here, such as
+# guix build -f guix.scm's bin/tern, whose build ran the unit tests (gate 1).
 set -euo pipefail
 cd "$(dirname "$0")"
 if [ -f local.env ]; then . ./local.env; fi
@@ -35,17 +37,21 @@ fi
 
 echo "org round trip over $(echo "$TERN_ORG_FILES" | tr ':' '\n' | grep -c . || true) of your own Org files (TERN_ORG_FILES)"
 
-echo '== tests'
-zig build test
+if [ -n "${TERN_BIN:-}" ]; then
+  echo "== tests and release build: skipped, testing TERN_BIN=$TERN_BIN"
+  mkdir -p rel && ln -sfn "$(realpath "$TERN_BIN")" rel/tern
+else
+  echo '== tests'
+  zig build test
+  echo '== release build'
+  zig build -p rel --release -Dstrip=true
+fi
 
 echo '== bbh view (tern.bbh.view: folds, transcripts, images, selection)'
 bb -cp src/clj test/bbh/view_test.clj
 
-echo '== release build'
-zig build -p rel --release -Dstrip=true
-
 # After the release build, so these test this checkout's bbh module, not the last build's.
-echo '== bbh keys (M-j and M-k page the views, from the composer and the list too, in normal and insert; Cmd+V in a transcript pastes into its composer; r in the Inbox marks the thread read)'
+echo '== bbh keys (M-j and M-k page the views, from the composer and the list too, in normal and insert; Cmd+V in a transcript pastes into its composer; r in the Inbox marks the thread read; C-j and C-k between a transcript and its box)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/bbh/keys_test.clj")'
 
 echo '== bbh popup (Cmd+I: RET breaks a line in insert and sends in normal, C-n sends, ESC keeps the draft, C-c C-k discards, a refusal keeps the text)'
@@ -76,6 +82,8 @@ python3 -I test/screen.py wrap rel/tern
 
 echo '== clipboard (y and d copy, p reads it, a bracketed paste (Cmd+V) is p; a fake wl-copy and wl-paste)'
 python3 -I test/screen.py clipboard rel/tern
+echo '== Ctrl+j (LF) is C-j, focus down, not Enter'
+python3 -I test/screen.py ctrlj rel/tern
 
 echo '== read-only buffers refuse edits'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/readonly.clj")'
