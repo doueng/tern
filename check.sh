@@ -44,6 +44,11 @@ bb -cp src/clj test/bbh/view_test.clj
 echo '== bbh keys (M-j and M-k page the views, from the composer and the list too, in normal and insert; Cmd+V in a transcript pastes into its composer)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/bbh/keys_test.clj")'
 
+echo '== bbh popup (Cmd+I: RET breaks a line in insert and sends in normal, C-n sends, ESC keeps the draft, C-c C-k discards, a refusal keeps the text)'
+cfg=$(mktemp -d)
+XDG_STATE_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/bbh/popup_test.clj")'
+rm -rf "$cfg"
+
 echo '== release build'
 zig build -p rel --release -Dstrip=true
 

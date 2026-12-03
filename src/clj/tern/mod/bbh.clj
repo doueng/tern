@@ -31,10 +31,12 @@
 (defonce loaded (atom false))
 
 (defn load-bbh! []
-  (when-not @loaded
-    ((requiring-resolve 'babashka.classpath/add-classpath) (bbh-src))
-    (require 'bbh.super.pane 'bbh.super.client)
-    (reset! loaded true)))
+  ;; The popup loads it ahead on another fiber, which a send may race.
+  (locking loaded
+    (when-not @loaded
+      ((requiring-resolve 'babashka.classpath/add-classpath) (bbh-src))
+      (require 'bbh.super.pane 'bbh.super.client)
+      (reset! loaded true))))
 
 (defn pane
   "The bbh.super.pane function named S, which the Emacs Inbox's verbs call."
@@ -884,21 +886,21 @@
 
 (defn say!
   "TEXT to the Router, or about thread TO to its Worker (the controller
-  routes \"T12 ...\" there), from origin :tern."
-  [text to]
+  routes \"T12 ...\" there), from ORIGIN, :tern unless given."
+  [text to & [origin]]
   (let [text (if (string? to) (str to " " text) text)
-        go (fn [origin] (call! {:command :say! :args {:text text :origin origin}}))]
-    (try (go :tern)
-         (catch clojure.lang.ExceptionInfo e
-           ;; A controller on code from before :tern existed refuses it.
-           (if (and (= :invalid (:error (ex-data e))) (= :origin (:field (ex-data e))))
-             (assoc (go :rex) :old-controller true)
-             (throw e))))))
+        go (fn [origin] (call! {:command :say! :args {:text text :origin origin}}))
+        ;; A controller on code from before an origin existed refuses it.
+        old? (fn [e] (and (= :invalid (:error (ex-data e))) (= :origin (:field (ex-data e)))))]
+    (loop [[o & more] (distinct [(or origin :tern) :tern :rex])]
+      (let [r (try (go o) (catch clojure.lang.ExceptionInfo e (if (and (seq more) (old? e)) ::old (throw e))))]
+        (cond (not= ::old r) (cond-> r (not= o (or origin :tern)) (assoc :old-controller o))
+              :else (recur more))))))
 
 (defn- sent-message [{:keys [to thread old-controller]}]
   (str "sent to " (cond (= :router to) "the Router" to (str to) :else "the Router")
        (when thread (str " about " thread))
-       (when old-controller " (as rex: bbh runs code from before the tern origin)")))
+       (when old-controller (str " (as " (name old-controller) ": bbh runs code from before this origin)"))))
 
 (defcommand bbh-compose-send "Send what the composer holds (C-n)." []
   (let [{:keys [kind thread ask to]} @composing
@@ -946,6 +948,108 @@
 
 (defcommand bbh-say "Say something to bbh's Router (name a thread as T12 to aim it)." []
   (compose! {:kind :say :to :router}))
+
+;;; The popup (T298): Cmd+I, anywhere, opens a small window on Tern with
+;;; TERN_BBH=popup, a box to write to the Router and nothing else. C-n, or
+;;; RET in Normal state, sends it as [popup] and closes; ESC in Normal state
+;;; or C-c C-c closes and keeps the draft for next time; C-c C-k discards.
+;;; The draft is saved as you type, so a window closed by accident keeps it.
+
+(def popup-buf "*bbh popup*")
+
+(defn popup-draft-file []
+  (str (or (System/getenv "XDG_STATE_HOME") (str (System/getenv "HOME") "/.local/state")) "/bbh/popup-draft.md"))
+
+(defonce popup (atom nil)) ; {:saved text :sending bool :done bool}, while this Tern is the popup
+
+(defn- popup-text []
+  (if (handle-of popup-buf)
+    (if (current? popup-buf)
+      (tern.core/text 0 (tern.core/buf-len))
+      (in-window (window-of popup-buf) #(tern.core/text 0 (tern.core/buf-len))))
+    ""))
+
+(defn- save-draft!
+  "Keep TEXT, else what the box holds, as the draft; a blank one removes it."
+  ([] (when (and (handle-of popup-buf) (not (:done @popup))) (save-draft! (popup-text))))
+  ([text]
+   (when (not= text (:saved @popup))
+     (let [f (java.io.File. (popup-draft-file))]
+       (if (str/blank? text)
+         (.delete f)
+         (let [tmp (java.io.File. (str f ".tmp"))]
+           (.mkdirs (.getParentFile f))
+           (spit tmp text)
+           (.renameTo tmp f)))
+       (swap! popup assoc :saved text)))))
+
+(defn- notify!
+  "A desktop notification, which Dusk shows; it outlives this Tern."
+  [summary body]
+  (try ((requiring-resolve 'babashka.process/process) {:out :discard :err :discard :in ""}
+        "notify-send" "-a" "bbh" "-t" "2500" summary body)
+       (catch Throwable _ nil)))
+
+(defn- popup-quit!
+  "Quit. KEEP false: what the box holds is sent or discarded, so it is no
+  draft, and the :quit hook must not save it again."
+  [keep]
+  (if keep (save-draft!) (do (save-draft! "") (swap! popup assoc :done true)))
+  (t/ex! "qa!"))
+
+(defn popup-send!
+  "Send the box to the Router as [popup], then close; a refusal keeps the
+  popup open with the text, and says why."
+  []
+  (let [text (str/trim (popup-text))]
+    (cond
+      (:sending @popup) (t/message "sending...")
+      (str/blank? text) (t/message "write something first")
+      :else
+      (do (save-draft! (popup-text))
+          (swap! popup assoc :sending true)
+          (t/message "sending...")
+          (async! #(say! text :router :popup)
+                  (fn [r]
+                    (notify! "Sent to bbh" (str (str/upper-case (subs (sent-message r) 0 1)) (subs (sent-message r) 1)))
+                    (popup-quit! false))
+                  #(do (swap! popup assoc :sending false)
+                       (notify! "bbh: not sent" "The popup kept your text; the reason is in its last line.")))))))
+
+(defn popup-close!
+  "Close the popup and keep what it holds as the draft."
+  []
+  (popup-quit! true))
+
+(defn popup-discard! [] (popup-quit! false))
+
+(defn- in-normal
+  "A key's action: F in Normal state, else the key for the Vim engine, so
+  RET still breaks a line and ESC still leaves Insert."
+  [key f]
+  (fn [] (if (= :normal (tern.core/mode)) (f) (tern.core/feed (tern.core/parse-key key)))))
+
+(defn open-popup!
+  "The popup: the box as the whole window, holding the last draft, in Insert."
+  []
+  (reset! popup {:saved nil})
+  (let [f (java.io.File. (popup-draft-file))
+        draft (if (.exists f) (slurp f) "")]
+    (swap! popup assoc :saved draft)
+    (t/ex! "only")
+    (tern.core/scratch! popup-buf draft)
+    (tern.core/readonly! false)
+    (tern.core/set-lang! "markdown")
+    (tern.core/set-cursor! (tern.core/buf-len))
+    (when-not (= :insert (tern.core/mode)) (t/keys! "A")))
+  (doseq [[k f] [["C-n" popup-send!] ["RET" (in-normal "RET" popup-send!)] ["ESC" (in-normal "ESC" popup-close!)]
+                 ["C-c C-c" popup-close!] ["C-c C-k" popup-discard!]]]
+    (t/bind! [:buffer popup-buf] k f))
+  (t/every! ::popup-draft 300 save-draft!)
+  (t/add-hook! :quit ::popup-draft #(save-draft!))
+  ;; bbh's code loads now, not on the first send.
+  (future (try (load-bbh!) (catch Throwable _ nil)))
+  (t/message "To the Router: C-n, or RET in Normal, sends; ESC closes and keeps it; C-c C-k discards"))
 
 ;;; Docs and images.
 
@@ -1032,6 +1136,7 @@
       "images" (t/run-command "bbh-images")
       "goto" (goto! a b)
       "worker" (open-worker! a)
+      "popup" (open-popup!)
       (t/error-message "bbh: no view" s))))
 
 (defn start-from-env!
@@ -1044,7 +1149,7 @@
 (defn frontend?
   "Whether this Tern shows bbh: started on a view, or its Inbox listens."
   []
-  (boolean (or (System/getenv "TERN_BBH") @listener)))
+  (boolean (or (and (System/getenv "TERN_BBH") (not= "popup" (System/getenv "TERN_BBH"))) @listener)))
 
 (defn views
   "The views a window chooser offers (tern.control) in the Tern that shows
