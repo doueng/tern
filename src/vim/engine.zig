@@ -5,6 +5,7 @@
 //! headless Neovim, fed the same keys, leaves the same text and cursor
 //! (test/nvim).
 const std = @import("std");
+const sys = @import("../sys.zig");
 const assert = std.debug.assert;
 const keys = @import("../keys.zig");
 const Key = keys.Key;
@@ -1542,7 +1543,6 @@ pub const Vim = struct {
         }
     }
 
-
     fn isVisualOp(v: *Vim) bool {
         return v.visual_op;
     }
@@ -2887,26 +2887,23 @@ fn keyText(k: Key, scratch: *std.ArrayList(u8)) ?[]const u8 {
 /// leaves the process. Best effort. Lines end in a newline there, as
 /// Vim's do, so another program or Tern reads them back as lines.
 pub fn clipboardCopy(kind: ed_mod.RegKind, s: []const u8) void {
-    if (std.posix.getenv("WAYLAND_DISPLAY") == null) return;
-    var child = std.process.Child.init(&.{"wl-copy"}, gpa);
-    child.stdin_behavior = .Pipe;
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Ignore;
-    child.spawn() catch return;
-    child.stdin.?.writeAll(s) catch {};
-    if (kind == .line and (s.len == 0 or s[s.len - 1] != '\n')) child.stdin.?.writeAll("\n") catch {};
-    child.stdin.?.close();
+    if (sys.getenv("WAYLAND_DISPLAY") == null) return;
+    const io = sys.threadedIo();
+    var child = std.process.spawn(io, .{ .argv = &.{"wl-copy"}, .stdin = .pipe, .stdout = .ignore, .stderr = .ignore }) catch return;
+    child.stdin.?.writeStreamingAll(io, s) catch {};
+    if (kind == .line and (s.len == 0 or s[s.len - 1] != '\n')) child.stdin.?.writeStreamingAll(io, "\n") catch {};
+    child.stdin.?.close(io);
     child.stdin = null;
-    _ = child.wait() catch {};
+    _ = child.wait(io) catch {};
 }
 
 /// Reads the Wayland clipboard into register i.
 pub fn clipboardPaste(ed: *Editor, i: usize) void {
-    if (std.posix.getenv("WAYLAND_DISPLAY") == null) return;
-    const r = std.process.Child.run(.{ .allocator = gpa, .argv = &.{ "wl-paste", "--no-newline" } }) catch return;
+    if (sys.getenv("WAYLAND_DISPLAY") == null) return;
+    const r = std.process.run(gpa, sys.threadedIo(), .{ .argv = &.{ "wl-paste", "--no-newline" } }) catch return;
     defer gpa.free(r.stdout);
     defer gpa.free(r.stderr);
-    if (r.term != .Exited or r.term.Exited != 0) return;
+    if (!r.term.success()) return;
     adoptClipboard(ed, i, r.stdout);
 }
 

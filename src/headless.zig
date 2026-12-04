@@ -2,6 +2,7 @@
 //! lines and the cursor as JSON. The Neovim differential test (test/nvim)
 //! and Quint trace replay call it; nothing is drawn.
 const std = @import("std");
+const sys = @import("sys.zig");
 const keys = @import("keys.zig");
 const text = @import("core/text.zig");
 const Editor = @import("editor.zig").Editor;
@@ -83,8 +84,8 @@ pub fn json(ed: *Editor, v: *engine.Vim, out: *std.ArrayList(u8)) !void {
 /// and prints one result a line: the batch form test/nvim uses, so a
 /// thousand cases cost one process.
 pub fn batch(opts_cmd: []const u8) !void {
-    const stdin = std.fs.File.stdin();
-    const data = try stdin.readToEndAlloc(gpa, 1 << 30);
+    const stdin = std.Io.File.stdin();
+    const data = try sys.readToEndAlloc(stdin, gpa, 1 << 30);
     defer gpa.free(data);
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(gpa);
@@ -115,9 +116,9 @@ pub fn batch(opts_cmd: []const u8) !void {
         try json(ed, &v, &out);
         try out.append(gpa, '\n');
         if (out.items.len > 1 << 20) {
-            try std.fs.File.stdout().writeAll(out.items);
+            try std.Io.File.stdout().writeStreamingAll(sys.io(), out.items);
             out.clearRetainingCapacity();
         }
     }
-    try std.fs.File.stdout().writeAll(out.items);
+    try std.Io.File.stdout().writeStreamingAll(sys.io(), out.items);
 }

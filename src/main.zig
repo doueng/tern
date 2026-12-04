@@ -7,6 +7,7 @@
 //!   tern --batch [EX]              headless: cases on stdin (headless.zig)
 //!   tern --eval EXPR               evaluate Clojure inside Tern, print it
 const std = @import("std");
+const sys = @import("sys.zig");
 const fastbb = @import("fastbb");
 const api = fastbb.api;
 const headless = @import("headless.zig");
@@ -84,11 +85,14 @@ fn entry(args: []const [:0]const u8) anyerror!void {
     };
 }
 
-pub fn main() !void {
+pub fn main(init_: std.process.Init.Minimal) !void {
+    // Tern's sys.zig is its own copy: its threaded Io spawns wl-copy and
+    // the rest with this environment (PATH included).
+    sys.setEnviron(init_.environ);
     // TERN_AS_FBB=1: this binary is fastbb's command line, with Tern's
     // natives and namespaces in its image, so fastbb's corpus can check
     // that embedding left the runtime unchanged.
-    if (std.posix.getenv("TERN_AS_FBB") != null) return fastbb.main();
+    if (sys.getenv("TERN_AS_FBB") != null) return fastbb.main(init_);
     fastbb.embed = .{ .init = init, .main = entry, .libs = &libs };
-    return fastbb.main();
+    return fastbb.main(init_);
 }

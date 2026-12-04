@@ -11,20 +11,19 @@ const std = @import("std");
 // it). -Dpcre2=DIR, -Dsqlite=DIR and -Dzlib=DIR as fastbb's own build.
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{ .default_target = .{ .abi = .musl, .cpu_model = .native } });
-    const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseSafe });
-    const home = b.graph.env_map.get("HOME") orelse "/";
+    const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .safe });
+    const home = b.graph.environ_map.get("HOME") orelse "/";
     const pcre2_dir = b.option([]const u8, "pcre2", "unpacked pcre2 source directory") orelse
         b.pathJoin(&.{ home, ".cache/fastbb/src/pcre2-10.47" });
     const sqlite_dir = b.option([]const u8, "sqlite", "unpacked sqlite-autoconf source directory") orelse
         b.pathJoin(&.{ home, ".cache/fastbb/src/sqlite-autoconf-3530400" });
     const zlib_dir = b.option([]const u8, "zlib", "unpacked zlib source directory") orelse
         b.pathJoin(&.{ home, ".cache/fastbb/src/zlib-1.3.1" });
-    const fastbb_dep = b.dependency("fastbb", .{ .target = target, .release = optimize != .Debug, .pcre2 = pcre2_dir, .sqlite = sqlite_dir, .zlib = zlib_dir });
+    const fastbb_dep = b.dependency("fastbb", .{ .target = target, .release = optimize != .debug, .pcre2 = pcre2_dir, .sqlite = sqlite_dir, .zlib = zlib_dir });
     const fastbb = fastbb_dep.module("fastbb");
 
-    // search.zig calls PCRE2 directly: the header as fastbb's build makes it.
-    const gen = b.addWriteFiles();
-    _ = gen.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ pcre2_dir, "src/pcre2.h.generic" }) }, "pcre2.h");
+    // search.zig calls PCRE2 directly: pcre2.h as fastbb's build translates it.
+    const pcre2_c = fastbb_dep.module("pcre2_c");
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -35,7 +34,7 @@ pub fn build(b: *std.Build) void {
         .strip = b.option(bool, "strip", "strip debug info (default false)"),
     });
     mod.addImport("fastbb", fastbb);
-    mod.addIncludePath(gen.getDirectory());
+    mod.addImport("pcre2_c", pcre2_c);
     const exe = b.addExecutable(.{ .name = "tern", .root_module = mod, .linkage = .static });
 
     // As fastbb: the raw binary boots from source, saves its image, and the
@@ -56,7 +55,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     tmod.addImport("fastbb", fastbb);
-    tmod.addIncludePath(gen.getDirectory());
+    tmod.addImport("pcre2_c", pcre2_c);
     const tests = b.addTest(.{ .root_module = tmod });
     const run_tests = b.addRunArtifact(tests);
     b.step("test", "unit, model and property tests").dependOn(&run_tests.step);

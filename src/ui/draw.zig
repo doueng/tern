@@ -57,21 +57,22 @@ pub const img_placeholder: u21 = 0x10EEEE;
 pub const Face = enum(u8) { text, comment, string, number, keyword, constant, def, type_, builtin, punct, paren1, paren2, paren3, heading, link, code, bg, cursorline, linenr, linenr_cur, status, status_inactive, status_mode, visual, search, popup, popup_sel, err, warn, info, added, changed, removed, message, which_key, nontext, jump_lead, jump_lead0, jump_lead2, h2, h3, h4, todo, done, tag, date, strong, emph, under, strike, verbatim, orgcode, table, meta, hide };
 pub var faces = [_]Rgb{
     0xbbc2cf, 0x5b6268, 0x98be65, 0xda8548, 0x51afef, 0xa9a1e1, 0xc678dd, 0xecbe7b, 0x46d9ff, 0x9ca0a4, 0x51afef, 0xc678dd, 0x98be65, 0x51afef, 0x46d9ff, 0x98be65,
-    0x282c34, 0x2c323c, 0x3f444a, 0xbbc2cf, 0x1c1f24, 0x21242b, 0x51afef, 0x3e4451, 0x387aa7, 0x21242b, 0x3e4451, 0xff6c6b, 0xecbe7b, 0x46d9ff, 0x98be65, 0xda8548, 0xff6c6b, 0xbbc2cf, 0xc678dd, 0x5b6268,
+    0x282c34, 0x2c323c, 0x3f444a, 0xbbc2cf, 0x1c1f24, 0x21242b, 0x51afef, 0x3e4451, 0x387aa7, 0x21242b, 0x3e4451, 0xff6c6b, 0xecbe7b, 0x46d9ff, 0x98be65, 0xda8548,
+    0xff6c6b, 0xbbc2cf, 0xc678dd, 0x5b6268,
     // avy-lead-face, -0 and -2 in doom-one: highlight, lightened 0.3 and 0.9.
     0x51afef, 0x85c7f4, 0xeef7fd,
     // Org, as doom-one draws it: outline-2 to -4, org-todo, org-done,
     // org-tag, org-date, bold, italic, underline, strike-through,
     // org-verbatim, org-code, org-table, org-meta-line, org-hide.
-    0xc678dd, 0xa9a1e1, 0x7cc3f3, 0x98be65, 0x5b6268, 0x83898d, 0xecbe7b,
-    0xbbc2cf, 0xbbc2cf, 0xbbc2cf, 0xbbc2cf, 0x98be65, 0xda8548, 0xa9a1e1, 0x5b6268, 0x282c34,
+    0xc678dd, 0xa9a1e1, 0x7cc3f3, 0x98be65, 0x5b6268, 0x83898d, 0xecbe7b, 0xbbc2cf, 0xbbc2cf,
+    0xbbc2cf, 0xbbc2cf, 0x98be65, 0xda8548, 0xa9a1e1, 0x5b6268, 0x282c34,
 };
 pub fn face(f: Face) Rgb {
-    return faces[@intFromEnum(f)];
+    return faces[@backingInt(f)];
 }
 pub fn faceByName(name: []const u8) ?Face {
-    inline for (@typeInfo(Face).@"enum".fields) |f| {
-        if (std.mem.eql(u8, f.name, name)) return @enumFromInt(f.value);
+    inline for (@typeInfo(Face).@"enum".field_names, @typeInfo(Face).@"enum".field_values) |f_name, f_value| {
+        if (std.mem.eql(u8, f_name, name)) return @fromBackingInt(@intCast(f_value));
     }
     return null;
 }
@@ -111,14 +112,14 @@ fn str(r: u16, c0: u16, max: u16, s: []const u8, fg: Rgb, bg: Rgb, bold: bool) u
 }
 
 const class_faces = blk: {
-    const fs = @typeInfo(lex.Class).@"enum".fields;
-    var t: [fs.len]Face = undefined;
-    for (fs) |f| t[f.value] = @field(Face, f.name);
+    const info = @typeInfo(lex.Class).@"enum";
+    var t: [info.field_names.len]Face = undefined;
+    for (info.field_names, info.field_values) |name, v| t[v] = @field(Face, name);
     break :blk t;
 };
 
 fn classFace(c: lex.Class) Face {
-    return class_faces[@intFromEnum(c)];
+    return class_faces[@backingInt(c)];
 }
 
 const Style = struct { bold: bool = false, italic: bool = false, under: bool = false, strike: bool = false };
@@ -265,7 +266,6 @@ fn lexState(slot: *ed_mod.BufSlot, b: *const Buffer, l: u64) lex.State {
     slot.lex_valid = @max(slot.lex_valid, l);
     return slot.lex.items[l];
 }
-
 
 const Sel = struct { on: bool = false, r: engine.Region = undefined };
 
@@ -784,10 +784,10 @@ pub fn frame(ed: *Editor, v: *Vim) void {
 
 fn sgr(cell: Cell) void {
     term.print("\x1b[0;38;2;{d};{d};{d};48;2;{d};{d};{d}{s}{s}{s}{s}m", .{
-        cell.fg >> 16, (cell.fg >> 8) & 0xff, cell.fg & 0xff,
-        cell.bg >> 16, (cell.bg >> 8) & 0xff, cell.bg & 0xff,
-        if (cell.bold) ";1" else "", if (cell.under) ";4:3" else "",
-        if (cell.italic) ";3" else "", if (cell.strike) ";9" else "",
+        cell.fg >> 16,                 (cell.fg >> 8) & 0xff,          cell.fg & 0xff,
+        cell.bg >> 16,                 (cell.bg >> 8) & 0xff,          cell.bg & 0xff,
+        if (cell.bold) ";1" else "",   if (cell.under) ";4:3" else "", if (cell.italic) ";3" else "",
+        if (cell.strike) ";9" else "",
     });
 }
 

@@ -2,6 +2,7 @@
 //! windows. A command the core does not know goes to config as a
 //! request (Editor.request), so modules add their own.
 const std = @import("std");
+const sys = @import("../sys.zig");
 const keys = @import("../keys.zig");
 const text = @import("../core/text.zig");
 const Buffer = @import("../core/buffer.zig").Buffer;
@@ -126,20 +127,21 @@ fn range(v: *Vim, p: *P) !Range {
 const Cmd = struct { name: []const u8, min: usize };
 /// Commands and the shortest abbreviation Vim accepts.
 const cmds = [_]Cmd{
-    .{ .name = "write", .min = 1 },     .{ .name = "quit", .min = 1 },    .{ .name = "wq", .min = 2 },       .{ .name = "xit", .min = 1 },
-    .{ .name = "exit", .min = 3 },      .{ .name = "qall", .min = 2 },    .{ .name = "wall", .min = 2 },     .{ .name = "wqall", .min = 3 },
-    .{ .name = "xall", .min = 2 },      .{ .name = "edit", .min = 1 },    .{ .name = "enew", .min = 3 },     .{ .name = "buffer", .min = 1 },
-    .{ .name = "bnext", .min = 2 },     .{ .name = "bprevious", .min = 2 }, .{ .name = "bdelete", .min = 2 }, .{ .name = "buffers", .min = 7 },
-    .{ .name = "ls", .min = 2 },        .{ .name = "files", .min = 5 },   .{ .name = "split", .min = 2 },    .{ .name = "vsplit", .min = 2 },
-    .{ .name = "new", .min = 3 },       .{ .name = "vnew", .min = 3 },    .{ .name = "only", .min = 2 },     .{ .name = "close", .min = 3 },
-    .{ .name = "substitute", .min = 1 }, .{ .name = "global", .min = 1 },  .{ .name = "vglobal", .min = 1 },  .{ .name = "delete", .min = 1 },
-    .{ .name = "yank", .min = 1 },      .{ .name = "move", .min = 1 },    .{ .name = "copy", .min = 2 },     .{ .name = "t", .min = 1 },
-    .{ .name = "join", .min = 1 },      .{ .name = "normal", .min = 4 },  .{ .name = "set", .min = 2 },      .{ .name = "setlocal", .min = 4 }, .{ .name = "nohlsearch", .min = 3 },
-    .{ .name = "sort", .min = 3 },      .{ .name = "read", .min = 1 },    .{ .name = "undo", .min = 1 },     .{ .name = "redo", .min = 3 },
-    .{ .name = "cd", .min = 2 },        .{ .name = "pwd", .min = 2 },     .{ .name = "registers", .min = 3 }, .{ .name = "display", .min = 2 },
-    .{ .name = "marks", .min = 5 },     .{ .name = "saveas", .min = 3 },  .{ .name = "update", .min = 2 },   .{ .name = "put", .min = 2 },
-    .{ .name = ">", .min = 1 },         .{ .name = "<", .min = 1 },       .{ .name = "&", .min = 1 },        .{ .name = "&&", .min = 2 },
-    .{ .name = "k", .min = 1 },         .{ .name = "mark", .min = 2 },    .{ .name = "retab", .min = 3 },    .{ .name = "left", .min = 2 },
+    .{ .name = "write", .min = 1 },      .{ .name = "quit", .min = 1 },      .{ .name = "wq", .min = 2 },      .{ .name = "xit", .min = 1 },
+    .{ .name = "exit", .min = 3 },       .{ .name = "qall", .min = 2 },      .{ .name = "wall", .min = 2 },    .{ .name = "wqall", .min = 3 },
+    .{ .name = "xall", .min = 2 },       .{ .name = "edit", .min = 1 },      .{ .name = "enew", .min = 3 },    .{ .name = "buffer", .min = 1 },
+    .{ .name = "bnext", .min = 2 },      .{ .name = "bprevious", .min = 2 }, .{ .name = "bdelete", .min = 2 }, .{ .name = "buffers", .min = 7 },
+    .{ .name = "ls", .min = 2 },         .{ .name = "files", .min = 5 },     .{ .name = "split", .min = 2 },   .{ .name = "vsplit", .min = 2 },
+    .{ .name = "new", .min = 3 },        .{ .name = "vnew", .min = 3 },      .{ .name = "only", .min = 2 },    .{ .name = "close", .min = 3 },
+    .{ .name = "substitute", .min = 1 }, .{ .name = "global", .min = 1 },    .{ .name = "vglobal", .min = 1 }, .{ .name = "delete", .min = 1 },
+    .{ .name = "yank", .min = 1 },       .{ .name = "move", .min = 1 },      .{ .name = "copy", .min = 2 },    .{ .name = "t", .min = 1 },
+    .{ .name = "join", .min = 1 },       .{ .name = "normal", .min = 4 },    .{ .name = "set", .min = 2 },     .{ .name = "setlocal", .min = 4 },
+    .{ .name = "nohlsearch", .min = 3 }, .{ .name = "sort", .min = 3 },      .{ .name = "read", .min = 1 },    .{ .name = "undo", .min = 1 },
+    .{ .name = "redo", .min = 3 },       .{ .name = "cd", .min = 2 },        .{ .name = "pwd", .min = 2 },     .{ .name = "registers", .min = 3 },
+    .{ .name = "display", .min = 2 },    .{ .name = "marks", .min = 5 },     .{ .name = "saveas", .min = 3 },  .{ .name = "update", .min = 2 },
+    .{ .name = "put", .min = 2 },        .{ .name = ">", .min = 1 },         .{ .name = "<", .min = 1 },       .{ .name = "&", .min = 1 },
+    .{ .name = "&&", .min = 2 },         .{ .name = "k", .min = 1 },         .{ .name = "mark", .min = 2 },    .{ .name = "retab", .min = 3 },
+    .{ .name = "left", .min = 2 },
 };
 
 fn lookup(name: []const u8) ?[]const u8 {
@@ -152,7 +154,7 @@ fn lookup(name: []const u8) ?[]const u8 {
 
 /// Runs one command line (several when separated by |).
 pub fn run(v: *Vim, line_: []const u8) anyerror!void {
-    var line = std.mem.trimLeft(u8, line_, " \t:");
+    var line = std.mem.trimStart(u8, line_, " \t:");
     if (line.len == 0) return;
     // A bar ends a command, except within :g, :normal and a pattern.
     if (!startsWithAny(line, &.{ "g/", "g!", "v/", "global", "norm", "s/" })) {
@@ -233,7 +235,7 @@ fn runOne(v: *Vim, line: []const u8) !void {
             const t = try text.dupe(gpa, b, s, e);
             defer gpa.free(t);
             var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
-            try std.fs.cwd().writeFile(.{ .sub_path = ed.absolute(&abs_buf, arg), .data = t });
+            try std.Io.Dir.cwd().writeFile(sys.io(), .{ .sub_path = ed.absolute(&abs_buf, arg), .data = t });
             return;
         }
         return save(v, if (arg.len > 0) arg else null);
@@ -362,12 +364,12 @@ fn runOne(v: *Vim, line: []const u8) !void {
     if (eql(u8, full, "redo")) return v.feed(keys.ctrlKey('r'), false, true);
     if (eql(u8, full, "cd")) {
         var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const target = if (arg.len == 0) (std.posix.getenv("HOME") orelse "/") else ed.absolute(&abs_buf, arg);
-        std.posix.chdir(target) catch {
+        const target = if (arg.len == 0) (sys.getenv("HOME") orelse "/") else ed.absolute(&abs_buf, arg);
+        sys.chdir(target) catch {
             ed.errorMsg("E344: Can't find directory", .{});
             return;
         };
-        if (std.process.getCwd(&ed.cwd)) |c| ed.cwd_len = c.len else |_| {}
+        if (sys.getcwd(&ed.cwd)) |c| ed.cwd_len = c.len else |_| {}
         ed.message("{s}", .{ed.cwd[0..ed.cwd_len]});
         return;
     }
@@ -610,7 +612,7 @@ fn substitute(v: *Vim, r: Range, args: []const u8, keep_flags: bool) !void {
     var pat: []const u8 = last_sub_pat[0..last_sub_pat_len];
     var rep: []const u8 = last_sub_rep[0..last_sub_rep_len];
     var flags: []const u8 = if (keep_flags) last_sub_flags[0..last_sub_flags_len] else "";
-    var a = std.mem.trimLeft(u8, args, " ");
+    var a = std.mem.trimStart(u8, args, " ");
     if (a.len > 0 and !std.ascii.isAlphanumeric(a[0]) and a[0] != '\\' and a[0] != '"' and a[0] != '|' and a[0] != '&') {
         const d = a[0];
         var i: usize = 1;
@@ -797,7 +799,7 @@ fn expand(out: *std.ArrayList(u8), rep: []const u8, t: []const u8, re: *const se
 fn global(v: *Vim, r_: Range, args: []const u8, invert: bool) !void {
     const ed = v.ed;
     const b = v.buf();
-    var a = std.mem.trimLeft(u8, args, " ");
+    var a = std.mem.trimStart(u8, args, " ");
     if (a.len == 0) return;
     const d = a[0];
     var i: usize = 1;
@@ -967,11 +969,11 @@ fn eqAny(s: []const u8, xs: []const []const u8) bool {
 
 fn boolOpt(o: *ed_mod.Options, name: []const u8) ?*bool {
     const map = .{
-        .{ "number", "nu", "number" },           .{ "relativenumber", "rnu", "relativenumber" }, .{ "ignorecase", "ic", "ignorecase" },
-        .{ "smartcase", "scs", "smartcase" },    .{ "hlsearch", "hls", "hlsearch" },             .{ "incsearch", "is", "incsearch" },
-        .{ "expandtab", "et", "expandtab" },     .{ "autoindent", "ai", "autoindent" },          .{ "cursorline", "cul", "cursorline" },
-        .{ "list", "list", "list" },             .{ "parinfer", "pi", "parinfer" },              .{ "clipboard", "cb", "clipboard" },
-        .{ "wrapscan", "ws", "wrapscan" },       .{ "signcolumn", "scl", "signcolumn" },           .{ "wrap", "wrap", "wrap" },
+        .{ "number", "nu", "number" },        .{ "relativenumber", "rnu", "relativenumber" }, .{ "ignorecase", "ic", "ignorecase" },
+        .{ "smartcase", "scs", "smartcase" }, .{ "hlsearch", "hls", "hlsearch" },             .{ "incsearch", "is", "incsearch" },
+        .{ "expandtab", "et", "expandtab" },  .{ "autoindent", "ai", "autoindent" },          .{ "cursorline", "cul", "cursorline" },
+        .{ "list", "list", "list" },          .{ "parinfer", "pi", "parinfer" },              .{ "clipboard", "cb", "clipboard" },
+        .{ "wrapscan", "ws", "wrapscan" },    .{ "signcolumn", "scl", "signcolumn" },         .{ "wrap", "wrap", "wrap" },
     };
     inline for (map) |m| {
         if (std.mem.eql(u8, name, m[0]) or std.mem.eql(u8, name, m[1])) return &@field(o, m[2]);
@@ -1032,12 +1034,12 @@ fn readCmd(v: *Vim, r: Range, arg: []const u8) !void {
     const b = v.buf();
     var data: []u8 = undefined;
     if (arg.len > 0 and arg[0] == '!') {
-        const res = try std.process.Child.run(.{ .allocator = gpa, .argv = &.{ "sh", "-c", arg[1..] } });
+        const res = try std.process.run(gpa, sys.threadedIo(), .{ .argv = &.{ "sh", "-c", arg[1..] } });
         gpa.free(res.stderr);
         data = res.stdout;
     } else {
         var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
-        data = try std.fs.cwd().readFileAlloc(gpa, v.ed.absolute(&abs_buf, arg), 1 << 30);
+        data = try std.Io.Dir.cwd().readFileAlloc(sys.io(), v.ed.absolute(&abs_buf, arg), gpa, .limited(1 << 30));
     }
     defer gpa.free(data);
     if (data.len == 0) return;
@@ -1058,13 +1060,13 @@ pub fn complete(v: *Vim) !void {
         const base = word[dir_part.len..];
         var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
         const dpath = if (dir_part.len == 0) "." else v.ed.absolute(&abs_buf, dir_part);
-        var d = std.fs.cwd().openDir(dpath, .{ .iterate = true }) catch return;
-        defer d.close();
+        var d = std.Io.Dir.cwd().openDir(sys.io(), dpath, .{ .iterate = true }) catch return;
+        defer d.close(sys.io());
         var it = d.iterate();
         var best: ?[]u8 = null;
         defer if (best) |x| gpa.free(x);
         var is_dir = false;
-        while (try it.next()) |e| {
+        while (try it.next(sys.io())) |e| {
             if (!std.mem.startsWith(u8, e.name, base)) continue;
             if (base.len == 0 and e.name[0] == '.') continue;
             if (best == null or std.mem.lessThan(u8, e.name, best.?)) {

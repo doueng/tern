@@ -12,7 +12,6 @@
              (gnu packages pcre)
              (gnu packages sqlite)
              (gnu packages compression)
-             (gnu packages zig)
              (ice-9 match))
 
 (define %source-dir (dirname (current-filename)))
@@ -25,6 +24,9 @@
            ((getenv "FASTBB_DIR") => identity)
            (else (string-append (dirname %source-dir) "/fastbb"))))))
 
+;; Zig 0.17.1, which Guix does not package yet: fastbb's zig.scm.
+(define zig-0.17 (load (string-append %fastbb-dir "/zig.scm")))
+
 (define (source-file? file stat)
   (not (member (basename file) '(".zig-cache" "zig-out" "build" "rel" "deps" "results" ".jj" ".git" "notes" "local.env"))))
 
@@ -36,7 +38,7 @@
     (build-system zig-build-system)
     (arguments
      (list
-      #:zig zig-0.15
+      #:zig zig-0.17
       #:zig-build-target "aarch64-linux-musl"
       #:zig-release-type "safe"
       #:install-source? #f

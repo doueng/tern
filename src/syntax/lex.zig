@@ -373,7 +373,7 @@ fn parenClass(depth: u8) Class {
 }
 
 fn markdown(s: []const u8, start_state: State, cls: []Class) State {
-    if (std.mem.startsWith(u8, std.mem.trimLeft(u8, s, " "), "```")) {
+    if (std.mem.startsWith(u8, std.mem.trimStart(u8, s, " "), "```")) {
         @memset(cls[0..s.len], .code);
         return if (start_state == st_fence) st_normal else st_fence;
     }

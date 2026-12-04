@@ -7,6 +7,7 @@
 //! own files (TERN_ORG_FILES). Also the colours (lex.zig calls colour)
 //! and the line ranges a fold hides.
 const std = @import("std");
+const sys = @import("../sys.zig");
 const lex = @import("lex.zig");
 const ed_mod = @import("../editor.zig");
 const Lang = ed_mod.Lang;
@@ -214,7 +215,7 @@ fn parseHeading(s: []const u8, lv: u32) Line {
     return l;
 }
 
-const stars = "*" ** 256;
+const stars: [256]u8 = @splat('*');
 
 pub fn print(l: Line, w: anytype) !void {
     if (l.kind == .heading) {
@@ -429,7 +430,7 @@ pub fn alignTable(a: std.mem.Allocator, rows: []const []const u8) ![][]u8 {
 }
 
 fn isRule(r: []const u8) bool {
-    const t = std.mem.trimLeft(u8, r, " \t");
+    const t = std.mem.trimStart(u8, r, " \t");
     return t.len > 1 and t[0] == '|' and t[1] == '-';
 }
 
@@ -437,7 +438,7 @@ fn isRule(r: []const u8) bool {
 // block_base + 8 * the block's language + that language's own lexer state.
 
 pub const block_base: lex.State = 8;
-const lang_count = @typeInfo(Lang).@"enum".fields.len;
+const lang_count = @typeInfo(Lang).@"enum".field_names.len;
 /// A comment block: shown as a comment, not lexed.
 const comment_slot = lang_count;
 
@@ -447,13 +448,14 @@ fn blockState(slot: usize, inner: lex.State) lex.State {
 
 pub fn srcLang(name: []const u8) Lang {
     const map = .{
-        .{ "clojure", Lang.clojure }, .{ "clj", Lang.clojure },  .{ "clojurescript", Lang.clojure }, .{ "cljs", Lang.clojure }, .{ "edn", Lang.clojure },
-        .{ "bb", Lang.clojure },      .{ "emacs-lisp", Lang.elisp }, .{ "elisp", Lang.elisp },     .{ "scheme", Lang.scheme },   .{ "guile", Lang.scheme },
-        .{ "sh", Lang.sh },           .{ "bash", Lang.sh },       .{ "shell", Lang.sh },          .{ "fish", Lang.sh },         .{ "zsh", Lang.sh },
-        .{ "python", Lang.python },   .{ "py", Lang.python },     .{ "go", Lang.go },             .{ "js", Lang.js },           .{ "javascript", Lang.js },
-        .{ "ts", Lang.js },           .{ "typescript", Lang.js }, .{ "zig", Lang.zig },           .{ "c", Lang.c },             .{ "cpp", Lang.c },
-        .{ "nix", Lang.nix },         .{ "json", Lang.json },     .{ "quint", Lang.quint },       .{ "html", Lang.html },       .{ "css", Lang.css },
-        .{ "toml", Lang.toml },       .{ "yaml", Lang.yaml },     .{ "yml", Lang.yaml },          .{ "markdown", Lang.markdown }, .{ "md", Lang.markdown }, .{ "rust", Lang.rust }, .{ "rs", Lang.rust },
+        .{ "clojure", Lang.clojure }, .{ "clj", Lang.clojure },      .{ "clojurescript", Lang.clojure }, .{ "cljs", Lang.clojure },      .{ "edn", Lang.clojure },
+        .{ "bb", Lang.clojure },      .{ "emacs-lisp", Lang.elisp }, .{ "elisp", Lang.elisp },           .{ "scheme", Lang.scheme },     .{ "guile", Lang.scheme },
+        .{ "sh", Lang.sh },           .{ "bash", Lang.sh },          .{ "shell", Lang.sh },              .{ "fish", Lang.sh },           .{ "zsh", Lang.sh },
+        .{ "python", Lang.python },   .{ "py", Lang.python },        .{ "go", Lang.go },                 .{ "js", Lang.js },             .{ "javascript", Lang.js },
+        .{ "ts", Lang.js },           .{ "typescript", Lang.js },    .{ "zig", Lang.zig },               .{ "c", Lang.c },               .{ "cpp", Lang.c },
+        .{ "nix", Lang.nix },         .{ "json", Lang.json },        .{ "quint", Lang.quint },           .{ "html", Lang.html },         .{ "css", Lang.css },
+        .{ "toml", Lang.toml },       .{ "yaml", Lang.yaml },        .{ "yml", Lang.yaml },              .{ "markdown", Lang.markdown }, .{ "md", Lang.markdown },
+        .{ "rust", Lang.rust },       .{ "rs", Lang.rust },
     };
     inline for (map) |m| if (std.ascii.eqlIgnoreCase(name, m[0])) return m[1];
     return .text;
@@ -474,9 +476,9 @@ fn openBlock(l: Line) lex.State {
     if (std.ascii.eqlIgnoreCase(bn.name, "src")) {
         const e = std.mem.indexOfAny(u8, bn.params, " \t") orelse bn.params.len;
         const lang = srcLang(bn.params[0..e]);
-        return blockState(@intFromEnum(if (lang == .org) Lang.text else lang), 0);
+        return blockState(@backingInt(if (lang == .org) Lang.text else lang), 0);
     }
-    return blockState(@intFromEnum(Lang.text), 0);
+    return blockState(@backingInt(Lang.text), 0);
 }
 
 fn levelClass(lv: u32) lex.Class {
@@ -542,7 +544,7 @@ pub fn colour(s: []const u8, st: lex.State, cls: []lex.Class) lex.State {
             @memset(cls[0..s.len], .comment);
             return st;
         }
-        const lang: Lang = @enumFromInt(slot);
+        const lang: Lang = @fromBackingInt(@intCast(slot));
         if (lang == .text) {
             @memset(cls[0..s.len], .code);
             return st;
@@ -701,7 +703,7 @@ pub fn concealLinks(s: []const u8, mask: []u8) void {
 
 test "org conceals link markup" {
     const s = "a [[https://x.org][desc]] b [[t]]";
-    var mask = [_]u8{0} ** s.len;
+    var mask: [s.len]u8 = @splat(0);
     concealLinks(s, &mask);
     var shown: std.ArrayList(u8) = .empty;
     defer shown.deinit(testing.allocator);
@@ -990,11 +992,10 @@ test "org round trip: your own files" {
 
 fn personsFiles(a: std.mem.Allocator, v: []const u8) !void {
     const aligned = std.mem.eql(u8, v, "TERN_ORG_ALIGNED");
-    const list = std.process.getEnvVarOwned(a, v) catch return;
-    defer a.free(list);
+    const list = sys.getenv(v) orelse return;
     var it = std.mem.tokenizeScalar(u8, list, ':');
     while (it.next()) |path| {
-        const data = std.fs.cwd().readFileAlloc(a, path, 64 << 20) catch continue;
+        const data = std.Io.Dir.cwd().readFileAlloc(sys.io(), path, a, .limited(64 << 20)) catch continue;
         defer a.free(data);
         var table: std.ArrayList([]const u8) = .empty;
         defer table.deinit(a);

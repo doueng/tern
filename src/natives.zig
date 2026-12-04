@@ -3,6 +3,7 @@
 //! crosses as an integer handle, never a pointer. The editor is one static value, so the collector, which scans the
 //! binary's writable segments, needs no roots declared for it.
 const std = @import("std");
+const sys = @import("sys.zig");
 const fastbb = @import("fastbb");
 const api = fastbb.api;
 const Value = api.value.Value;
@@ -346,14 +347,14 @@ fn bufInfo(h: ed_mod.Handle) E!Value {
     const s = ed.slot(h) orelse return .nil;
     const b = s.buf orelse return .nil;
     return api.coll.mapFromKvs(&.{
-        try api.ns.kw("handle"), fixV(h.int()),
-        try api.ns.kw("name"),   try strV(ed.bufName(h)),
-        try api.ns.kw("path"),   if (b.path) |p| try strV(p) else .nil,
-        try api.ns.kw("lang"),   try api.ns.kw(@tagName(s.lang)),
-        try api.ns.kw("dirty"),  Value.bool_(b.dirty()),
-        try api.ns.kw("scratch"), Value.bool_(s.scratch),
+        try api.ns.kw("handle"),       fixV(h.int()),
+        try api.ns.kw("name"),         try strV(ed.bufName(h)),
+        try api.ns.kw("path"),         if (b.path) |p| try strV(p) else .nil,
+        try api.ns.kw("lang"),         try api.ns.kw(@tagName(s.lang)),
+        try api.ns.kw("dirty"),        Value.bool_(b.dirty()),
+        try api.ns.kw("scratch"),      Value.bool_(s.scratch),
         try api.ns.kw("line-numbers"), try api.ns.kw(lineNumbers(ed.numbers(s))),
-        try api.ns.kw("wrap"), Value.bool_(ed.wraps(s)),
+        try api.ns.kw("wrap"),         Value.bool_(ed.wraps(s)),
     }, false);
 }
 
@@ -499,7 +500,7 @@ fn statusExtra(args: []Value) E!Value {
 fn setFace(args: []Value) E!Value {
     try arity(args, 2, "set-face!");
     const f = draw.faceByName(try bytes(args[0], "set-face!")) orelse return fail("no face {s}", .{args[0].as(api.value.Str).bytes()});
-    draw.faces[@intFromEnum(f)] = @intCast(try uint(args[1], "set-face!") & 0xffffff);
+    draw.faces[@backingInt(f)] = @intCast(try uint(args[1], "set-face!") & 0xffffff);
     draw.invalidate();
     return .nil;
 }
@@ -726,10 +727,10 @@ fn selectWindow(args: []Value) E!Value {
 fn setLang(args: []Value) E!Value {
     try arity(args, 1, "set-lang!");
     const name = try bytes(args[0], "set-lang!");
-    inline for (@typeInfo(ed_mod.Lang).@"enum".fields) |f| {
-        if (std.mem.eql(u8, f.name, name)) {
+    inline for (@typeInfo(ed_mod.Lang).@"enum".field_names, @typeInfo(ed_mod.Lang).@"enum".field_values) |f_name, f_value| {
+        if (std.mem.eql(u8, f_name, name)) {
             const s = ed.curSlot();
-            s.lang = @enumFromInt(f.value);
+            s.lang = @fromBackingInt(@intCast(f_value));
             s.lex_valid = 0;
             s.lex_edits = std.math.maxInt(u64);
             return .nil;
@@ -756,7 +757,7 @@ fn diagsAt(args: []Value) E!Value {
 fn deadline(args: []Value) E!Value {
     try arity(args, 1, "deadline!");
     const ms = try int(args[0], "deadline!");
-    api.fiber.deadline_ms = if (ms <= 0) 0 else std.time.milliTimestamp() + ms;
+    api.fiber.deadline_ms = if (ms <= 0) 0 else sys.milliTimestamp() + ms;
     return .nil;
 }
 
@@ -795,16 +796,16 @@ fn execBang(args: []Value) E!Value {
     for (0..n) |i| {
         const s = api.coll.vecNth(v, @intCast(i));
         if (!s.is(.string)) return fail("exec!: argv must hold strings", .{});
-        argv[i] = (a.dupeZ(u8, s.as(api.value.Str).bytes()) catch return api.err.outOfMemory()).ptr;
+        argv[i] = (a.dupeSentinel(u8, s.as(api.value.Str).bytes(), 0) catch return api.err.outOfMemory()).ptr;
     }
-    const path_z = a.dupeZ(u8, path) catch return api.err.outOfMemory();
-    std.posix.accessZ(path_z, std.posix.X_OK) catch return fail("exec!: {s} is not executable", .{path});
+    const path_z = a.dupeSentinel(u8, path, 0) catch return api.err.outOfMemory();
+    sys.accessZ(path_z, std.posix.X_OK) catch return fail("exec!: {s} is not executable", .{path});
     const was = in_terminal;
     if (in_terminal) term.leave();
     in_terminal = false;
     // CLOSE_RANGE_CLOEXEC (4): mark, not close, so a failed exec loses nothing.
     _ = std.os.linux.syscall3(.close_range, 3, std.math.maxInt(u32), 4);
-    const err = std.posix.execveZ(path_z, argv, @ptrCast(std.c.environ));
+    const err = sys.execveZ(path_z, argv, @ptrCast(std.c.environ));
     if (was) {
         term.enter() catch {};
         in_terminal = true;
@@ -852,10 +853,10 @@ fn setRegister(args: []Value) E!Value {
 fn option(args: []Value) E!Value {
     try arity(args, 1, "option");
     const name = try bytes(args[0], "option");
-    inline for (@typeInfo(ed_mod.Options).@"struct".fields) |f| {
-        if (std.mem.eql(u8, f.name, name)) {
-            const x = @field(ed.opts, f.name);
-            return if (f.type == bool) Value.bool_(x) else fixV(x);
+    inline for (@typeInfo(ed_mod.Options).@"struct".field_names, @typeInfo(ed_mod.Options).@"struct".field_types) |f_name, f_type| {
+        if (std.mem.eql(u8, f_name, name)) {
+            const x = @field(ed.opts, f_name);
+            return if (f_type == bool) Value.bool_(x) else fixV(x);
         }
     }
     return .nil;
@@ -1010,7 +1011,7 @@ fn foldList(args: []Value) E!Value {
     const vs = gpa.alloc(Value, b.folds.items.len) catch return api.err.outOfMemory();
     defer gpa.free(vs);
     for (b.folds.items, 0..) |f, i| {
-        const kind: org.FoldKind = @enumFromInt(f.kind);
+        const kind: org.FoldKind = @fromBackingInt(@intCast(f.kind));
         vs[i] = try api.coll.vectorFrom(&.{ fixV(text.lineOf(b, @min(f.pos, b.len()))), try strV(@tagName(kind)) });
     }
     return api.coll.vectorFrom(vs);

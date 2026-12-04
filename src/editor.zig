@@ -2,6 +2,7 @@
 //! generational handles, the window layout, registers,
 //! options and the message line. One thread writes all of it.
 const std = @import("std");
+const sys = @import("sys.zig");
 const assert = std.debug.assert;
 const piece = @import("core/piece.zig");
 const Buffer = @import("core/buffer.zig").Buffer;
@@ -199,12 +200,12 @@ pub const Popup = struct {
 
 pub const Editor = struct {
     pool: piece.Pool = .{},
-    bufs: [bufs_max]BufSlot = [_]BufSlot{.{}} ** bufs_max,
-    wins: [wins_max]Window = [_]Window{.{}} ** wins_max,
-    layout: [wins_max * 2]LayoutNode = [_]LayoutNode{.{}} ** (wins_max * 2),
+    bufs: [bufs_max]BufSlot = @splat(.{}),
+    wins: [wins_max]Window = @splat(.{}),
+    layout: [wins_max * 2]LayoutNode = @splat(.{}),
     layout_root: u16 = 0,
     cur: u16 = 0,
-    regs: [64]Reg = [_]Reg{.{}} ** 64,
+    regs: [64]Reg = @splat(.{}),
     opts: Options = .{},
     msg: [512]u8 = undefined,
     msg_len: usize = 0,
@@ -238,7 +239,7 @@ pub const Editor = struct {
         ed.cur = 0;
         const sc = try ed.scratch("*scratch*", "");
         ed.wins[0].buf = sc;
-        if (std.process.getCwd(&ed.cwd)) |c| ed.cwd_len = c.len else |_| {}
+        if (sys.getcwd(&ed.cwd)) |c| ed.cwd_len = c.len else |_| {}
     }
 
     pub fn message(ed: *Editor, comptime fmt: []const u8, args: anytype) void {
@@ -318,7 +319,7 @@ pub const Editor = struct {
     pub fn absolute(ed: *Editor, out: []u8, path: []const u8) []const u8 {
         if (path.len > 0 and path[0] == '/') return path;
         if (path.len > 1 and path[0] == '~' and path[1] == '/') {
-            const home = std.posix.getenv("HOME") orelse "/";
+            const home = sys.getenv("HOME") orelse "/";
             return std.fmt.bufPrint(out, "{s}{s}", .{ home, path[1..] }) catch path;
         }
         const r = std.fmt.bufPrint(out, "{s}/{s}", .{ ed.cwd[0..ed.cwd_len], path }) catch return path;
@@ -420,7 +421,7 @@ pub const Editor = struct {
         s.hidden.clearRetainingCapacity();
         for (b.folds.items) |f| {
             const l = text.lineOf(b, @min(f.pos, b.len()));
-            if (org.foldRange(b, l, @enumFromInt(f.kind))) |r| s.hidden.append(gpa, r) catch break;
+            if (org.foldRange(b, l, @fromBackingInt(@intCast(f.kind)))) |r| s.hidden.append(gpa, r) catch break;
         }
         fold.normalize(&s.hidden);
         s.hidden_key = .{ b.edits, b.fold_gen };
@@ -434,7 +435,7 @@ pub const Editor = struct {
         if (l > text.lastLine(b)) return false;
         _ = ed.foldOpen(h, l);
         if (org.foldRange(b, l, kind) == null) return false;
-        try b.folds.append(gpa, .{ .pos = text.start(b, l), .kind = @intFromEnum(kind) });
+        try b.folds.append(gpa, .{ .pos = text.start(b, l), .kind = @backingInt(kind) });
         b.fold_gen += 1;
         return true;
     }
@@ -463,7 +464,7 @@ pub const Editor = struct {
         var kept: usize = 0;
         for (b.folds.items) |f| {
             const fl = text.lineOf(b, @min(f.pos, b.len()));
-            if (org.foldRange(b, fl, @enumFromInt(f.kind))) |r| if (r.a <= l and l <= r.z) continue;
+            if (org.foldRange(b, fl, @fromBackingInt(@intCast(f.kind)))) |r| if (r.a <= l and l <= r.z) continue;
             b.folds.items[kept] = f;
             kept += 1;
         }

@@ -3,6 +3,7 @@
 //! error's name and position, tab stops and paren trails, then the
 //! idempotence and cross-mode checks.
 const std = @import("std");
+const sys = @import("../sys.zig");
 const parinfer = @import("parinfer.zig");
 const NULL = parinfer.NULL;
 
@@ -131,7 +132,7 @@ fn runFile(comptime file: []const u8, mode: parinfer.Mode) !void {
             }
         }
     }
-    if (std.posix.getenv("PARINFER_VERBOSE") != null) std.debug.print("parinfer {s}: {d} cases, {d} failed\n", .{ @tagName(mode), cases.len, failed });
+    if (sys.getenv("PARINFER_VERBOSE") != null) std.debug.print("parinfer {s}: {d} cases, {d} failed\n", .{ @tagName(mode), cases.len, failed });
     try std.testing.expectEqual(@as(usize, 0), failed);
 }
 

@@ -5,6 +5,7 @@
 //! or one Vim command does. A version is a root; undo moves to the parent
 //! and redo to the child visited last, so no branch is ever lost.
 const std = @import("std");
+const sys = @import("../sys.zig");
 const assert = std.debug.assert;
 const piece = @import("piece.zig");
 const Node = piece.Node;
@@ -51,7 +52,7 @@ pub const Buffer = struct {
     pending_cursor: [2]u64 = .{ 0, 0 },
     saved_root: *Node,
     path: ?[]u8 = null,
-    marks: [marks_max]Mark = [_]Mark{.{}} ** marks_max,
+    marks: [marks_max]Mark = @splat(.{}),
     /// Counts every edit, so views and lexers know what changed.
     edits: u64 = 0,
     /// The lowest line changed since the lexer last caught up.
@@ -83,7 +84,7 @@ pub const Buffer = struct {
         b.* = .{ .pool = pool, .store = try piece.Store.init(bytes, owned), .root = undefined, .saved_root = undefined };
         b.root = try b.tree().fromOriginal();
         b.saved_root = pool.retain(b.root);
-        try b.versions.append(gpa, .{ .root = pool.retain(b.root), .parent = none, .at = 0, .seq = 0, .time_ms = std.time.milliTimestamp() });
+        try b.versions.append(gpa, .{ .root = pool.retain(b.root), .parent = none, .at = 0, .seq = 0, .time_ms = sys.milliTimestamp() });
         return b;
     }
 
@@ -93,24 +94,24 @@ pub const Buffer = struct {
     pub fn open(pool: *piece.Pool, path: []const u8) !*Buffer {
         var mtime: i128 = 0;
         const bytes: []u8 = blk: {
-            const f = std.fs.cwd().openFile(path, .{}) catch |e| switch (e) {
+            const f = std.Io.Dir.cwd().openFile(sys.io(), path, .{}) catch |e| switch (e) {
                 error.FileNotFound => break :blk &.{},
                 else => return e,
             };
-            defer f.close();
-            const st = try f.stat();
+            defer f.close(sys.io());
+            const st = try f.stat(sys.io());
             if (st.size > file_bytes_max) return error.FileTooBig;
-            mtime = st.mtime;
+            mtime = st.mtime.toNanoseconds();
             // A big file is mapped, not copied: its pages come from the
             // page cache as the piece tree's original block (zero copy).
             // Small files are read, so a file truncated in place under us
             // cannot fault.
             if (st.size >= mmap_min_bytes) {
-                const m = try std.posix.mmap(null, st.size, std.posix.PROT.READ, .{ .TYPE = .PRIVATE }, f.handle, 0);
+                const m = try std.posix.mmap(null, st.size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, f.handle, 0);
                 break :blk @constCast(m[0..st.size]);
             }
             const buf = try gpa.alloc(u8, st.size);
-            const n = try f.preadAll(buf, 0);
+            const n = try f.readPositionalAll(sys.io(), buf, 0);
             break :blk buf[0..n];
         };
         const b = try initBytes(pool, bytes, bytes.len > 0);
@@ -238,7 +239,7 @@ pub const Buffer = struct {
         if (b.root == b.versions.items[b.head].root) return;
         if (b.versions.items.len >= versions_max) return error.HistoryFull;
         const idx: u32 = @intCast(b.versions.items.len);
-        try b.versions.append(gpa, .{ .root = b.pool.retain(b.root), .parent = b.head, .at = at, .cursor_line = b.pending_cursor[0], .cursor_col = b.pending_cursor[1], .seq = idx, .time_ms = std.time.milliTimestamp() });
+        try b.versions.append(gpa, .{ .root = b.pool.retain(b.root), .parent = b.head, .at = at, .cursor_line = b.pending_cursor[0], .cursor_col = b.pending_cursor[1], .seq = idx, .time_ms = sys.milliTimestamp() });
         b.versions.items[b.head].redo = idx;
         b.head = idx;
     }
@@ -295,20 +296,20 @@ pub const Buffer = struct {
         const path = path_opt orelse b.path orelse return error.NoFileName;
         var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
         const tmp = try std.fmt.bufPrint(&tmp_buf, "{s}.tern-save~", .{path});
-        const mode: std.fs.File.Mode = blk: {
-            const st = std.fs.cwd().statFile(path) catch break :blk 0o644;
-            break :blk st.mode & 0o7777;
+        const perm: std.Io.File.Permissions = blk: {
+            const st = std.Io.Dir.cwd().statFile(sys.io(), path, .{}) catch break :blk .fromMode(0o644);
+            break :blk .fromMode(st.permissions.toMode() & 0o7777);
         };
         {
-            const f = try std.fs.cwd().createFile(tmp, .{ .mode = mode });
-            defer f.close();
+            const f = try std.Io.Dir.cwd().createFile(sys.io(), tmp, .{ .permissions = perm });
+            defer f.close(sys.io());
             const W = struct {
-                f: std.fs.File,
+                f: std.Io.File,
                 iov: [64]std.posix.iovec_const = undefined,
                 n: usize = 0,
                 fn flush(w: *@This()) !void {
                     if (w.n == 0) return;
-                    try w.f.writevAll(w.iov[0..w.n]);
+                    try sys.writevAll(w.f.handle, w.iov[0..w.n]);
                     w.n = 0;
                 }
                 fn add(w: *@This(), s: []const u8) !void {
@@ -324,9 +325,9 @@ pub const Buffer = struct {
             const n = b.len();
             if (n > 0 and b.byteAt(n - 1) != '\n') try w.add("\n");
             try w.flush();
-            try f.sync();
+            try f.sync(sys.io());
         }
-        try std.fs.cwd().rename(tmp, path);
+        try std.Io.Dir.rename(.cwd(), tmp, .cwd(), path, sys.io());
         if (path_opt) |p| {
             if (b.path) |old| gpa.free(old);
             b.path = try gpa.dupe(u8, p);
@@ -335,8 +336,8 @@ pub const Buffer = struct {
         // later root and compare equal by accident.
         b.pool.release(b.saved_root);
         b.saved_root = b.pool.retain(b.root);
-        const st = std.fs.cwd().statFile(path) catch return;
-        b.mtime_ns = st.mtime;
+        const st = std.Io.Dir.cwd().statFile(sys.io(), path, .{}) catch return;
+        b.mtime_ns = st.mtime.toNanoseconds();
     }
 
     /// The whole text, for tests and the language-server edge only.
@@ -395,15 +396,15 @@ test "save writes the pieces and renames" {
     var dir = testing.tmpDir(.{});
     defer dir.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dpath = try dir.dir.realpath(".", &path_buf);
+    const dpath = path_buf[0..try dir.dir.realPath(sys.io(), &path_buf)];
     var fbuf: [std.fs.max_path_bytes]u8 = undefined;
     const fpath = try std.fmt.bufPrint(&fbuf, "{s}/f.txt", .{dpath});
-    try dir.dir.writeFile(.{ .sub_path = "f.txt", .data = "one\ntwo\n" });
+    try dir.dir.writeFile(sys.io(), .{ .sub_path = "f.txt", .data = "one\ntwo\n" });
     const b = try Buffer.open(&pool, fpath);
     defer b.deinit();
     try b.insert(4, "1.5\n");
     try b.save(null);
-    const got = try dir.dir.readFileAlloc(testing.allocator, "f.txt", 100);
+    const got = try dir.dir.readFileAlloc(sys.io(), "f.txt", testing.allocator, .limited(100));
     defer testing.allocator.free(got);
     try testing.expectEqualStrings("one\n1.5\ntwo\n", got);
     try testing.expect(!b.dirty());

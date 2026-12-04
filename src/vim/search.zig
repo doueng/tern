@@ -4,11 +4,7 @@
 const std = @import("std");
 const text = @import("../core/text.zig");
 const Buffer = @import("../core/buffer.zig").Buffer;
-pub const c = @cImport({
-    @cDefine("PCRE2_CODE_UNIT_WIDTH", "8");
-    @cDefine("PCRE2_STATIC", "1");
-    @cInclude("pcre2.h");
-});
+pub const c = @import("pcre2_c");
 
 const gpa = std.heap.page_allocator;
 
@@ -36,7 +32,7 @@ pub fn translate(src: []const u8, out: *std.ArrayList(u8), icase: *?bool) !void 
                 'S' => try out.appendSlice(gpa, "[^ \\t]"),
                 'd' => try out.appendSlice(gpa, "[0-9]"),
                 'D' => try out.appendSlice(gpa, "[^0-9]"),
-                '(' , ')', '|', '+', '?', '{', '}' => if (very) {
+                '(', ')', '|', '+', '?', '{', '}' => if (very) {
                     try out.append(gpa, '\\');
                     try out.append(gpa, n);
                 } else try out.append(gpa, n),

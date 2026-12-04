@@ -22,7 +22,8 @@
 #   QUINT_SRC=DIR                quint.checks' source: runs specs/quint
 #   PARINFER_BB=FILE             parinfer.bb: checks Lisp files are stable
 # A gate whose tool is not named says SKIPPED instead of failing.
-# Zig 0.15: ZIG=path, else through guix shell when Guix is there, else zig.
+# Zig 0.17.1: ZIG=path, else through guix shell with fastbb's zig.scm when
+# Guix is there, else zig.
 # TERN_BIN=path tests that Tern instead of building one here, such as
 # guix build -f guix.scm's bin/tern, whose build ran the unit tests (gate 1).
 set -euo pipefail
@@ -32,7 +33,10 @@ if [ -f local.env ]; then . ./local.env; fi
 unset WAYLAND_DISPLAY
 export TERN_ORG_FILES=${TERN_ORG_FILES:-} TERN_ORG_ALIGNED=${TERN_ORG_ALIGNED:-}
 if [ -n "${ZIG:-}" ]; then zig() { "$ZIG" "$@"; }
-elif command -v guix >/dev/null; then zig() { guix shell zig@0.15 --preserve='^TERN_ORG' -- zig "$@"; }
+elif command -v guix >/dev/null; then
+  fastbb_dir=$(if [ -e deps/fastbb ]; then echo deps/fastbb; else echo "${FASTBB_DIR:-../fastbb}"; fi)
+  zig_scm=$(realpath "$fastbb_dir/zig.scm")
+  zig() { guix shell -e "(load \"$zig_scm\")" --preserve='^TERN_ORG' -- zig "$@"; }
 fi
 
 echo "org round trip over $(echo "$TERN_ORG_FILES" | tr ':' '\n' | grep -c . || true) of your own Org files (TERN_ORG_FILES)"

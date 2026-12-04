@@ -8,8 +8,8 @@ how to use it and how it works.
 
 ## Install
 
-Tern runs on Linux on 64-bit ARM (aarch64) for now. It needs Zig 0.15.2
-and [fastbb](https://github.com/doueng/fastbb), the Clojure runtime it
+Tern runs on Linux on 64-bit ARM (aarch64) for now. It needs Zig 0.17.1
+(fastbb's zig.scm packages it for Guix) and [fastbb](https://github.com/doueng/fastbb), the Clojure runtime it
 embeds.
 
     git clone https://github.com/doueng/fastbb

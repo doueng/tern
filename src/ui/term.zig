@@ -2,6 +2,7 @@
 //! decoded into keys (CSI and SS3 sequences, Alt as an ESC prefix,
 //! bracketed paste). Output goes through one buffer written once a frame.
 const std = @import("std");
+const sys = @import("../sys.zig");
 const posix = std.posix;
 const keys = @import("../keys.zig");
 const Key = keys.Key;
@@ -21,7 +22,7 @@ pub var paste: std.ArrayList(u8) = .empty;
 
 const gpa = std.heap.page_allocator;
 
-fn onWinch(_: c_int) callconv(.c) void {
+fn onWinch(_: posix.SIG) callconv(.c) void {
     resized.store(true, .release);
 }
 
@@ -40,8 +41,8 @@ pub fn enter() !void {
     raw.lflag.ICANON = false;
     raw.lflag.IEXTEN = false;
     raw.lflag.ISIG = false;
-    raw.cc[@intFromEnum(posix.V.MIN)] = 0;
-    raw.cc[@intFromEnum(posix.V.TIME)] = 0;
+    raw.cc[@backingInt(posix.V.MIN)] = 0;
+    raw.cc[@backingInt(posix.V.TIME)] = 0;
     try posix.tcsetattr(posix.STDIN_FILENO, .FLUSH, raw);
     const act = posix.Sigaction{ .handler = .{ .handler = onWinch }, .mask = posix.sigemptyset(), .flags = 0 };
     posix.sigaction(posix.SIG.WINCH, &act, null);
@@ -79,7 +80,7 @@ pub fn print(comptime fmt: []const u8, args: anytype) void {
 pub fn flush() void {
     var at: usize = 0;
     while (at < out_len) {
-        const n = posix.write(posix.STDOUT_FILENO, out[at..out_len]) catch break;
+        const n = sys.write(posix.STDOUT_FILENO, out[at..out_len]) catch break;
         at += n;
     }
     out_len = 0;
