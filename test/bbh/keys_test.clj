@@ -4,7 +4,7 @@
 ;; insert state. From the composer they page the view above it and leave the
 ;; cursor in the composer; in a view or the Inbox's panes, that window.
 ;; Cmd+V (a bracketed paste) in a transcript goes into its composer.
-;; C-j and C-k move between a transcript and its input box (T297), in
+;; C-j and C-k move between a transcript and its input box, in
 ;; normal and insert; the box returns to insert as it was left.
 ;;   TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/bbh/keys_test.clj")'
 (require '[clojure.string :as str] '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.org] '[tern.mod.bbh :as bbh])
@@ -74,7 +74,7 @@
 (press "<escape>")
 
 ;; C-j and C-k move between a transcript and its input box, in normal and
-;; insert state (T297), for the Router and for a Worker's steer box. A
+;; insert state, for the Router and for a Worker's steer box. A
 ;; terminal sends Ctrl+j as LF, which Tern reads as C-j, not RET
 ;; (test/screen.py ctrlj and test/ctrlj_e2e.sh check that byte).
 (defn transcript-with-box [name target]

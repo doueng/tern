@@ -161,27 +161,35 @@
 ;; Windows: inside Tern first, then Rex panes and Hyprland windows at the
 ;; edge, through keyleader when it is installed.
 
-;; Insert state is the buffer's, as in evil: C-k from a box you type in
-;; leaves Insert there, and C-j back returns to Insert where you were.
+;; Insert/Replace state is the buffer's, as in evil: C-k from a box you type in
+;; leaves Insert there, and C-j back returns to the mode and cursor you left.
 (defonce left-in-insert (atom {}))
 
+(defn- prune-left-in-insert!
+  "Drop handles of closed buffers so left-in-insert stays bounded."
+  []
+  (let [live (into #{} (map :handle) (tern.core/buffers))]
+    (swap! left-in-insert (fn [m] (into {} (filter (fn [[h _]] (live h))) m)))))
+
 (defn- resume-insert!
-  "Back in Insert at the cursor this buffer had when focus left it in Insert."
+  "Back in Insert or Replace at the cursor this buffer had when focus left it."
   []
   (let [h (:handle (t/buffer))]
-    (when-let [p (get @left-in-insert h)]
+    (when-let [{:keys [cursor mode]} (get @left-in-insert h)]
       (swap! left-in-insert dissoc h)
-      (when-not (= :insert (tern.core/mode))
-        (tern.core/feed-keys "i")
-        (tern.core/set-cursor! (min p (tern.core/buf-len)))))))
+      (when-not (= mode (tern.core/mode))
+        (tern.core/feed-keys (if (= mode :replace) "R" "i"))
+        (tern.core/set-cursor! (min cursor (tern.core/buf-len)))))))
 
 (defn navigate [dir]
   (let [before (tern.core/window)
         cmd ({"left" "h" "down" "j" "up" "k" "right" "l"} dir)
-        n-before (count (tern.core/buffers))]
-    ;; <C-w> in Insert deletes a word: leave Insert first.
-    (when (#{:insert :replace} (tern.core/mode))
-      (swap! left-in-insert assoc (:handle (t/buffer)) (tern.core/cursor))
+        n-before (count (tern.core/buffers))
+        m (tern.core/mode)]
+    (prune-left-in-insert!)
+    ;; <C-w> in Insert/Replace edits the buffer: leave it first.
+    (when (#{:insert :replace} m)
+      (swap! left-in-insert assoc (:handle (t/buffer)) {:cursor (tern.core/cursor) :mode m})
       (tern.core/feed-keys "<Esc>"))
     (tern.core/feed-keys (str "<C-w>" cmd))
     (resume-insert!)
@@ -256,6 +264,10 @@
 
 (defn- buffer-changed! []
   (let [b (t/buffer)]
+    ;; If focus reached this buffer in Normal mode by any path other than
+    ;; navigate (e.g. :b, o, <C-w>w), drop any stale saved insert state.
+    (when (= :normal (tern.core/mode))
+      (swap! left-in-insert dissoc (:handle b)))
     (when (not= (:handle b) @last-buffer)
       (reset! last-buffer (:handle b))
       (when (:path b)
