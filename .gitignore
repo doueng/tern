@@ -1,4 +1,5 @@
-deps/
+# deps is a directory in the main checkout and a symlink to it in workspaces
+/deps
 build/
 rel/
 .zig-cache/

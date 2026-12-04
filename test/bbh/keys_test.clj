@@ -1,6 +1,6 @@
 
 ;; bbh's views in Tern: M-j and M-k page the view down and up, as the Emacs
-;; composer's eng/bbh-output-page-down and -up did (T283), in normal and
+;; composer's eng/bbh-output-page-down and -up did, in normal and
 ;; insert state. From the composer they page the view above it and leave the
 ;; cursor in the composer; in a view or the Inbox's panes, that window.
 ;; Cmd+V (a bracketed paste) in a transcript goes into its composer.
@@ -100,7 +100,7 @@
 (check "g ? lists M-j" (re-find #"M-j +bbh-page-down" (tern.core/text 0 (tern.core/buf-len))))
 
 ;; r marks the selected thread read, through bbh's read! (the :thread-read
-;; event), from the thread list and from the thread under it (T302).
+;; event), from the thread list and from the thread under it.
 (def reads (atom []))
 (def real-pane bbh/pane)
 (alter-var-root #'bbh/pane (fn [f] (fn [s] (if (= 'read! s) (fn [ids read] (swap! reads conj [ids read])) (f s)))))

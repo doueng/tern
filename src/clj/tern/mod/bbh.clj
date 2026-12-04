@@ -946,7 +946,7 @@
 (defcommand bbh-say "Say something to bbh's Router (name a thread as T12 to aim it)." []
   (compose! {:kind :say :to :router}))
 
-;;; The popup (T298): Cmd+I, anywhere, opens a small window on Tern with
+;;; The popup: Cmd+I, anywhere, opens a small window on Tern with
 ;;; TERN_BBH=popup, a box to write to the Router and nothing else. C-n, or
 ;;; RET in Normal state, sends it as [popup] and closes; ESC in Normal state
 ;;; or C-c C-c closes and keeps the draft for next time; C-c C-k discards.

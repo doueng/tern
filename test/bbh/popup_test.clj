@@ -1,5 +1,5 @@
 
-;; The popup (T298), Cmd+I's window to write to bbh's Router: Tern on
+;; The popup, Cmd+I's window to write to bbh's Router: Tern on
 ;; TERN_BBH=popup opens the box as the whole window, in insert, with the last
 ;; draft. RET breaks a line in insert and sends in normal; C-n sends from
 ;; either; ESC leaves insert, then closes and keeps the draft; C-c C-k
