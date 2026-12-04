@@ -88,18 +88,21 @@
     (reset! t/tip false)
     (tern.core/popup! nil [] nil false))
   (let [m (tern.core/mode)
+        b0 (:handle (t/buffer))
         ours? (or (seq @pending)
                   (#{:insert :replace} m)
                   (and (#{:normal :visual :visual_line :visual_block} m) (= :idle (tern.core/state))))]
     (if-not ours?
-      (tern.core/feed k)
+      (do (tern.core/feed k)
+          (when (not= b0 (:handle (t/buffer))) (t/run-hook :after-command)))
       (let [ks (conj @pending k)
             {:keys [exact prefix?]} (lookup ks)]
         (cond
           (and exact (not prefix?)) (do (reset! pending []) (tern.core/popup! nil [] nil false) (run-target exact) (t/run-hook :after-command))
           prefix? (reset! pending ks)
           :else (do (reset! pending []) (tern.core/popup! nil [] nil false) (flush-to-engine! ks)
-                    (when (= :insert m) (t/run-hook :insert-char k))))))))
+                    (when (= :insert m) (t/run-hook :insert-char k))
+                    (when (not= b0 (:handle (t/buffer))) (t/run-hook :after-command))))))))
 
 (defn- timeout-pending!
   "A prefix waited long enough: an exact binding on it runs."

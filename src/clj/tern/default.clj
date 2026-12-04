@@ -188,9 +188,11 @@
         m (tern.core/mode)]
     (prune-left-in-insert!)
     ;; <C-w> in Insert/Replace edits the buffer: leave it first.
-    (when (#{:insert :replace} m)
-      (swap! left-in-insert assoc (:handle (t/buffer)) {:cursor (tern.core/cursor) :mode m})
-      (tern.core/feed-keys "<Esc>"))
+    ;; Leaving a buffer in Normal/Visual clears any stale saved Insert/Replace state.
+    (if (#{:insert :replace} m)
+      (do (swap! left-in-insert assoc (:handle (t/buffer)) {:cursor (tern.core/cursor) :mode m})
+          (tern.core/feed-keys "<Esc>"))
+      (swap! left-in-insert dissoc (:handle (t/buffer))))
     (tern.core/feed-keys (str "<C-w>" cmd))
     (resume-insert!)
     (when (= before (tern.core/window))
