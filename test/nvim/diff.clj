@@ -12,7 +12,8 @@
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [clojure.walk :as walk]))
 
 (def opts
   "The same options on both sides: Doom-like defaults Tern starts with."
@@ -123,7 +124,8 @@ out:close()
         ok (- n (count bad))
         out-dir "test/nvim/out"]
     (fs/create-dirs out-dir)
-    (spit (str out-dir "/mismatches.edn") (with-out-str (doseq [b bad] (prn b))))
+    (let [sort-maps (fn [x] (walk/postwalk #(if (map? %) (into (sorted-map) %) %) x))]
+      (spit (str out-dir "/mismatches.edn") (with-out-str (doseq [b bad] (prn (sort-maps b))))))
     (println (format "nvim diff: %d of %d agree (%.2f%%), seed %d; nvim %.1f s, tern %.3f s"
                      ok n (* 100.0 (/ ok n)) seed (/ (- t1 t0) 1e9) (/ (- t2 t1) 1e9)))
     (fs/delete-tree dir)
