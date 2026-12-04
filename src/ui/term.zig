@@ -156,15 +156,17 @@ pub fn next() Key {
     }
     if (b[1] == '[') return csi(b);
     if (b[1] == 'O' and b.len >= 3) {
+        // Read before consume, which shifts the following bytes into b[0..].
+        const code = b[2];
         consume(3);
-        return switch (b[2]) {
+        return switch (code) {
             'A' => keys.up,
             'B' => keys.down,
             'C' => keys.right,
             'D' => keys.left,
             'H' => keys.home,
             'F' => keys.end,
-            'P'...'S' => keys.f1 + (b[2] - 'P'),
+            'P'...'S' => keys.f1 + (code - 'P'),
             else => keys.none,
         };
     }
