@@ -237,6 +237,71 @@ test "Ctrl+j (LF) is C-j and Enter (CR) is RET; Ctrl+k and C-SPC as sent, also w
     try std.testing.expectEqualSlices(Key, &.{ keys.ctrlKey('j'), keys.enter, keys.ctrlKey('k'), keys.ctrlKey(' '), keys.ctrlKey(' '), 'x' }, ks);
 }
 
+test "property: random streams of control, UTF-8, CSI, SS3 and Alt sequences decode identically regardless of following bytes" {
+    const a = std.testing.allocator;
+    const Token = struct { bytes: []const u8, key: Key };
+    const tokens = [_]Token{
+        .{ .bytes = "\n", .key = keys.ctrlKey('j') },
+        .{ .bytes = "\r", .key = keys.enter },
+        .{ .bytes = "\x00", .key = keys.ctrlKey(' ') },
+        .{ .bytes = "\x0b", .key = keys.ctrlKey('k') },
+        .{ .bytes = "\x09", .key = keys.tab },
+        .{ .bytes = "a", .key = 'a' },
+        .{ .bytes = "Z", .key = 'Z' },
+        .{ .bytes = " ", .key = ' ' },
+        .{ .bytes = "\xc3\xa9", .key = 0xe9 }, // é
+        .{ .bytes = "\xce\xbb", .key = 0x3bb }, // λ
+        .{ .bytes = "\xe2\x82\xac", .key = 0x20ac }, // €
+        .{ .bytes = "\x1b[A", .key = keys.up },
+        .{ .bytes = "\x1b[B", .key = keys.down },
+        .{ .bytes = "\x1b[1;5C", .key = keys.right | keys.ctrl },
+        .{ .bytes = "\x1b[1;3D", .key = keys.left | keys.alt },
+        .{ .bytes = "\x1b[Z", .key = keys.tab | keys.shift },
+        .{ .bytes = "\x1b[3~", .key = keys.delete },
+        .{ .bytes = "\x1b[5~", .key = keys.page_up },
+        .{ .bytes = "\x1b[106;5u", .key = 'j' | keys.ctrl },
+        .{ .bytes = "\x1bOA", .key = keys.up },
+        .{ .bytes = "\x1bOB", .key = keys.down },
+        .{ .bytes = "\x1bOC", .key = keys.right },
+        .{ .bytes = "\x1bOD", .key = keys.left },
+        .{ .bytes = "\x1bOH", .key = keys.home },
+        .{ .bytes = "\x1bOF", .key = keys.end },
+        .{ .bytes = "\x1bOP", .key = keys.f1 },
+        .{ .bytes = "\x1bOS", .key = keys.f1 + 3 },
+        .{ .bytes = "\x1bj", .key = 'j' | keys.alt },
+        .{ .bytes = "\x1bk", .key = 'k' | keys.alt },
+    };
+    var prng = std.Random.DefaultPrng.init(0x5eed1234);
+    const rnd = prng.random();
+    for (0..200) |_| {
+        const count = rnd.intRangeAtMost(usize, 1, 35);
+        var stream: std.ArrayList(u8) = .empty;
+        defer stream.deinit(a);
+        var expected: std.ArrayList(Key) = .empty;
+        defer expected.deinit(a);
+        for (0..count) |_| {
+            const tok = tokens[rnd.uintLessThan(usize, tokens.len)];
+            try stream.appendSlice(a, tok.bytes);
+            try expected.append(a, tok.key);
+        }
+        const got = try decodeAll(stream.items, a);
+        defer a.free(got);
+        try std.testing.expectEqual(@as(usize, 0), in_len);
+        try std.testing.expectEqualSlices(Key, expected.items, got);
+    }
+    // Arbitrary byte streams (excluding bracketed-paste start \x1b[200~ which polls stdin)
+    // must always terminate and consume the entire buffer.
+    for (0..200) |_| {
+        const len = rnd.intRangeAtMost(usize, 1, 96);
+        var buf: [96]u8 = undefined;
+        rnd.bytes(buf[0..len]);
+        if (std.mem.indexOf(u8, buf[0..len], "\x1b[200~") != null) continue;
+        const got = try decodeAll(buf[0..len], a);
+        defer a.free(got);
+        try std.testing.expectEqual(@as(usize, 0), in_len);
+    }
+}
+
 fn readPaste() void {
     paste.clearRetainingCapacity();
     const end_seq = "\x1b[201~";

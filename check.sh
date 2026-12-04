@@ -59,6 +59,11 @@ cfg=$(mktemp -d)
 XDG_STATE_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/bbh/popup_test.clj")'
 rm -rf "$cfg"
 
+echo '== bbh nav+popup properties (seeded state machines for left-in-insert and popup drafts)'
+cfg=$(mktemp -d)
+XDG_STATE_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/bbh/nav_popup_property_test.clj")'
+rm -rf "$cfg"
+
 echo '== line numbers (off by default, SPC t l, M-x, t/line-numbers!)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/line_numbers.clj")'
 
