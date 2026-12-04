@@ -955,7 +955,7 @@
 (def popup-buf "*bbh popup*")
 
 (defn popup-draft-file []
-  (str (or (System/getenv "XDG_STATE_HOME") (str (System/getenv "HOME") "/.local/state")) "/bbh/popup-draft.md"))
+  (str (or (not-empty (System/getenv "XDG_STATE_HOME")) (str (System/getenv "HOME") "/.local/state")) "/bbh/popup-draft.md"))
 
 (defonce popup (atom nil)) ; {:saved text :sending bool :done bool}, while this Tern is the popup
 
@@ -981,11 +981,17 @@
        (swap! popup assoc :saved text)))))
 
 (defn- notify!
-  "A desktop notification, which Dusk shows; it outlives this Tern."
-  [summary body]
-  (try ((requiring-resolve 'babashka.process/process) {:out :discard :err :discard :in ""}
-        "notify-send" "-a" "bbh" "-t" "2500" summary body)
-       (catch Throwable _ nil)))
+  "A desktop notification, which Dusk shows; it outlives this Tern.
+  When WAIT? is true, waits briefly so closing the popup pty does not
+  SIGHUP notify-send before it reaches D-Bus."
+  ([summary body] (notify! summary body false))
+  ([summary body wait?]
+   (try
+     (let [p ((requiring-resolve 'babashka.process/process) {:out :discard :err :discard :in ""}
+              "notify-send" "-a" "bbh" "-t" "2500" summary body)]
+       (when (and wait? p) (deref p 500 nil))
+       p)
+     (catch Throwable _ nil))))
 
 (defn- popup-quit!
   "Quit. KEEP false: what the box holds is sent or discarded, so it is no
@@ -996,20 +1002,27 @@
 
 (defn popup-send!
   "Send the box to the Router as [popup], then close; a refusal keeps the
-  popup open with the text, and says why."
+  popup open with the text, and says why. If the user edited the box while
+  sending, keep the popup open with the new edits instead of discarding them."
   []
-  (let [text (str/trim (popup-text))]
+  (let [raw (popup-text)
+        text (str/trim raw)]
     (cond
       (:sending @popup) (t/message "sending...")
       (str/blank? text) (t/message "write something first")
       :else
-      (do (save-draft! (popup-text))
+      (do (save-draft! raw)
           (swap! popup assoc :sending true)
           (t/message "sending...")
           (async! #(say! text :router :popup)
                   (fn [r]
-                    (notify! "Sent to bbh" (str (str/upper-case (subs (sent-message r) 0 1)) (subs (sent-message r) 1)))
-                    (popup-quit! false))
+                    (let [unchanged? (= (str/trim (popup-text)) text)]
+                      (notify! "Sent to bbh" (str (str/upper-case (subs (sent-message r) 0 1)) (subs (sent-message r) 1)) unchanged?)
+                      (if unchanged?
+                        (popup-quit! false)
+                        (do (swap! popup assoc :sending false)
+                            (save-draft!)
+                            (t/message "Sent previous message; keeping your new edits")))))
                   #(do (swap! popup assoc :sending false)
                        (notify! "bbh: not sent" "The popup kept your text; the reason is in its last line.")))))))
 

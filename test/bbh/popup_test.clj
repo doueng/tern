@@ -81,7 +81,22 @@
   (reset! refuse false)
   (press "C-n")
   (settle!)
-  (check "sending again works" (and (= 5 @quits) (= ["kept" :router :popup] (last @sent))) [@quits @sent]))
+  (check "sending again works" (and (= 5 @quits) (= ["kept" :router :popup] (last @sent))) [@quits @sent])
+
+  ;; Edits typed while a send is in flight are kept instead of silently discarded.
+  (let [gate (promise)]
+    (with-redefs [bbh/say! (fn [text to origin]
+                             @gate
+                             (swap! sent conj [text to origin])
+                             {:to :router})]
+      (bbh/open-popup!)
+      (press "f i r s t C-n")
+      (press " SPC m o r e")
+      (deliver gate true)
+      (settle!)
+      (check "edits during send keep popup open" (= 5 @quits) @quits)
+      (check "edits during send stay in buffer" (= "first more" (text)) (text))
+      (check "edits during send saved as draft" (= "first more" (draft-text)) (draft-text)))))
 
 (.delete draft)
 (if (seq @fails)
