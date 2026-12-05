@@ -25,7 +25,7 @@
            (else (string-append (dirname %source-dir) "/fastbb"))))))
 
 ;; Zig 0.17.1, which Guix does not package yet: fastbb's zig.scm.
-(define zig-0.17 (load (string-append %fastbb-dir "/zig.scm")))
+(define zig-0.17 (primitive-load (string-append %fastbb-dir "/zig.scm")))
 
 (define (source-file? file stat)
   (not (member (basename file) '(".zig-cache" "zig-out" "build" "rel" "deps" "results" ".jj" ".git" "notes" "local.env"))))
