@@ -1,4 +1,4 @@
-;; A read-only buffer (*hover*, bbh's views) refuses every edit, as Vim's
+;; A read-only buffer (*hover*, varv's views) refuses every edit, as Vim's
 ;; E21 does, and the engine stays usable; append! and show-text! still
 ;; write it; q typed in Insert mode in a *buffer* is text. Bombadil found
 ;; dd and typing changing *hover*, and q killing *scratch*.

@@ -1,54 +1,61 @@
-;; bbh super's frontend in Tern: the Inbox (the thread list over the
+;; varv super's frontend in Tern: the Inbox (the thread list over the
 ;; selected thread, or every thread in one outline), the Router's and each
 ;; Worker's transcript as it grows, a composer that sends with C-n, the Docs
-;; list and generated images. bbh's own code runs in this process (its
-;; Inbox text, drafts and replies are bbh.super.pane's), so this file only
-;; draws and binds keys; tern.bbh.view holds the pure parts.
-(ns tern.mod.bbh
+;; list and generated images. varv's own code runs in this process (its
+;; Inbox text, drafts and replies are varv.super.pane's), so this file only
+;; draws and binds keys; tern.varv.view holds the pure parts.
+(ns tern.mod.varv
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
             [tern.api :as t :refer [defcommand]]
-            [tern.bbh.view :as v]
+            [tern.varv.view :as v]
             [tern.control :as control]))
 
 (declare transcript-keys! open-worker! draw-list! refresh! compose! goto! select! jump! tell-selection! redraw! other-pane!)
 
-;;; bbh's code, loaded from its checkout the first time it is needed.
+;;; varv's code, loaded from its checkout the first time it is needed.
 
-(defn bbh-src
-  "bbh's source directory: TERN_BBH_SRC, else beside the bbh on PATH or in
-  ~/.local/bin (a link to desktop/bin/bbh in bbh's checkout, so
-  ../build/bbh/src)."
+(defn varv-src
+  "varv's source directory: TERN_VARV_SRC, else beside the varv on PATH or in
+  ~/.local/bin (a link to desktop/bin/varv in varv's checkout, so
+  ../build/varv/src)."
   []
-  (or (System/getenv "TERN_BBH_SRC")
-      (let [bin (some #(let [f (java.io.File. (str % "/bbh"))] (when (.exists f) f))
+  (or (System/getenv "TERN_VARV_SRC") (System/getenv "TERN_BBH_SRC")
+      (let [bin (some #(let [f (java.io.File. (str % "/varv"))] (when (.exists f) f))
                       (concat (str/split (or (System/getenv "PATH") "") #":")
                               [(str (System/getenv "HOME") "/.local/bin")]))
             real (some-> bin .toPath .toRealPath .toFile)]
-        (some-> real .getParentFile .getParentFile (java.io.File. "build/bbh/src") str))
-      (throw (ex-info "bbh's source not found: set TERN_BBH_SRC, or put bbh on PATH" {}))))
+        (some-> real .getParentFile .getParentFile (java.io.File. "build/varv/src") str))
+      (throw (ex-info "varv's source not found: set TERN_VARV_SRC, or put varv on PATH" {}))))
+
+(defn- app-dir
+  "BASE/varv, or BASE/bbh while only that exists: bbh is varv's old
+  name, and its folders move only when the stopped migration runs."
+  [base]
+  (let [new (java.io.File. (str base "/varv")) old (java.io.File. (str base "/bbh"))]
+    (str (if (and (not (.exists new)) (.exists old)) old new))))
 
 (defonce loaded (atom false))
 
-(defn load-bbh! []
+(defn load-varv! []
   ;; The popup loads it ahead on another fiber, which a send may race.
   (locking loaded
     (when-not @loaded
-      ((requiring-resolve 'babashka.classpath/add-classpath) (bbh-src))
-      (require 'bbh.super.pane 'bbh.super.client)
+      ((requiring-resolve 'babashka.classpath/add-classpath) (varv-src))
+      (require 'varv.super.pane 'varv.super.client)
       (reset! loaded true))))
 
 (defn pane
-  "The bbh.super.pane function named S, which the Emacs Inbox's verbs call."
+  "The varv.super.pane function named S, which the Emacs Inbox's verbs call."
   [s]
-  (load-bbh!)
-  (requiring-resolve (symbol "bbh.super.pane" (name s))))
+  (load-varv!)
+  (requiring-resolve (symbol "varv.super.pane" (name s))))
 
 (defn call!
   "REQUEST to the controller: its :ok, or an exception naming the refusal."
   [request]
-  (load-bbh!)
-  (let [{:keys [ok error message data]} ((requiring-resolve 'bbh.super.client/call!) request)]
+  (load-varv!)
+  (let [{:keys [ok error message data]} ((requiring-resolve 'varv.super.client/call!) request)]
     (if error
       (throw (ex-info (str (name error) (when message (str ": " message))) (assoc data :error error)))
       ok)))
@@ -63,12 +70,12 @@
      (try (let [r (f)] (t/post! #(done r)))
           (catch Throwable e
             (t/post! #(do (when failed (failed))
-                          (t/error-message (str "bbh: " (or (ex-message e) e))))))))))
+                          (t/error-message (str "varv: " (or (ex-message e) e))))))))))
 
 (defn act!
-  "F, a call to bbh, then MSG and a reload of the Inbox."
+  "F, a call to varv, then MSG and a reload of the Inbox."
   [f & [msg]]
-  (async! f (fn [r] (when msg (t/message (if (fn? msg) (msg r) msg))) ((resolve 'tern.mod.bbh/refresh!)))))
+  (async! f (fn [r] (when msg (t/message (if (fn? msg) (msg r) msg))) ((resolve 'tern.mod.varv/refresh!)))))
 
 ;;; Buffers.
 
@@ -124,9 +131,9 @@
 
 ;;; The Inbox's data.
 
-(def list-buf "*bbh threads*")
-(def thread-buf "*bbh thread*")
-(def outline-buf "*bbh inbox*")
+(def list-buf "*varv threads*")
+(def thread-buf "*varv thread*")
+(def outline-buf "*varv inbox*")
 
 (defonce config
   ;; :list-rows, the thread list's height over the selected thread, its mode
@@ -144,8 +151,8 @@
 (defn rows
   "The threads of SECTIONS as list rows."
   [{:keys [sections]}]
-  (load-bbh!)
-  (let [unread? (requiring-resolve 'bbh.super.model/unread?)]
+  (load-varv!)
+  (let [unread? (requiring-resolve 'varv.super.model/unread?)]
     (for [{:keys [section threads]} sections
           {:keys [id title status asks updated-at worker] :as t} threads]
       {:id id :title title :status status :asks asks :section section :worker worker
@@ -158,14 +165,14 @@
       (cond (< s 60) "now" (< s 3600) (str (quot s 60) "m") (< s 86400) (str (quot s 3600) "h") :else (str (quot s 86400) "d")))))
 
 (defn- stale-names
-  "The bbh processes running older code than the checkout. bbh hashes its
+  "The varv processes running older code than the checkout. varv hashes its
   source again only when a file changed, so this costs a stat of each file."
   []
-  ((requiring-resolve 'bbh.version/stale) ((requiring-resolve 'bbh.super.client/data-dir))))
+  ((requiring-resolve 'varv.version/stale) ((requiring-resolve 'varv.super.client/data-dir))))
 
 (defn fetch
   "What the Inbox shows, from the controller: {:sections :header :lines}.
-  The outline is bbh's own (bbh.super.pane/org-view), so both frontends
+  The outline is varv's own (varv.super.pane/org-view), so both frontends
   read the same text."
   []
   (let [s (call! {:command :sections :args {:final :full}})
@@ -224,7 +231,7 @@
     0))
 
 (defn draw-thread!
-  "The selected thread, folded, in *bbh thread*; the cursor keeps its place."
+  "The selected thread, folded, in *varv thread*; the cursor keeps its place."
   []
   (let [{:keys [selected lines folds] :as st} @inbox
         tl (if selected (thread-lines st selected) [])
@@ -257,7 +264,7 @@
 
 (defn badge! []
   (let [n (get-in @inbox [:sections :badge] 0)]
-    (tern.core/status! (if (pos? n) (str "bbh ● " n) ""))))
+    (tern.core/status! (if (pos? n) (str "varv ● " n) ""))))
 
 (defn redraw! []
   (badge!)
@@ -293,7 +300,7 @@
                   (let [again (= :again @refreshing)]
                     (reset! refreshing :idle)
                     (if failed
-                      (t/error-message (str "bbh: " (or (ex-message failed) failed)))
+                      (t/error-message (str "varv: " (or (ex-message failed) failed)))
                       (let [was (:selected @inbox)]
                         (swap! inbox (fn [st] (let [st' (with-default-folds (cond-> (merge st (dissoc r :progress))
                                                                                (:selected st) (assoc-in [:progress (:selected st)] progress)))]
@@ -313,7 +320,7 @@
 (defonce listener (atom nil))
 
 (defn- state-dir []
-  (str (or (System/getenv "XDG_STATE_HOME") (str (System/getenv "HOME") "/.local/state")) "/bbh/tern"))
+  (str (app-dir (or (System/getenv "XDG_STATE_HOME") (str (System/getenv "HOME") "/.local/state"))) "/tern"))
 
 (defn- tty []
   (try (str (.toRealPath (.toPath (java.io.File. "/proc/self/fd/0")) (make-array java.nio.file.LinkOption 0)))
@@ -331,11 +338,11 @@
   a notification finds a running Tern."
   []
   (when-not @listener
-    (load-bbh!)
+    (load-varv!)
     (let [server (java.net.ServerSocket. 0 50 (java.net.InetAddress/getByName "127.0.0.1"))
           port (.getLocalPort server)]
       (reset! listener server)
-      ((requiring-resolve 'bbh.super.client/register-view!) ((requiring-resolve 'bbh.super.client/super-dir)) port)
+      ((requiring-resolve 'varv.super.client/register-view!) ((requiring-resolve 'varv.super.client/super-dir)) port)
       (let [d (java.io.File. (state-dir))]
         (.mkdirs d)
         (spit (java.io.File. d (str port)) (pr-str {:port port :tty (tty)})))
@@ -381,7 +388,7 @@
 (defonce last-selected (atom nil))
 
 (defn tell-selection!
-  "After a command in the Inbox: tell bbh which thread and ask the cursor is
+  "After a command in the Inbox: tell varv which thread and ask the cursor is
   on, as the Emacs Inbox does, so voice answers there."
   []
   (when (#{list-buf thread-buf outline-buf} (:name (t/buffer)))
@@ -402,7 +409,7 @@
   "In the thread list: whatever moved its cursor (j, k, gg, G, a search,
   C-d), the thread it lands on shows under the list. Bound keys run it
   after their command; the engine's own motions (gg, a search) run no
-  hook, so a timer runs it too, and tells bbh the selection for voice."
+  hook, so a timer runs it too, and tells varv the selection for voice."
   []
   (when (current? list-buf)
     (let [{:keys [thread]} (here)]
@@ -423,7 +430,7 @@
   (show! list-buf "" "org")
   (display! list-buf))
 
-(defcommand bbh-inbox "bbh's Inbox: the thread list over the selected thread (gv: one outline)." []
+(defcommand varv-inbox "varv's Inbox: the thread list over the selected thread (gv: one outline)." []
   (listen!)
   (if (= :split (:view @inbox))
     (layout-split!)
@@ -434,7 +441,7 @@
 (defn list-rows!
   "The thread list's height in the Inbox, its mode line included: 10 by
   default, so about nine threads show and the selected one gets the rest.
-  In init.clj, (tern.mod.bbh/list-rows! 14). A shown Inbox lays out again."
+  In init.clj, (tern.mod.varv/list-rows! 14). A shown Inbox lays out again."
   [n]
   (when-not (and (int? n) (<= 3 n 200))
     (throw (ex-info (str "list-rows!: " (pr-str n) " is not a whole number of rows from 3 to 200") {:rows n})))
@@ -445,11 +452,11 @@
       (redraw!)
       (when-not in-list (other-pane!)))))
 
-(defcommand bbh-inbox-toggle-view "Switch between the split view and the one-buffer outline." []
+(defcommand varv-inbox-toggle-view "Switch between the split view and the one-buffer outline." []
   (swap! inbox (fn [st] (-> st (update :view {:split :outline :outline :split}) (assoc :seen-keys #{} :folds nil) with-default-folds)))
-  (t/run-command "bbh-inbox"))
+  (t/run-command "varv-inbox"))
 
-(defcommand bbh-inbox-refresh "Reload the Inbox now; pushed changes reload by themselves." [] (refresh!))
+(defcommand varv-inbox-refresh "Reload the Inbox now; pushed changes reload by themselves." [] (refresh!))
 
 (defn- step-list! [n]
   (let [ids (:list-ids @inbox)
@@ -458,8 +465,8 @@
     (goto-line! list-buf nxt)
     (when-let [id (get ids nxt)] (when (string? id) (select! id)))))
 
-(defcommand bbh-threads-next "Next thread." [] (step-list! 1))
-(defcommand bbh-threads-previous "Previous thread." [] (step-list! -1))
+(defcommand varv-threads-next "Next thread." [] (step-list! 1))
+(defcommand varv-threads-previous "Previous thread." [] (step-list! -1))
 
 (defn- waiting-ids [] (waiting-ids-of @inbox))
 
@@ -478,29 +485,29 @@
               (goto-line! outline-buf (inc (or (some (fn [[vl s]] (when (= s (:line h)) vl)) (map-indexed vector src)) 0))))))
       (t/message "no thread waits on you"))))
 
-(defcommand bbh-inbox-next-waiting "Next thread waiting on you." [] (step-waiting! 1))
-(defcommand bbh-inbox-previous-waiting "Previous thread waiting on you." [] (step-waiting! -1))
+(defcommand varv-inbox-next-waiting "Next thread waiting on you." [] (step-waiting! 1))
+(defcommand varv-inbox-previous-waiting "Previous thread waiting on you." [] (step-waiting! -1))
 
 (defn other-pane! []
   (let [target (if (current? list-buf) thread-buf list-buf)]
     (if-let [w (window-of target)] (tern.core/select-window! (:index w)) (t/message "o: only in the split view"))))
 
-(defcommand bbh-inbox-other-pane "Move between the thread list and the selected thread (o, TAB in the list)." []
+(defcommand varv-inbox-other-pane "Move between the thread list and the selected thread (o, TAB in the list)." []
   (other-pane!))
 
-(defcommand bbh-inbox-fold "Fold or unfold the heading here (TAB); on a tool result, show it whole." []
+(defcommand varv-inbox-fold "Fold or unfold the heading here (TAB); on a tool result, show it whole." []
   (let [{:keys [key]} (here)]
     (when key
       (swap! inbox update :folds #(if (contains? % key) (disj % key) (conj (or % #{}) key)))
       (redraw!))))
 
-(defcommand bbh-inbox-fold-all "Fold every heading, or unfold them all (S-TAB)." []
+(defcommand varv-inbox-fold-all "Fold every heading, or unfold them all (S-TAB)." []
   (swap! inbox (fn [{:keys [lines folds] :as st}]
                  (let [all (set (map :key (v/outline lines)))]
                    (assoc st :folds (if (seq folds) #{} (set (filter #(str/includes? % "/") all)))))))
   (redraw!))
 
-;;; Acting on threads and asks: bbh.super.pane's verbs, as the Emacs keys.
+;;; Acting on threads and asks: varv.super.pane's verbs, as the Emacs keys.
 
 (defn- open-ask-ids [id]
   (vec (for [{:keys [id state]} (sort-by :seq (:asks (call! {:command :thread :args {:id id}}))) :when (= :open state)] id)))
@@ -511,9 +518,9 @@
       (act! #((pane 'pick!) thread n :ask ask) (str "picked " n " on " thread " (s sends)")))))
 
 (doseq [n (range 1 10)]
-  (t/command! (str "bbh-inbox-pick-" n) (str "Pick option " n " of the ask here.") #(pick! n) :module "tern.mod.bbh"))
+  (t/command! (str "varv-inbox-pick-" n) (str "Pick option " n " of the ask here.") #(pick! n) :module "tern.mod.varv"))
 
-(defcommand bbh-inbox-pick-recommended "Pick the recommended option of the ask here." []
+(defcommand varv-inbox-pick-recommended "Pick the recommended option of the ask here." []
   (let [{:keys [thread ask]} (here)]
     (when thread
       (act! #(let [t (call! {:command :thread :args {:id thread}})
@@ -522,7 +529,7 @@
                (if n ((pane 'pick!) thread n :ask (:id a)) (throw (ex-info "no recommended option" {}))))
             "picked the recommended option (s sends)"))))
 
-(defcommand bbh-inbox-answer "Answer the ask here in your own words; C-n sends, C-c C-c keeps it as a draft." []
+(defcommand varv-inbox-answer "Answer the ask here in your own words; C-n sends, C-c C-c keeps it as a draft." []
   (let [{:keys [thread ask]} (here)]
     (when thread
       (async! #(let [t (call! {:command :thread :args {:id thread}})
@@ -533,14 +540,14 @@
                   (compose! {:kind :answer :thread thread :ask a :text text})
                   (compose! {:kind :note :thread thread})))))))
 
-(defcommand bbh-inbox-note "Write the thread's note, sent with its picks." []
+(defcommand varv-inbox-note "Write the thread's note, sent with its picks." []
   (when-let [thread (:thread (here))] (compose! {:kind :note :thread thread})))
 
-(defcommand bbh-inbox-send "Send the thread's picks, typed answers and note as one reply." []
+(defcommand varv-inbox-send "Send the thread's picks, typed answers and note as one reply." []
   (let [thread (thread-here)]
     (act! #((pane 'send!) thread) #(if % (str "sent " thread) (str thread ": nothing to send")))))
 
-(defcommand bbh-inbox-send-all "Send every thread's draft, each as its own reply, after one question." []
+(defcommand varv-inbox-send-all "Send every thread's draft, each as its own reply, after one question." []
   (let [ids (for [{:keys [threads]} (get-in @inbox [:sections :sections]) t threads
                   :when (let [d (:draft t)] (or (seq (:picks d)) (seq (:answers d)) (not (str/blank? (:note d)))))] (:id t))]
     (if (empty? ids)
@@ -548,57 +555,57 @@
       (when (t/yes? (str "Send drafts of " (str/join " " ids) "?"))
         (act! #(doseq [id ids] ((pane 'send!) id)) (str "sent " (str/join " " ids)))))))
 
-(defcommand bbh-inbox-clear "Discard the thread's draft: its picks, answers and note." []
+(defcommand varv-inbox-clear "Discard the thread's draft: its picks, answers and note." []
   (let [thread (thread-here)]
     (act! #(call! {:command :discard-draft! :args {:thread thread}}) (str "discarded " thread "'s draft"))))
 
-(defcommand bbh-inbox-approve "Approve the review here, at the revision and evidence it shows." []
+(defcommand varv-inbox-approve "Approve the review here, at the revision and evidence it shows." []
   (let [{:keys [thread ask]} (here)]
     (act! #((pane 'approve!) thread ask) (str "approved " thread))))
 
-(defcommand bbh-inbox-dismiss "Close the thread's asks: its Worker stops waiting." []
+(defcommand varv-inbox-dismiss "Close the thread's asks: its Worker stops waiting." []
   (let [thread (thread-here)]
     (when (t/yes? (str "Dismiss " thread "'s asks?"))
       (act! #(call! {:command :dismiss! :args {:thread thread}}) (str "dismissed " thread)))))
 
-(defcommand bbh-inbox-read "Mark the thread read without opening its Worker." []
+(defcommand varv-inbox-read "Mark the thread read without opening its Worker." []
   (let [thread (thread-here)] (act! #((pane 'read!) [thread] true))))
 
-(defcommand bbh-inbox-unread "Mark the thread unread." []
+(defcommand varv-inbox-unread "Mark the thread unread." []
   (let [thread (thread-here)] (act! #((pane 'read!) [thread] false))))
 
-(defcommand bbh-inbox-read-all "Mark every unread thread read." []
+(defcommand varv-inbox-read-all "Mark every unread thread read." []
   (act! #((pane 'read!) ["all"] true) "all read"))
 
-(defcommand bbh-inbox-archive "Archive the thread." []
+(defcommand varv-inbox-archive "Archive the thread." []
   (let [thread (thread-here)] (act! #(call! {:command :archive! :args {:thread thread}}) (str "archived " thread))))
 
-(defcommand bbh-inbox-cancel "Cancel the thread's Worker, after asking." []
+(defcommand varv-inbox-cancel "Cancel the thread's Worker, after asking." []
   (let [thread (thread-here)]
     (when (t/yes? (str "Cancel " thread "'s Worker?"))
       (act! #((pane 'cancel!) thread) (str "cancelled " thread)))))
 
-(defcommand bbh-inbox-resume "Resume a Worker whose session ended, or one a usage limit paused." []
+(defcommand varv-inbox-resume "Resume a Worker whose session ended, or one a usage limit paused." []
   (let [thread (thread-here)] (act! #(call! {:command :resume! :args {:thread thread}}) (str "resuming " thread))))
 
-(defcommand bbh-inbox-do-not-disturb "Turn bbh's desktop notifications off, or back on." []
-  (async! #(let [f ((requiring-resolve 'bbh.super.client/policy-file))]
-             ((requiring-resolve 'bbh.super.notify/toggle-dnd!) (when (.exists (.toFile f)) (edn/read-string (slurp (str f))))))
-          #(t/message (if % "Do not disturb: bbh notifications are off; gn turns them on" "bbh notifications are on"))))
+(defcommand varv-inbox-do-not-disturb "Turn varv's desktop notifications off, or back on." []
+  (async! #(let [f ((requiring-resolve 'varv.super.client/policy-file))]
+             ((requiring-resolve 'varv.super.notify/toggle-dnd!) (when (.exists (.toFile f)) (edn/read-string (slurp (str f))))))
+          #(t/message (if % "Do not disturb: varv notifications are off; gn turns them on" "varv notifications are on"))))
 
 (defn- rex-jjui [arg]
   (async! #(let [{:keys [exit err]} (t/sh (System/getenv "HOME") "rex-jjui" arg)] (when-not (zero? exit) (throw (ex-info (str "rex-jjui: " err) {}))))))
 
-(defcommand bbh-inbox-jjui "jjui on the thread's workspace, or its repo once that is gone, in a Rex layer." []
+(defcommand varv-inbox-jjui "jjui on the thread's workspace, or its repo once that is gone, in a Rex layer." []
   (let [thread (thread-here)]
     (async! #((pane 'workdir) (call! {:command :thread :args {:id thread}})) rex-jjui)))
 
-(defcommand bbh-inbox-jjui-close "Close the jjui layer bbh-inbox-jjui opened." [] (rex-jjui "--close"))
+(defcommand varv-inbox-jjui-close "Close the jjui layer varv-inbox-jjui opened." [] (rex-jjui "--close"))
 
 ;;; Transcripts: a conversation's messages.jsonl, read as it grows.
 
 (defn conversations-dir []
-  (str (or (System/getenv "XDG_DATA_HOME") (str (System/getenv "HOME") "/.local/share")) "/bbh/conversations"))
+  (str (app-dir (or (System/getenv "XDG_DATA_HOME") (str (System/getenv "HOME") "/.local/share"))) "/conversations"))
 
 (defn chain-end
   "The newest conversation of ID's rollover chain."
@@ -695,7 +702,7 @@
 (defn- render-messages [msgs open start]
   (with-images (vec (mapcat #(v/message-lines % open) msgs)) start))
 
-(defn transcript-name [label] (str "*bbh " label "*"))
+(defn transcript-name [label] (str "*varv " label "*"))
 
 (defn draw-transcript!
   "Buffer NAME drawn whole from its messages, as when it opens or TAB opens
@@ -720,7 +727,7 @@
         (if (not= newest (:current tr))
           ;; A rollover: the chain went on in a new conversation.
           (do (swap! transcripts update name assoc :current newest :file (str (conversations-dir) "/" newest "/messages.jsonl") :offset 0 :rest "")
-              (tern.core/append! (handle-of name) (str "\n* [bbh] continued in " newest)))
+              (tern.core/append! (handle-of name) (str "\n* [varv] continued in " newest)))
           (let [[s off] (read-new file offset)]
             (when (seq s)
               (let [[ls rest'] (v/split-complete (str rest s))
@@ -739,7 +746,7 @@
 (defn tail-all! [] (doseq [n (keys @transcripts)] (tail! n)))
 
 (defn open-transcript!
-  "Conversation CONV's transcript in buffer \"*bbh LABEL*\", following it
+  "Conversation CONV's transcript in buffer \"*varv LABEL*\", following it
   as it grows. TARGET is where what you write goes: :router, or a thread."
   [conv label target]
   (let [name (transcript-name label)
@@ -762,7 +769,7 @@
     (t/every! ::tail 500 tail-all!)
     name))
 
-(defcommand bbh-router "The Router's conversation; what you write goes to the Router." []
+(defcommand varv-router "The Router's conversation; what you write goes to the Router." []
   (open-transcript! "router" "Router" :router))
 
 (defn open-worker! [thread]
@@ -773,7 +780,7 @@
               (do (open-transcript! (:conversation w) (str thread " " (:id w)) thread)
                   (async! #((pane 'read!) [thread] true)))))))
 
-(defcommand bbh-inbox-open "Show the thread's Worker transcript, and mark the thread read." []
+(defcommand varv-inbox-open "Show the thread's Worker transcript, and mark the thread read." []
   (open-worker! (thread-here)))
 
 (defn- open-thing! [{:keys [url path]}]
@@ -786,10 +793,10 @@
 (defn thing-here []
   (let [[l c] (tern.core/line-col)] (v/thing-at (line-text l) c)))
 
-(defcommand bbh-open-at-point "Open the path or URL under the cursor: a file in Tern, a doc in Chrome, a URL in the browser." []
+(defcommand varv-open-at-point "Open the path or URL under the cursor: a file in Tern, a doc in Chrome, a URL in the browser." []
   (if-let [x (thing-here)] (open-thing! x) (t/message "no path or URL here")))
 
-(defcommand bbh-inbox-ret "Pick the option here, open a link, or open the thread's Worker." []
+(defcommand varv-inbox-ret "Pick the option here, open a link, or open the thread's Worker." []
   (let [{:keys [line thread key row]} (here)]
     (cond (= :archived row) (do (swap! inbox update :show-archived not) (draw-list!))
           (current? list-buf) (when thread (open-worker! thread))
@@ -798,7 +805,7 @@
           (and key (str/ends-with? key "/Worker")) (open-worker! thread)
           thread (open-worker! thread))))
 
-(defcommand bbh-transcript-fold "On a tool result, show it whole, or cut it again." []
+(defcommand varv-transcript-fold "On a tool result, show it whole, or cut it again." []
   (let [name (:name (t/buffer))
         [l _] (tern.core/line-col)
         lines (str/split-lines (tern.core/text 0 (tern.core/buf-len)))]
@@ -807,14 +814,14 @@
       (draw-transcript! name)
       (goto-line! name l))))
 
-(defcommand bbh-transcript-reload "Draw the transcript again from its file." []
+(defcommand varv-transcript-reload "Draw the transcript again from its file." []
   (let [{:keys [conv title target]} (get @transcripts (:name (t/buffer)))]
     (when conv (open-transcript! conv title target))))
 
 ;;; The composer: a box of compose-rows under the view, as a chat's input
 ;;;; C-n sends.
 
-(def compose-buf "*bbh write*")
+(def compose-buf "*varv write*")
 (def compose-rows "The composer's height, its mode line included." 6)
 (defonce composing (atom nil))
 
@@ -889,9 +896,9 @@
 (defn- sent-message [{:keys [to thread old-controller]}]
   (str "sent to " (cond (= :router to) "the Router" to (str to) :else "the Router")
        (when thread (str " about " thread))
-       (when old-controller (str " (as " (name old-controller) ": bbh runs code from before this origin)"))))
+       (when old-controller (str " (as " (name old-controller) ": varv runs code from before this origin)"))))
 
-(defcommand bbh-compose-send "Send what the composer holds (C-n)." []
+(defcommand varv-compose-send "Send what the composer holds (C-n)." []
   (let [{:keys [kind thread ask to]} @composing
         text (composed-text)]
     (cond
@@ -910,7 +917,7 @@
             :answer (act! #(do ((pane 'answer!) thread ask text) ((pane 'send!) thread)) (str "sent " thread))
             :note (act! #(do ((pane 'note!) thread text) ((pane 'send!) thread)) (str "sent " thread)))))))
 
-(defcommand bbh-compose-keep "Keep the answer or note as the thread's draft without sending (C-c C-c)." []
+(defcommand varv-compose-keep "Keep the answer or note as the thread's draft without sending (C-c C-c)." []
   (let [{:keys [kind thread ask]} @composing
         text (composed-text)]
     (close-composer!)
@@ -919,35 +926,35 @@
       :note (act! #((pane 'note!) thread text) (str "kept as " thread "'s note"))
       (t/message "discarded: only answers and notes keep a draft"))))
 
-(defcommand bbh-compose-discard "Close the composer without sending (C-c C-k); under a transcript, empty it." []
+(defcommand varv-compose-discard "Close the composer without sending (C-c C-k); under a transcript, empty it." []
   (if (chat?) (tern.core/scratch! compose-buf "") (close-composer!))
   (t/message "discarded"))
 
-(defcommand bbh-write "Write to this view's Router or Worker; C-n sends." []
+(defcommand varv-write "Write to this view's Router or Worker; C-n sends." []
   (let [{:keys [target]} (get @transcripts (:name (t/buffer)))
         thread (or (when (string? target) target) (:thread (here)))]
     (if (or (= :router target) (nil? thread))
       (compose! {:kind :say :to :router})
       (compose! {:kind :say :to thread}))))
 
-(defcommand bbh-write-paste "Cmd+V in a Router or Worker transcript: the text goes into its composer, as i then Cmd+V would put it." []
-  (t/run-command "bbh-write")
+(defcommand varv-write-paste "Cmd+V in a Router or Worker transcript: the text goes into its composer, as i then Cmd+V would put it." []
+  (t/run-command "varv-write")
   (when (and (current? compose-buf) (= :insert (tern.core/mode)))
     (tern.core/feed (tern.core/parse-key "<paste>"))))
 
-(defcommand bbh-say "Say something to bbh's Router (name a thread as T12 to aim it)." []
+(defcommand varv-say "Say something to varv's Router (name a thread as T12 to aim it)." []
   (compose! {:kind :say :to :router}))
 
 ;;; The popup: Cmd+I, anywhere, opens a small window on Tern with
-;;; TERN_BBH=popup, a box to write to the Router and nothing else. C-n, or
+;;; TERN_VARV=popup, a box to write to the Router and nothing else. C-n, or
 ;;; RET in Normal state, sends it as [popup] and closes; ESC in Normal state
 ;;; or C-c C-c closes and keeps the draft for next time; C-c C-k discards.
 ;;; The draft is saved as you type, so a window closed by accident keeps it.
 
-(def popup-buf "*bbh popup*")
+(def popup-buf "*varv popup*")
 
 (defn popup-draft-file []
-  (str (or (not-empty (System/getenv "XDG_STATE_HOME")) (str (System/getenv "HOME") "/.local/state")) "/bbh/popup-draft.md"))
+  (str (app-dir (or (not-empty (System/getenv "XDG_STATE_HOME")) (str (System/getenv "HOME") "/.local/state"))) "/popup-draft.md"))
 
 (defonce popup (atom nil)) ; {:saved text :sending bool :done bool}, while this Tern is the popup
 
@@ -980,7 +987,7 @@
   ([summary body wait?]
    (try
      (let [p ((requiring-resolve 'babashka.process/process) {:out :discard :err :discard :in ""}
-              "notify-send" "-a" "bbh" "-t" "2500" summary body)]
+              "notify-send" "-a" "varv" "-t" "2500" summary body)]
        (when (and wait? p) (deref p 500 nil))
        p)
      (catch Throwable _ nil))))
@@ -1009,14 +1016,14 @@
           (async! #(say! text :router :popup)
                   (fn [r]
                     (let [unchanged? (= (str/trim (popup-text)) text)]
-                      (notify! "Sent to bbh" (str (str/upper-case (subs (sent-message r) 0 1)) (subs (sent-message r) 1)) unchanged?)
+                      (notify! "Sent to varv" (str (str/upper-case (subs (sent-message r) 0 1)) (subs (sent-message r) 1)) unchanged?)
                       (if unchanged?
                         (popup-quit! false)
                         (do (swap! popup assoc :sending false)
                             (save-draft!)
                             (t/message "Sent previous message; keeping your new edits")))))
                   #(do (swap! popup assoc :sending false)
-                       (notify! "bbh: not sent" "The popup kept your text; the reason is in its last line.")))))))
+                       (notify! "varv: not sent" "The popup kept your text; the reason is in its last line.")))))))
 
 (defn popup-close!
   "Close the popup and keep what it holds as the draft."
@@ -1049,24 +1056,24 @@
     (t/bind! [:buffer popup-buf] k f))
   (t/every! ::popup-draft 300 save-draft!)
   (t/add-hook! :quit ::popup-draft #(save-draft!))
-  ;; bbh's code loads now, not on the first send.
-  (future (try (load-bbh!) (catch Throwable _ nil)))
+  ;; varv's code loads now, not on the first send.
+  (future (try (load-varv!) (catch Throwable _ nil)))
   (t/message "To the Router: C-n, or RET in Normal, sends; ESC closes and keeps it; C-c C-k discards"))
 
 ;;; Docs and images.
 
 (defonce docs (atom []))
 
-(defcommand bbh-docs "bbh's Docs: the explainers and plans in the phone's Docs list, newest first." []
-  (async! #(do (load-bbh!) (require 'bbh.docs) ((requiring-resolve 'bbh.docs/listing) ((requiring-resolve 'bbh.docs/roots))))
+(defcommand varv-docs "varv's Docs: the explainers and plans in the phone's Docs list, newest first." []
+  (async! #(do (load-varv!) (require 'varv.docs) ((requiring-resolve 'varv.docs/listing) ((requiring-resolve 'varv.docs/roots))))
           (fn [ds]
             (reset! docs (vec ds))
-            (show! "*bbh docs*" (str/join "\n" (cons "bbh docs   RET opens in Chrome  y copies the path  gr reload  q close"
+            (show! "*varv docs*" (str/join "\n" (cons "varv docs   RET opens in Chrome  y copies the path  gr reload  q close"
                                                      (for [{:keys [title description path thread]} ds]
                                                        (str "* " (when thread (str thread " ")) title "\n  " description "\n  " path))))
                    "org"))))
 
-(defn image-dirs [] [(expand-home (or (System/getenv "BBH_IMAGE_DIR") "~/Pictures/bbh-images"))])
+(defn image-dirs [] [(expand-home (or (System/getenv "VARV_IMAGE_DIR") "~/Pictures/varv-images"))])
 
 (defn batches []
   (->> (image-dirs)
@@ -1078,7 +1085,7 @@
   (let [f (java.io.File. (str/replace (str png) #"\.png$" ".edn"))]
     (when (.exists f) (:prompt (try (edn/read-string (slurp f)) (catch Throwable _ nil))))))
 
-(defcommand bbh-images "bbh's generated images, newest batch first, inline." []
+(defcommand varv-images "varv's generated images, newest batch first, inline." []
   (let [lines (vec (mapcat (fn [b]
                              (let [pngs (sort (filter #(str/ends-with? (.getName %) ".png") (.listFiles b)))]
                                (concat [(str "* " (.getName b))]
@@ -1087,20 +1094,20 @@
                                        [""])))
                            (batches)))
         {:keys [lines images commands]} (with-images lines 1)
-        h (show! "*bbh images*" (str/join "\n" (cons "bbh images   RET opens the path  gr reload  q close" lines)) "org")]
+        h (show! "*varv images*" (str/join "\n" (cons "varv images   RET opens the path  gr reload  q close" lines)) "org")]
     (tern.core/set-images! h (vec images))
     (send-images! commands)))
 
-(defcommand bbh-image-resend "Send every image again, as after the terminal window was replaced." []
+(defcommand varv-image-resend "Send every image again, as after the terminal window was replaced." []
   (reset! images-sent #{})
   (tern.core/invalidate)
   (t/message "images sent again on the next draw"))
 
-;;; Going to a thread: from a notification's click or TERN_BBH.
+;;; Going to a thread: from a notification's click or TERN_VARV.
 
 (defn jump!
   "After a fetch, the cursor to the thread and ask goto! asked for, in the
-  window showing them, which becomes current, as eng/bbh-inbox--jump does.
+  window showing them, which becomes current, as eng/varv-inbox--jump does.
   While another fetch follows (AGAIN) and the ask is not drawn yet, it waits
   for that one."
   [again]
@@ -1120,11 +1127,11 @@
 
 (defn goto!
   "Show the Inbox at THREAD with the cursor on its ASK, once the fetch
-  bbh-inbox starts has drawn it."
+  varv-inbox starts has drawn it."
   [thread ask]
   (when thread
     (swap! inbox assoc :selected thread :jump {:thread thread :ask ask})
-    (t/run-command "bbh-inbox")
+    (t/run-command "varv-inbox")
     (select! thread)))
 
 (defn open-view!
@@ -1132,30 +1139,30 @@
   [s]
   (let [[verb a b] (str/split (str/trim (str s)) #"\s+")]
     (case verb
-      "inbox" (t/run-command "bbh-inbox")
-      "router" (t/run-command "bbh-router")
-      "docs" (t/run-command "bbh-docs")
-      "images" (t/run-command "bbh-images")
+      "inbox" (t/run-command "varv-inbox")
+      "router" (t/run-command "varv-router")
+      "docs" (t/run-command "varv-docs")
+      "images" (t/run-command "varv-images")
       "goto" (goto! a b)
       "worker" (open-worker! a)
       "popup" (open-popup!)
-      (t/error-message "bbh: no view" s))))
+      (t/error-message "varv: no view" s))))
 
 (defn start-from-env!
-  "TERN_BBH, a view as open-view! takes it: what `bbh inbox` and a click on
+  "TERN_VARV, a view as open-view! takes it: what `varv inbox` and a click on
   a notification open Tern on."
   []
-  (when-let [s (System/getenv "TERN_BBH")]
+  (when-let [s (or (System/getenv "TERN_VARV") (System/getenv "TERN_BBH"))]
     (t/post! #(open-view! s))))
 
 (defn frontend?
-  "Whether this Tern shows bbh: started on a view, or its Inbox listens."
+  "Whether this Tern shows varv: started on a view, or its Inbox listens."
   []
-  (boolean (or (and (System/getenv "TERN_BBH") (not= "popup" (System/getenv "TERN_BBH"))) @listener)))
+  (boolean (or (and (or (System/getenv "TERN_VARV") (System/getenv "TERN_BBH")) (not= "popup" (or (System/getenv "TERN_VARV") (System/getenv "TERN_BBH")))) @listener)))
 
 (defn views
   "The views a window chooser offers (tern.control) in the Tern that shows
-  bbh; the chooser adds each working thread's \"worker T12\"."
+  varv; the chooser adds each working thread's \"worker T12\"."
   []
   (when (frontend?)
     [{:id "inbox" :title "Inbox"} {:id "router" :title "Router"}
@@ -1164,32 +1171,32 @@
 ;;; Keys: the Emacs Inbox's, so the hands need nothing new.
 
 (def inbox-keys
-  [["RET" "bbh-inbox-ret"] ["." "bbh-inbox-pick-recommended"] ["i" "bbh-inbox-answer"] ["r" "bbh-inbox-read"]
-   ["s" "bbh-inbox-send"] ["S" "bbh-inbox-send-all"] ["C-n" "bbh-inbox-send"] ["C-c C-k" "bbh-inbox-clear"]
-   ["A" "bbh-inbox-approve"] ["m" "bbh-inbox-read"] ["M" "bbh-inbox-read-all"] ["U" "bbh-inbox-unread"]
-   ["D" "bbh-inbox-dismiss"] ["a" "bbh-inbox-archive"] ["x" "bbh-inbox-cancel"] ["u" "bbh-inbox-resume"]
-   ["R" "bbh-router"] ["] t" "bbh-inbox-next-waiting"] ["[ t" "bbh-inbox-previous-waiting"]
-   ["o" "bbh-inbox-other-pane"] ["g v" "bbh-inbox-toggle-view"] ["J" "bbh-inbox-jjui"] ["g J" "bbh-inbox-jjui-close"]
-   ["g r" "bbh-inbox-refresh"] ["g n" "bbh-inbox-do-not-disturb"] ["g ?" "bbh-inbox-help"] ["TAB" "bbh-inbox-fold"]
-   ["S-TAB" "bbh-inbox-fold-all"] ["n" "bbh-inbox-note"] ["q" "bbh-inbox-quit"]])
+  [["RET" "varv-inbox-ret"] ["." "varv-inbox-pick-recommended"] ["i" "varv-inbox-answer"] ["r" "varv-inbox-read"]
+   ["s" "varv-inbox-send"] ["S" "varv-inbox-send-all"] ["C-n" "varv-inbox-send"] ["C-c C-k" "varv-inbox-clear"]
+   ["A" "varv-inbox-approve"] ["m" "varv-inbox-read"] ["M" "varv-inbox-read-all"] ["U" "varv-inbox-unread"]
+   ["D" "varv-inbox-dismiss"] ["a" "varv-inbox-archive"] ["x" "varv-inbox-cancel"] ["u" "varv-inbox-resume"]
+   ["R" "varv-router"] ["] t" "varv-inbox-next-waiting"] ["[ t" "varv-inbox-previous-waiting"]
+   ["o" "varv-inbox-other-pane"] ["g v" "varv-inbox-toggle-view"] ["J" "varv-inbox-jjui"] ["g J" "varv-inbox-jjui-close"]
+   ["g r" "varv-inbox-refresh"] ["g n" "varv-inbox-do-not-disturb"] ["g ?" "varv-inbox-help"] ["TAB" "varv-inbox-fold"]
+   ["S-TAB" "varv-inbox-fold-all"] ["n" "varv-inbox-note"] ["q" "varv-inbox-quit"]])
 
 (def list-keys
   ;; The list's header names 1-9, . and s, so they act on the selected thread's newest ask here too.
-  [["." "bbh-inbox-pick-recommended"] ["s" "bbh-inbox-send"]
-   ["j" "bbh-threads-next"] ["k" "bbh-threads-previous"] ["n" "bbh-threads-next"] ["p" "bbh-threads-previous"]
-   ["<down>" "bbh-threads-next"] ["<up>" "bbh-threads-previous"]
-   ["] t" "bbh-inbox-next-waiting"] ["[ t" "bbh-inbox-previous-waiting"] ["o" "bbh-inbox-other-pane"]
-   ["TAB" "bbh-inbox-other-pane"] ["i" "bbh-inbox-answer"] ["RET" "bbh-inbox-ret"] ["A" "bbh-inbox-approve"]
-   ["r" "bbh-inbox-read"] ["m" "bbh-inbox-read"] ["M" "bbh-inbox-read-all"] ["U" "bbh-inbox-unread"] ["D" "bbh-inbox-dismiss"]
-   ["a" "bbh-inbox-archive"] ["x" "bbh-inbox-cancel"] ["u" "bbh-inbox-resume"] ["R" "bbh-router"]
-   ["J" "bbh-inbox-jjui"] ["g J" "bbh-inbox-jjui-close"] ["S" "bbh-inbox-send-all"]
-   ["C-n" "bbh-inbox-send"] ["g r" "bbh-inbox-refresh"] ["g n" "bbh-inbox-do-not-disturb"]
-   ["g v" "bbh-inbox-toggle-view"] ["g ?" "bbh-inbox-help"] ["q" "bbh-inbox-quit"]])
+  [["." "varv-inbox-pick-recommended"] ["s" "varv-inbox-send"]
+   ["j" "varv-threads-next"] ["k" "varv-threads-previous"] ["n" "varv-threads-next"] ["p" "varv-threads-previous"]
+   ["<down>" "varv-threads-next"] ["<up>" "varv-threads-previous"]
+   ["] t" "varv-inbox-next-waiting"] ["[ t" "varv-inbox-previous-waiting"] ["o" "varv-inbox-other-pane"]
+   ["TAB" "varv-inbox-other-pane"] ["i" "varv-inbox-answer"] ["RET" "varv-inbox-ret"] ["A" "varv-inbox-approve"]
+   ["r" "varv-inbox-read"] ["m" "varv-inbox-read"] ["M" "varv-inbox-read-all"] ["U" "varv-inbox-unread"] ["D" "varv-inbox-dismiss"]
+   ["a" "varv-inbox-archive"] ["x" "varv-inbox-cancel"] ["u" "varv-inbox-resume"] ["R" "varv-router"]
+   ["J" "varv-inbox-jjui"] ["g J" "varv-inbox-jjui-close"] ["S" "varv-inbox-send-all"]
+   ["C-n" "varv-inbox-send"] ["g r" "varv-inbox-refresh"] ["g n" "varv-inbox-do-not-disturb"]
+   ["g v" "varv-inbox-toggle-view"] ["g ?" "varv-inbox-help"] ["q" "varv-inbox-quit"]])
 
 (def transcript-keys
-  [["i" "bbh-write"] ["a" "bbh-write"] ["C-n" "bbh-write"] ["TAB" "bbh-transcript-fold"]
-   ["RET" "bbh-open-at-point"] ["g r" "bbh-transcript-reload"] ["g x" "bbh-open-at-point"]
-   ["<paste>" "bbh-write-paste"]])
+  [["i" "varv-write"] ["a" "varv-write"] ["C-n" "varv-write"] ["TAB" "varv-transcript-fold"]
+   ["RET" "varv-open-at-point"] ["g r" "varv-transcript-reload"] ["g x" "varv-open-at-point"]
+   ["<paste>" "varv-write-paste"]])
 
 (defn- page-window
   "The window M-j and M-k page: from the composer, the view above it; from
@@ -1209,22 +1216,22 @@
 (defn- page! [n]
   (when-let [w (page-window)] (tern.core/scroll-window! (:index w) n)))
 
-(defcommand bbh-page-down "Page the view down (M-j), from the composer or the thread list too, as the Emacs composer's M-j; at the end it follows again." []
+(defcommand varv-page-down "Page the view down (M-j), from the composer or the thread list too, as the Emacs composer's M-j; at the end it follows again." []
   (page! 1))
-(defcommand bbh-page-up "Page the view up (M-k), from the composer or the thread list too, as the Emacs composer's M-k." []
+(defcommand varv-page-up "Page the view up (M-k), from the composer or the thread list too, as the Emacs composer's M-k." []
   (page! -1))
 
 (def page-keys
-  "In every bbh buffer, normal state and insert, as in the Emacs composer."
-  [["M-j" "bbh-page-down"] ["M-k" "bbh-page-up"]])
+  "In every varv buffer, normal state and insert, as in the Emacs composer."
+  [["M-j" "varv-page-down"] ["M-k" "varv-page-up"]])
 
-(defcommand bbh-inbox-help "The bbh keys of this buffer." []
+(defcommand varv-inbox-help "The varv keys of this buffer." []
   (let [n (:name (t/buffer))
-        ks (cond (= n list-buf) list-keys (str/starts-with? n "*bbh ") (if (contains? @transcripts n) transcript-keys inbox-keys) :else inbox-keys)]
-    (t/show-text! "*bbh help*" (str/join "\n" (cons "bbh keys   q closes"
+        ks (cond (= n list-buf) list-keys (str/starts-with? n "*varv ") (if (contains? @transcripts n) transcript-keys inbox-keys) :else inbox-keys)]
+    (t/show-text! "*varv help*" (str/join "\n" (cons "varv keys   q closes"
                                                     (for [[k c] (concat ks page-keys)] (format "%-10s %-28s %s" k c (first (str/split-lines (:doc (get @t/commands c) "")))))))))) 
 
-(defcommand bbh-inbox-quit "Close the Inbox's views." []
+(defcommand varv-inbox-quit "Close the Inbox's views." []
   (doseq [n [list-buf thread-buf outline-buf]] (when-let [h (handle-of n)] (tern.core/kill-buffer! h)))
   (t/ex! "only"))
 
@@ -1232,24 +1239,24 @@
   (doseq [b [outline-buf thread-buf]
           [k c] inbox-keys]
     (t/bind! [:buffer b] k c))
-  (doseq [b [outline-buf thread-buf list-buf compose-buf "*bbh docs*" "*bbh images*"]
+  (doseq [b [outline-buf thread-buf list-buf compose-buf "*varv docs*" "*varv images*"]
           [k c] page-keys]
     (t/bind! [:buffer b] k c))
   (doseq [n (range 1 10)
           b [outline-buf thread-buf list-buf]]
-    (t/bind! [:buffer b] (str n) (str "bbh-inbox-pick-" n)))
+    (t/bind! [:buffer b] (str n) (str "varv-inbox-pick-" n)))
   (doseq [[k c] list-keys] (t/bind! [:buffer list-buf] k c))
-  (doseq [[k c] [["C-n" "bbh-compose-send"] ["C-c C-c" "bbh-compose-keep"] ["C-c C-k" "bbh-compose-discard"]]]
+  (doseq [[k c] [["C-n" "varv-compose-send"] ["C-c C-c" "varv-compose-keep"] ["C-c C-k" "varv-compose-discard"]]]
     (t/bind! [:buffer compose-buf] k c))
-  (t/bind! [:buffer "*bbh docs*"] "RET" "bbh-open-at-point")
-  (t/bind! [:buffer "*bbh docs*"] "g r" "bbh-docs")
-  (t/bind! [:buffer "*bbh images*"] "RET" "bbh-open-at-point")
-  (t/bind! [:buffer "*bbh images*"] "g r" "bbh-images")
-  (t/bind! [:normal] "SPC i" "bbh-inbox" "bbh inbox")
-  (t/group! "SPC o b" "bbh")
-  (doseq [[k c l] [["SPC o b i" "bbh-inbox" "Inbox"] ["SPC o b r" "bbh-router" "Router"] ["SPC o b s" "bbh-say" "Say to the Router"]
-                   ["SPC o b d" "bbh-docs" "Docs"] ["SPC o b m" "bbh-images" "Images"] ["SPC o i" "bbh-say" "Say to bbh"]
-                   ["SPC m r" "bbh-router" "bbh Router"] ["SPC m i" "bbh-inbox" "bbh Inbox"]]]
+  (t/bind! [:buffer "*varv docs*"] "RET" "varv-open-at-point")
+  (t/bind! [:buffer "*varv docs*"] "g r" "varv-docs")
+  (t/bind! [:buffer "*varv images*"] "RET" "varv-open-at-point")
+  (t/bind! [:buffer "*varv images*"] "g r" "varv-images")
+  (t/bind! [:normal] "SPC i" "varv-inbox" "varv inbox")
+  (t/group! "SPC o b" "varv")
+  (doseq [[k c l] [["SPC o b i" "varv-inbox" "Inbox"] ["SPC o b r" "varv-router" "Router"] ["SPC o b s" "varv-say" "Say to the Router"]
+                   ["SPC o b d" "varv-docs" "Docs"] ["SPC o b m" "varv-images" "Images"] ["SPC o i" "varv-say" "Say to varv"]
+                   ["SPC m r" "varv-router" "varv Router"] ["SPC m i" "varv-inbox" "varv Inbox"]]]
     (t/bind! [:normal] k c l)))
 
 (defn transcript-keys! [name]
@@ -1262,6 +1269,6 @@
   (t/add-hook! :after-command ::selection tell-selection!)
   (t/add-hook! :startup ::env start-from-env!)
   (t/add-hook! :quit ::listener unlisten!)
-  (control/view-source! :bbh views open-view!))
+  (control/view-source! :varv views open-view!))
 
-(t/module! :bbh "bbh super's frontend: the Inbox, the Router's and Workers' transcripts, Docs and images." init!)
+(t/module! :varv "varv super's frontend: the Inbox, the Router's and Workers' transcripts, Docs and images." init!)

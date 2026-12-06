@@ -51,21 +51,21 @@ else
   zig build -p rel --release -Dstrip=true
 fi
 
-echo '== bbh view (tern.bbh.view: folds, transcripts, images, selection)'
-bb -cp src/clj test/bbh/view_test.clj
+echo '== varv view (tern.varv.view: folds, transcripts, images, selection)'
+bb -cp src/clj test/varv/view_test.clj
 
-# After the release build, so these test this checkout's bbh module, not the last build's.
-echo '== bbh keys (M-j and M-k page the views, from the composer and the list too, in normal and insert; Cmd+V in a transcript pastes into its composer; r in the Inbox marks the thread read; C-j and C-k between a transcript and its box)'
-TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/bbh/keys_test.clj")'
+# After the release build, so these test this checkout's varv module, not the last build's.
+echo '== varv keys (M-j and M-k page the views, from the composer and the list too, in normal and insert; Cmd+V in a transcript pastes into its composer; r in the Inbox marks the thread read; C-j and C-k between a transcript and its box)'
+TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/keys_test.clj")'
 
-echo '== bbh popup (Cmd+I: RET breaks a line in insert and sends in normal, C-n sends, ESC keeps the draft, C-c C-k discards, a refusal keeps the text)'
+echo '== varv popup (Cmd+I: RET breaks a line in insert and sends in normal, C-n sends, ESC keeps the draft, C-c C-k discards, a refusal keeps the text)'
 cfg=$(mktemp -d)
-XDG_STATE_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/bbh/popup_test.clj")'
+XDG_STATE_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/popup_test.clj")'
 rm -rf "$cfg"
 
-echo '== bbh nav+popup properties (seeded state machines for left-in-insert and popup drafts)'
+echo '== varv nav+popup properties (seeded state machines for left-in-insert and popup drafts)'
 cfg=$(mktemp -d)
-XDG_STATE_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/bbh/nav_popup_property_test.clj")'
+XDG_STATE_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/nav_popup_property_test.clj")'
 rm -rf "$cfg"
 
 echo '== line numbers (off by default, SPC t l, M-x, t/line-numbers!)'

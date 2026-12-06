@@ -35,7 +35,7 @@ else
   printf ';; %s\n' "$(printf 'wrap me %.0s' $(seq 400))" >> "$sample"
 fi
 mkdir -p "$root/home"
-# The XDG dirs too, or random keys (SPC o b r) reach your own bbh Router
+# The XDG dirs too, or random keys (SPC o b r) reach your own varv Router
 # through XDG_DATA_HOME, and Tern loads your init.clj.
 HOME="$root/home" XDG_DATA_HOME="$root/home/.local/share" XDG_STATE_HOME="$root/home/.local/state" \
 XDG_CONFIG_HOME="$root/home/.config" XDG_CACHE_HOME="$root/home/.cache" TERN_LEADER=/dev/null bombadil terminal test \

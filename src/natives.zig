@@ -669,7 +669,7 @@ fn splitBelow(args: []Value) E!Value {
 
 /// (split-above! rows): the current window split with a new one over
 /// it, rows high (mode line included) as the screen resizes; the new one is
-/// current and shows the same buffer. bbh's thread list.
+/// current and shows the same buffer. varv's thread list.
 fn splitAbove(args: []Value) E!Value {
     try arity(args, 1, "split-above!");
     const rows = try uint(args[0], "split-above!");
@@ -681,7 +681,7 @@ fn splitAbove(args: []Value) E!Value {
 /// C-f and C-b page it, whatever the mode and without making it current:
 /// two lines stay in view and the cursor moves only as far as it must to
 /// stay on screen. Paging down stops with the buffer's last line on the
-/// bottom row and the cursor on it, so a view that follows its end (a bbh
+/// bottom row and the cursor on it, so a view that follows its end (a varv
 /// transcript) follows again. The new top line.
 fn scrollWindow(args: []Value) E!Value {
     try arity(args, 2, "scroll-window!");

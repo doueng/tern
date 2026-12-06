@@ -1,12 +1,12 @@
 (ns view-test
-  "tern.bbh.view, unit and property tests; plain bb runs them:
-  bb -cp src/clj test/bbh/view_test.clj"
+  "tern.varv.view, unit and property tests; plain bb runs them:
+  bb -cp src/clj test/varv/view_test.clj"
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing run-tests]]
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
-            [tern.bbh.view :as v]))
+            [tern.varv.view :as v]))
 
 (def inbox
   ["* WAITING T258 Use Tern  working · now"

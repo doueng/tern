@@ -138,7 +138,7 @@ pub const LayoutNode = struct {
     /// takes the rest, as a chat's input under its conversation;
     /// 0 halves them.
     fixed: u16 = 0,
-    /// With fixed: a, the window above, keeps the rows instead, as bbh's
+    /// With fixed: a, the window above, keeps the rows instead, as varv's
     /// thread list over the selected thread.
     fixed_top: bool = false,
 };

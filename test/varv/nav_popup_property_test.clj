@@ -4,24 +4,24 @@
 ;;      - navigate restores exact :insert / :replace mode and cursor
 ;;      - visiting a buffer in Normal mode via non-navigate (<C-w>w) clears stale left-in-insert
 ;;      - navigating into a Tern edge from :insert/:replace leaves mode/cursor intact
-;;   2. bbh popup draft/send state machine (tern.mod.bbh):
+;;   2. varv popup draft/send state machine (tern.mod.varv):
 ;;      - ESC from normal closes and preserves draft
 ;;      - C-c C-k discards draft without sending
 ;;      - accepted send with no concurrent edit closes and deletes draft
 ;;      - refused send keeps popup open, buffer intact, and draft saved
 ;;      - edits made while a send is in flight keep popup open and preserve the edited draft
 ;;
-;;   XDG_STATE_HOME=$(mktemp -d) TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/bbh/nav_popup_property_test.clj")'
+;;   XDG_STATE_HOME=$(mktemp -d) TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/nav_popup_property_test.clj")'
 (require '[clojure.string :as str]
          '[tern.api :as t]
          '[tern.main]
          '[tern.default :as td]
          '[tern.mod.org]
-         '[tern.mod.bbh :as bbh])
+         '[tern.mod.varv :as varv])
 
 (tern.default/init!)
 (t/modules! :org)
-(bbh/bind-keys!)
+(varv/bind-keys!)
 
 (def fails (atom []))
 (def passes (atom 0))
@@ -155,7 +155,7 @@
 
 (defn run-popup-property! []
   (let [r (java.util.Random. 8002)
-        draft-file (java.io.File. (bbh/popup-draft-file))
+        draft-file (java.io.File. (varv/popup-draft-file))
         draft-text #(when (.exists draft-file) (slurp draft-file))
         ex0 t/ex!
         quits (atom 0)
@@ -165,7 +165,7 @@
     (.delete draft-file)
     (try
       (with-redefs [t/ex! (fn [s] (if (= "qa!" s) (swap! quits inc) (ex0 s)))
-                    bbh/say! (fn [text to origin]
+                    varv/say! (fn [text to origin]
                                (when-let [g @gate] @g)
                                (when @refuse?
                                  (throw (ex-info "no-router" {:error :no-router})))
@@ -174,7 +174,7 @@
         (let [model-draft (atom nil)]
           (dotimes [trial 25]
             ;; Open popup: must load model-draft (or "") in :insert mode at end
-            (bbh/open-popup!)
+            (varv/open-popup!)
             (let [want-init (or @model-draft "")]
               (check (str "popup-open-text-" trial) (= want-init (buf-text)) [want-init (buf-text)])
               (check (str "popup-open-insert-" trial) (= :insert (tern.core/mode)) (tern.core/mode))
@@ -247,4 +247,4 @@
 (if (seq @fails)
   (do (println "FAIL" (count @fails) "of" (+ @passes (count @fails)) (pr-str (take 5 @fails)))
       (System/exit 1))
-  (println "bbh nav+popup properties:" @passes "checks pass"))
+  (println "varv nav+popup properties:" @passes "checks pass"))

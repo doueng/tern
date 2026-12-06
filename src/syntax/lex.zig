@@ -441,7 +441,7 @@ test "org" {
     const res = line(.org, "#+begin_result done 1", st_normal, &cls);
     _ = line(.org, "=> 1", res, &cls);
     try std.testing.expectEqual(Class.code, cls[0]);
-    // bbh transcripts frame a call and its result instead: a frame line is
+    // varv transcripts frame a call and its result instead: a frame line is
     // meta, a call's lines are Clojure, a result's are code, and only the
     // closing frame line ends one.
     const fr = line(.org, "╭─ clojure", st_normal, &cls);

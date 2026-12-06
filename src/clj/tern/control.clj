@@ -9,7 +9,7 @@
                                          :views [{:module :id :title}]}
     {:op :window :index 1}              that window becomes the current one
     {:op :buffer :handle 3}             the window showing it, else this one shows it
-    {:op :view :module :bbh :id \"router\"}  what the module opens for it
+    {:op :view :module :varv :id \"router\"}  what the module opens for it
 
   Anything else, or one that fails, answers {:error message}. Work that
   touches the editor runs on the main loop (t/post!), which wakes for it.

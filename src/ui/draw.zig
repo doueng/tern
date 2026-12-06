@@ -299,7 +299,7 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
     const text_w = w.w -| gut;
     const wrapped = ed.wraps(slot);
     // Every window keeps its cursor in view, as in Vim, so one that is not
-    // current still follows its cursor: a bbh transcript above its input box
+    // current still follows its cursor: a varv transcript above its input box
     // follows what append! adds.
     if (wrapped) scrollWrap(ed, w, text_w, v.pending == .jump) else scroll(ed, w, text_w);
     var re: ?search.Regex = null;

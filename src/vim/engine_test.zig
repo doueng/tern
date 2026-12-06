@@ -210,7 +210,7 @@ test "property: a jump lands on the match its label names; d with it deletes thr
     }
 }
 
-// The bbh composer's box: split-below keeps the new window at the
+// The varv composer's box: split-below keeps the new window at the
 // bottom, its height fixed as the screen resizes, and a close gives the
 // rest back.
 test "splitBelow: a fixed box under the window, through resizes and close" {
@@ -252,7 +252,7 @@ test "splitBelow: a fixed box under the window, through resizes and close" {
     try std.testing.expectEqual(@as(u16, 23), ed.wins[ed.cur].h);
 }
 
-// bbh's thread list: split-above keeps the new window on top, its
+// varv's thread list: split-above keeps the new window on top, its
 // height fixed as the screen resizes, and the composer's box split from
 // the window below leaves it alone.
 test "splitAbove: a fixed list over the window, through resizes, a box and close" {
@@ -332,4 +332,33 @@ test "a bracketed paste in Normal mode is p of its text" {
     out.clearRetainingCapacity();
     try headless.json(ed, &v, &out);
     try std.testing.expectEqualStrings("{\"lines\":[\"aXb\",\"L\",\"cd\"],\"line\":2,\"col\":0,\"mode\":\"normal\"}", out.items);
+}
+
+// A named command whose name starts with s, g or v and goes on with - reaches
+// the config's commands as itself, not :s, :g or :v with a letter delimiter
+// (T342: :varv-router ran as :v with the delimiter a).
+test "ex: :varv-router and :segel-x are named commands, not :v or :s" {
+    const ed = try gpa.create(Editor);
+    defer gpa.destroy(ed);
+    ed.* = .{};
+    try ed.init();
+    ed.arrange();
+    var v = engine.Vim{ .ed = ed };
+    try headless.run(ed, &v, "varv\nkeep\n", "");
+    for ([_][]const u8{ "varv-router", "segel-reload", "gone-x" }) |name| {
+        ed.has_request = false;
+        try ex.run(&v, name);
+        try std.testing.expect(ed.has_request);
+        var want: std.ArrayList(u8) = .empty;
+        defer want.deinit(gpa);
+        try want.appendSlice(gpa, "ex ");
+        try want.appendSlice(gpa, name);
+        try std.testing.expectEqualStrings(want.items, ed.request.items);
+    }
+    // :s/x/y/ still substitutes.
+    try ex.run(&v, "s/varv/varv2/");
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    try headless.json(ed, &v, &out);
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "varv2") != null);
 }

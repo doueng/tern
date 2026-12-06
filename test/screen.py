@@ -211,9 +211,9 @@ def reload_check(tern):
     run, cfg, home, bin_ = (os.path.join(d, x) for x in ('run', 'cfg', 'home', 'bin'))
     for x in (run, os.path.join(cfg, 'tern'), home, bin_): os.makedirs(x)
     shutil.copy(os.path.abspath(tern), os.path.join(bin_, 'tern'))
-    # Rex runs the Inbox's Tern as argv[0] bbh, which on PATH is bbh's CLI.
-    with open(os.path.join(bin_, 'bbh'), 'w') as f: f.write('#!/bin/sh\necho NOT-TERN; sleep 30\n')
-    os.chmod(os.path.join(bin_, 'bbh'), 0o755)
+    # Rex runs the Inbox's Tern as argv[0] varv, which on PATH is varv's CLI.
+    with open(os.path.join(bin_, 'varv'), 'w') as f: f.write('#!/bin/sh\necho NOT-TERN; sleep 30\n')
+    os.chmod(os.path.join(bin_, 'varv'), 0o755)
     init = os.path.join(cfg, 'tern', 'init.clj')
     def write_init(v, extra=''):
         with open(init, 'w') as f:
@@ -225,7 +225,7 @@ def reload_check(tern):
     env = {'HOME': home, 'TERN_LEADER': '/dev/null', 'XDG_RUNTIME_DIR': run, 'XDG_CONFIG_HOME': cfg,
            'XDG_STATE_HOME': os.path.join(d, 'state'), 'PATH': bin_ + ':' + os.environ.get('PATH', '')}
     a = Screen(['tern', 'a.txt'], 120, 12, env, cwd=d)
-    b = Screen(['bash', '-c', 'exec -a bbh tern b.txt'], 120, 12, env, cwd=d)
+    b = Screen(['bash', '-c', 'exec -a varv tern b.txt'], 120, 12, env, cwd=d)
     msg = lambda s: s.text(s.rows - 1)
     reg = lambda s: os.path.join(run, 'tern', '%d.edn' % s.pid)
     try:
@@ -267,7 +267,7 @@ def reload_check(tern):
         ok = wait_for(lambda: 'restarted on the new build' in msg(b), most=8, scrs=(b,))
         check('SPC q r restarts it, keeping b.txt', ok and 'b.txt' in b.status(), b)
         argv0 = open('/proc/%d/cmdline' % b.pid).read().split('\0')[0]
-        check('run as bbh, it restarts as Tern, still named bbh', os.path.realpath('/proc/%d/exe' % b.pid) == os.path.realpath(os.path.join(bin_, 'tern')) and argv0 == 'bbh', b)
+        check('run as varv, it restarts as Tern, still named varv', os.path.realpath('/proc/%d/exe' % b.pid) == os.path.realpath(os.path.join(bin_, 'tern')) and argv0 == 'varv', b)
     finally:
         a.close(); b.close()
         shutil.rmtree(d, ignore_errors=True)

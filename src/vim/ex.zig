@@ -206,8 +206,11 @@ fn runOne(v: *Vim, line: []const u8) !void {
     }
     if (lisp.byName(std.mem.trim(u8, line[name_start..], " \t"))) |c| return lisp.run(v, c);
     var name = line[name_start..p.i];
-    // :s/x/y/ and :g/x/ parse as s and g.
-    if (name.len > 1 and (name[0] == 's' or name[0] == 'g' or name[0] == 'v') and lookup(name) == null) {
+    // :s/x/y/ and :g/x/ parse as s and g. A name that goes on with - is a
+    // named command, such as :varv-router or :segel-reload, not :v
+    // with the delimiter a.
+    const named = p.i < line.len and line[p.i] == '-';
+    if (!named and name.len > 1 and (name[0] == 's' or name[0] == 'g' or name[0] == 'v') and lookup(name) == null) {
         p.i = name_start + 1;
         name = name[0..1];
     }

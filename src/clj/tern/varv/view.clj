@@ -1,10 +1,10 @@
-;; The bbh frontend's views as data: plain functions of text and maps, with
+;; The varv frontend's views as data: plain functions of text and maps, with
 ;; no editor in them, so plain bb tests them and Tern draws what they return
-;; (test/bbh/view_test.clj).
-(ns tern.bbh.view
+;; (test/varv/view_test.clj).
+(ns tern.varv.view
   (:require [clojure.string :as str]))
 
-;; Org outlines: bbh's Inbox text, folded by heading.
+;; Org outlines: varv's Inbox text, folded by heading.
 
 (defn heading
   "The level and title of an org heading line, or nil."
@@ -129,7 +129,7 @@
   SELECTED was picked among BEFORE: itself while shown, else the first row
   after it in BEFORE that is still shown, else the last; with nothing
   selected, the first thread WAITING? on you, else the first. As the Emacs
-  Inbox's eng/bbh-inbox--choose."
+  Inbox's eng/varv-inbox--choose."
   [selected before now waiting?]
   (let [shown (set now)
         at (when selected (first (keep-indexed #(when (= %2 selected) %1) before)))]
@@ -221,7 +221,7 @@
   (let [i (str/last-index-of s "\n")]
     (if (nil? i) [[] s] [(vec (remove str/blank? (str/split (subs s 0 i) #"\n"))) (subs s (inc i))])))
 
-;; Kitty images: Unicode placeholders, so a picture is text (bbh-image.el).
+;; Kitty images: Unicode placeholders, so a picture is text (varv-image.el).
 
 (def placeholder (String. (Character/toChars 0x10EEEE)))
 

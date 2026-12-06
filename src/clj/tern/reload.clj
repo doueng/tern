@@ -130,7 +130,7 @@
   "The path this Tern was started by, links kept, so a restart runs what
   it names now: TERN_EXE, else argv[0] (by its path, or on PATH) when it
   leads to the running binary, else tern on PATH. Rex runs the Inbox's
-  Tern with argv[0] bbh, which on PATH is bbh's CLI, not Tern."
+  Tern with argv[0] varv, which on PATH is varv's CLI, not Tern."
   [argv0 cwd exe]
   (let [path-of (fn [a] (when a
                           (if (str/includes? a "/")
@@ -160,7 +160,7 @@
     (try (.mkdirs (java.io.File. (run-dir)))
          (write-atomic! (str (run-dir) "/" pid ".edn")
                         (pr-str (assoc m :config @status :restart @restart-status :handled @handled
-                                       :bbh (System/getenv "TERN_BBH") :init (init-file))))
+                                       :varv (or (System/getenv "TERN_VARV") (System/getenv "TERN_BBH")) :init (init-file))))
          (catch Throwable _ nil))))
 
 (defn unregister! []

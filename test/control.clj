@@ -76,7 +76,7 @@
 (check "no such op" true (string? (:error (ask {:op :frob}))))
 (check "not a map" true (string? (:error (ask "hello"))))
 
-(check "bbh offers no views in a Tern that does not show bbh" nil ((requiring-resolve 'tern.mod.bbh/views)))
+(check "varv offers no views in a Tern that does not show varv" nil ((requiring-resolve 'tern.mod.varv/views)))
 
 ;; wake! ends a wait for a key at once.
 (future (Thread/sleep 100) (tern.core/wake!))

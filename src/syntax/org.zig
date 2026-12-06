@@ -490,7 +490,7 @@ fn levelClass(lv: u32) lex.Class {
     };
 }
 
-/// Tern's bbh transcripts (tern.bbh.view) frame each tool call and its
+/// Tern's varv transcripts (tern.varv.view) frame each tool call and its
 /// result between lines of their own at column 0 rather than #+begin_ and
 /// #+end_ lines: "╭─ clojure" opens one (its word names the language; any
 /// other word, as result, is plain code) and "╰─" closes it. The lines
