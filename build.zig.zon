@@ -4,7 +4,7 @@
     .fingerprint = 0x3c06b637ddf530c8,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
-        .fastbb = .{ .path = "deps/fastbb" },
+        .snabb = .{ .path = "deps/snabb" },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "clj" },
 }

@@ -4,8 +4,8 @@
 //! binary's writable segments, needs no roots declared for it.
 const std = @import("std");
 const sys = @import("sys.zig");
-const fastbb = @import("fastbb");
-const api = fastbb.api;
+const snabb = @import("snabb");
+const api = snabb.api;
 const Value = api.value.Value;
 const E = api.err.Error;
 const keys = @import("keys.zig");

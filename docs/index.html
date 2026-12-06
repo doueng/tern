@@ -195,12 +195,12 @@ jump:</code></pre>
 
 <section id=s6>
 <h2>6. Install</h2>
-<p>For now Tern runs on Linux on 64-bit ARM (aarch64), such as an Apple Silicon Mac under Asahi Linux.<span class=sn></span><span class=sidenote>The limit comes from fastbb, the Clojure runtime inside Tern (step 8): its lightweight threads switch stacks with aarch64 code only.</span> You need git, Zig 0.15.2, and the fastbb source next to Tern's:</p>
-<pre><code>git clone https://github.com/doueng/fastbb
+<p>For now Tern runs on Linux on 64-bit ARM (aarch64), such as an Apple Silicon Mac under Asahi Linux.<span class=sn></span><span class=sidenote>The limit comes from snabb, the Clojure runtime inside Tern (step 8): its lightweight threads switch stacks with aarch64 code only.</span> You need git, Zig 0.15.2, and the snabb source next to Tern's:</p>
+<pre><code>git clone https://github.com/doueng/snabb
 git clone https://github.com/doueng/tern
-fastbb/deps.sh     # C libraries' sources, once
+snabb/deps.sh     # C libraries' sources, once
 cd tern
-mkdir -p deps &amp;&amp; ln -s "$PWD/../fastbb" deps/fastbb
+mkdir -p deps &amp;&amp; ln -s "$PWD/../snabb" deps/snabb
 zig build -p build --release
 build/tern README.md</code></pre>
 <p>Copy <code>build/tern</code> anywhere on your PATH. It is one static file with no other dependencies. With Guix, <code>guix build -f guix.scm</code> does all of the above.</p>
@@ -239,7 +239,7 @@ symbol: x; kept the old config</code></pre>
 <rect x=20 y=32 width=320 height=40 fill=none stroke='#33302e'/>
 <text x=30 y=50 font-size=14>your terminal</text><text x=30 y=66 font-size=12 fill='#66605c'>keys in, changed cells out</text>
 <rect x=20 y=86 width=320 height=62 fill=none stroke='#990f3d' stroke-width='2'/>
-<text x=30 y=104 font-size=14 fill='#990f3d'>Clojure, on fastbb</text>
+<text x=30 y=104 font-size=14 fill='#990f3d'>Clojure, on snabb</text>
 <text x=30 y=121 font-size=12>keymaps, commands, menus, modules</text>
 <text x=30 y=138 font-size=12>(jj, LSP, Org, Lisp) and your init.clj</text>
 <rect x=20 y=162 width=320 height=78 fill=none stroke='#33302e'/>
@@ -248,7 +248,7 @@ symbol: x; kept the old config</code></pre>
 <text x=30 y=214 font-size=12>piece tree (the text), undo</text>
 <text x=30 y=231 font-size=12>drawing</text>
 </svg></figure>
-<p>The core is written in <b>Zig</b>, a language for small, fast programs, like C. Everything above it is Clojure, run by <b>fastbb</b>, a small Clojure runtime that is also written in Zig. Tern links fastbb in, so both languages live in one process and read the same memory. A key never crosses a pipe or gets copied between them.</p>
+<p>The core is written in <b>Zig</b>, a language for small, fast programs, like C. Everything above it is Clojure, run by <b>snabb</b>, a small Clojure runtime that is also written in Zig. Tern links snabb in, so both languages live in one process and read the same memory. A key never crosses a pipe or gets copied between them.</p>
 <p class=so><b>So:</b> Zig does the per-byte work, Clojure does everything you might change, and they share one process.</p>
 </section>
 
@@ -305,7 +305,7 @@ symbol: x; kept the old config</code></pre>
 
 <section id=s13>
 <h2>13. Starting in milliseconds</h2>
-<p>Tern's own Clojure is about 4,000 lines. Reading and compiling it at every start would take time. So the build starts Tern once, loads all of it, and saves fastbb's memory as an <b>image</b>. The image is appended to the program file:</p>
+<p>Tern's own Clojure is about 4,000 lines. Reading and compiling it at every start would take time. So the build starts Tern once, loads all of it, and saves snabb's memory as an <b>image</b>. The image is appended to the program file:</p>
 <figure><figcaption>The program file, to scale. Almost all of it is the saved image.</figcaption><svg viewBox='0 0 360 70' role=img aria-label='The binary: 6.4 MB of code and 110 MB of saved heap'>
 <rect x=0 y=10 width=19 height=26 fill='#33302e'/>
 <rect x=19 y=10 width=340 height=26 fill=none stroke='#990f3d' stroke-width='2'/>
@@ -327,7 +327,7 @@ symbol: x; kept the old config</code></pre>
 
 <section id=s14>
 <h2>14. Safe to experiment</h2>
-<p>Your config runs inside the editor, on the same thread that reads your keys. A loop that never ends would freeze it. So Tern gives every hook a deadline of 50 ms. fastbb checks the clock every few thousand steps, and stops code that runs over. In the tests, a hook written to loop forever is stopped after 51 ms, and the editor carries on.</p>
+<p>Your config runs inside the editor, on the same thread that reads your keys. A loop that never ends would freeze it. So Tern gives every hook a deadline of 50 ms. snabb checks the clock every few thousand steps, and stops code that runs over. In the tests, a hook written to loop forever is stopped after 51 ms, and the editor carries on.</p>
 <p>Reloads are safe in the same way (step 7). Before a reload Tern copies its keys, commands, hooks and settings, and puts them back if the new file fails.</p>
 <p class=so><b>So:</b> no config you write can hang Tern or lose the config that worked.</p>
 </section>

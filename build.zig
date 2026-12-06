@@ -1,29 +1,29 @@
 const std = @import("std");
 
-// Tern: one static binary, the editor core in Zig with fastbb
+// Tern: one static binary, the editor core in Zig with snabb
 // linked in as a module, so config code and the core share one heap and
 // one thread.
 //
 //   zig build -p build --release      build/tern, ReleaseSafe (assertions on)
 //   zig build test                    unit, model and property tests (Zig)
 //
-// deps/fastbb is fastbb's source (a link to a checkout; check.sh makes
-// it). -Dpcre2=DIR, -Dsqlite=DIR and -Dzlib=DIR as fastbb's own build.
+// deps/snabb is snabb's source (a link to a checkout; check.sh makes
+// it). -Dpcre2=DIR, -Dsqlite=DIR and -Dzlib=DIR as snabb's own build.
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{ .default_target = .{ .abi = .musl, .cpu_model = .native } });
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .safe });
     const home = b.graph.environ_map.get("HOME") orelse "/";
     const pcre2_dir = b.option([]const u8, "pcre2", "unpacked pcre2 source directory") orelse
-        b.pathJoin(&.{ home, ".cache/fastbb/src/pcre2-10.47" });
+        b.pathJoin(&.{ home, ".cache/snabb/src/pcre2-10.47" });
     const sqlite_dir = b.option([]const u8, "sqlite", "unpacked sqlite-autoconf source directory") orelse
-        b.pathJoin(&.{ home, ".cache/fastbb/src/sqlite-autoconf-3530400" });
+        b.pathJoin(&.{ home, ".cache/snabb/src/sqlite-autoconf-3530400" });
     const zlib_dir = b.option([]const u8, "zlib", "unpacked zlib source directory") orelse
-        b.pathJoin(&.{ home, ".cache/fastbb/src/zlib-1.3.1" });
-    const fastbb_dep = b.dependency("fastbb", .{ .target = target, .release = optimize != .debug, .pcre2 = pcre2_dir, .sqlite = sqlite_dir, .zlib = zlib_dir });
-    const fastbb = fastbb_dep.module("fastbb");
+        b.pathJoin(&.{ home, ".cache/snabb/src/zlib-1.3.1" });
+    const snabb_dep = b.dependency("snabb", .{ .target = target, .release = optimize != .debug, .pcre2 = pcre2_dir, .sqlite = sqlite_dir, .zlib = zlib_dir });
+    const snabb = snabb_dep.module("snabb");
 
-    // search.zig calls PCRE2 directly: pcre2.h as fastbb's build translates it.
-    const pcre2_c = fastbb_dep.module("pcre2_c");
+    // search.zig calls PCRE2 directly: pcre2.h as snabb's build translates it.
+    const pcre2_c = snabb_dep.module("pcre2_c");
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -33,11 +33,11 @@ pub fn build(b: *std.Build) void {
         .stack_protector = false,
         .strip = b.option(bool, "strip", "strip debug info (default false)"),
     });
-    mod.addImport("fastbb", fastbb);
+    mod.addImport("snabb", snabb);
     mod.addImport("pcre2_c", pcre2_c);
     const exe = b.addExecutable(.{ .name = "tern", .root_module = mod, .linkage = .static });
 
-    // As fastbb: the raw binary boots from source, saves its image, and the
+    // As snabb: the raw binary boots from source, saves its image, and the
     // image goes on the end of a copy, so a start maps it.
     const dump = b.addRunArtifact(exe);
     dump.addArg("--dump-image");
@@ -54,7 +54,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
-    tmod.addImport("fastbb", fastbb);
+    tmod.addImport("snabb", snabb);
     tmod.addImport("pcre2_c", pcre2_c);
     const tests = b.addTest(.{ .root_module = tmod });
     const run_tests = b.addRunArtifact(tests);

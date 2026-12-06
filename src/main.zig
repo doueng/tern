@@ -1,6 +1,6 @@
-//! tern: the editor. fastbb boots in this process (its embed hook), the
+//! tern: the editor. snabb boots in this process (its embed hook), the
 //! core's natives and Tern's Clojure go into the image, and the main
-//! loop runs in Clojure (src/clj/tern/main.clj) on fastbb's evaluator
+//! loop runs in Clojure (src/clj/tern/main.clj) on snabb's evaluator
 //! thread.
 //!
 //!   tern [FILE...]                 edit
@@ -8,15 +8,15 @@
 //!   tern --eval EXPR               evaluate Clojure inside Tern, print it
 const std = @import("std");
 const sys = @import("sys.zig");
-const fastbb = @import("fastbb");
-const api = fastbb.api;
+const snabb = @import("snabb");
+const api = snabb.api;
 const headless = @import("headless.zig");
 const natives = @import("natives.zig");
 const lisp = @import("lisp/lisp.zig");
 
 pub const tern_init = init;
 
-const libs = [_]fastbb.Lib{
+const libs = [_]snabb.Lib{
     .{ .name = "tern.core", .src = @embedFile("clj/tern/core.clj") },
     .{ .name = "tern.api", .src = @embedFile("clj/tern/api.clj") },
     .{ .name = "tern.reload", .src = @embedFile("clj/tern/reload.clj") },
@@ -89,10 +89,10 @@ pub fn main(init_: std.process.Init.Minimal) !void {
     // Tern's sys.zig is its own copy: its threaded Io spawns wl-copy and
     // the rest with this environment (PATH included).
     sys.setEnviron(init_.environ);
-    // TERN_AS_FBB=1: this binary is fastbb's command line, with Tern's
-    // natives and namespaces in its image, so fastbb's corpus can check
+    // TERN_AS_FBB=1: this binary is snabb's command line, with Tern's
+    // natives and namespaces in its image, so snabb's corpus can check
     // that embedding left the runtime unchanged.
-    if (sys.getenv("TERN_AS_FBB") != null) return fastbb.main(init_);
-    fastbb.embed = .{ .init = init, .main = entry, .libs = &libs };
-    return fastbb.main(init_);
+    if (sys.getenv("TERN_AS_FBB") != null) return snabb.main(init_);
+    snabb.embed = .{ .init = init, .main = entry, .libs = &libs };
+    return snabb.main(init_);
 }

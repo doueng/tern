@@ -9,14 +9,14 @@ how to use it and how it works.
 ## Install
 
 Tern runs on Linux on 64-bit ARM (aarch64) for now. It needs Zig 0.17.1
-(fastbb's zig.scm packages it for Guix) and [fastbb](https://github.com/doueng/fastbb), the Clojure runtime it
+(snabb's zig.scm packages it for Guix) and [snabb](https://github.com/doueng/snabb), the Clojure runtime it
 embeds.
 
-    git clone https://github.com/doueng/fastbb
+    git clone https://github.com/doueng/snabb
     git clone https://github.com/doueng/tern
-    fastbb/deps.sh                      # PCRE2, SQLite and zlib sources, once
+    snabb/deps.sh                      # PCRE2, SQLite and zlib sources, once
     cd tern
-    mkdir -p deps && ln -s "$PWD/../fastbb" deps/fastbb
+    mkdir -p deps && ln -s "$PWD/../snabb" deps/snabb
     zig build -p build --release
     build/tern README.md
 

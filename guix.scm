@@ -1,8 +1,8 @@
 ;; Tern for Guix: guix build -f guix.scm builds bin/tern from this checkout
-;; and a fastbb checkout (one with its embed hook, fastbb.embed). A static aarch64 musl binary for baseline
+;; and a snabb checkout (one with its embed hook, snabb.embed). A static aarch64 musl binary for baseline
 ;; aarch64 (the build runs it to dump its image, and the offload builder
 ;; is not an Apple M1, so -Dcpu=apple_m1 would fault there), with
-;; PCRE2, SQLite and zlib's compressor compiled in from Guix's sources, as fastbb's own
+;; PCRE2, SQLite and zlib's compressor compiled in from Guix's sources, as snabb's own
 ;; guix.scm does. Installing it puts tern on PATH and changes nothing
 ;; else: no EDITOR, no keybinding, no service.
 (use-modules (guix packages)
@@ -15,17 +15,17 @@
              (ice-9 match))
 
 (define %source-dir (dirname (current-filename)))
-;; fastbb: deps/fastbb when the checkout links one, else FASTBB_DIR,
-;; else a fastbb checkout beside this one (../fastbb).
-(define %fastbb-dir
+;; snabb: deps/snabb when the checkout links one, else SNABB_DIR,
+;; else a snabb checkout beside this one (../snabb).
+(define %snabb-dir
   (canonicalize-path
-   (let ((linked (string-append %source-dir "/deps/fastbb")))
+   (let ((linked (string-append %source-dir "/deps/snabb")))
      (cond ((file-exists? linked) linked)
-           ((getenv "FASTBB_DIR") => identity)
-           (else (string-append (dirname %source-dir) "/fastbb"))))))
+           ((getenv "SNABB_DIR") => identity)
+           (else (string-append (dirname %source-dir) "/snabb"))))))
 
-;; Zig 0.17.1, which Guix does not package yet: fastbb's zig.scm.
-(define zig-0.17 (primitive-load (string-append %fastbb-dir "/zig.scm")))
+;; Zig 0.17.1, which Guix does not package yet: snabb's zig.scm.
+(define zig-0.17 (primitive-load (string-append %snabb-dir "/zig.scm")))
 
 (define (source-file? file stat)
   (not (member (basename file) '(".zig-cache" "zig-out" "build" "rel" "deps" "results" ".jj" ".git" "notes" "local.env"))))
@@ -48,12 +48,12 @@
       #~(list "-Dpcre2=/tmp/pcre2-src/pcre2-10.47" "-Dsqlite=/tmp/sqlite-src" "-Dzlib=/tmp/zlib-src")
       #:phases
       #~(modify-phases %standard-phases
-          (add-after 'unpack 'add-fastbb
+          (add-after 'unpack 'add-snabb
             (lambda _
               (mkdir-p "deps")
-              (copy-recursively #$(local-file %fastbb-dir "fastbb-checkout" #:recursive? #t
+              (copy-recursively #$(local-file %snabb-dir "snabb-checkout" #:recursive? #t
                                               #:select? source-file?)
-                                "deps/fastbb")))
+                                "deps/snabb")))
           (add-after 'unpack 'unpack-pcre2
             (lambda _
               (mkdir-p "/tmp/pcre2-src")
@@ -77,12 +77,12 @@
                            (string-append #$output "/bin/tern")))))))
     (supported-systems '("aarch64-linux"))
     (home-page "https://github.com/doueng/tern")
-    (synopsis "Doom-style modal editor in Zig, configured in Clojure on an embedded fastbb")
+    (synopsis "Doom-style modal editor in Zig, configured in Clojure on an embedded snabb")
     (description
      "Tern is a terminal text editor: a persistent piece tree, a Vim engine
 checked against Neovim, parinfer and structural editing for Lisps, and a
 Clojure layer (leader keys, which-key, M-x, describe, modules, live config
-reload, jj, LSP, Org) running on fastbb in the same process.")
+reload, jj, LSP, Org) running on snabb in the same process.")
     (license license:expat)))
 
 tern

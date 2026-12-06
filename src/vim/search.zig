@@ -1,4 +1,4 @@
-//! Search: Vim patterns translated to PCRE2 (the copy fastbb links in),
+//! Search: Vim patterns translated to PCRE2 (the copy snabb links in),
 //! matched a line at a time, so a match never spans lines. 'ignorecase'
 //! and 'smartcase' as Vim, and \c or \C in the pattern override them.
 const std = @import("std");
