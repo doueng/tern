@@ -3,7 +3,7 @@
 # terminals that carry them: a real Ghostty with keys typed by wtype, and a
 # Rex server's send-key, what a multiplexer or keyleader forwards. Both send
 # Ctrl+j as LF (0x0a), the byte Tern used to read as Enter. A Cmd-key
-# remapper such as keyway or kanata passes Ctrl+j through as it is.
+# remapper such as roder or kanata passes Ctrl+j through as it is.
 #
 # The Ghostty part types into whatever Wayland display it runs on, so run it
 # on a throwaway headless compositor, never your desktop:

@@ -274,7 +274,7 @@ def reload_check(tern):
 
 def clipboard_check(tern):
     # The unnamed register is the clipboard: y and d copy to it, p reads
-    # it, and a bracketed paste (Cmd+V: keyway's Shift+Insert, Ghostty's
+    # it, and a bracketed paste (Cmd+V: roder's Shift+Insert, Ghostty's
     # paste_from_clipboard) puts what p would. A fake wl-copy and wl-paste
     # keep the clipboard in a file, so the test never touches the real one.
     d = tempfile.mkdtemp(prefix='tern-clip.')

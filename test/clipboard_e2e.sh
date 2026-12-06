@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cmd+V and p paste the same thing, end to end: a real Ghostty, the real
 # Wayland clipboard (wl-copy, wl-paste) and keys typed with wtype. Cmd+V is
-# Shift+Insert here, what a Cmd-key remapper such as keyway or kanata sends
+# Shift+Insert here, what a Cmd-key remapper such as roder or kanata sends
 # for it; Ghostty's paste_from_clipboard turns it into a bracketed paste.
 #
 # It types into and copies on whatever Wayland display it runs on, so run it
