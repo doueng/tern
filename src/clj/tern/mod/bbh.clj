@@ -157,19 +157,11 @@
     (let [s (quot (- (System/currentTimeMillis) (.toEpochMilli (java.time.Instant/parse iso))) 1000)]
       (cond (< s 60) "now" (< s 3600) (str (quot s 60) "m") (< s 86400) (str (quot s 3600) "h") :else (str (quot s 86400) "d")))))
 
-(defonce ^:private source-version (atom nil))
-
 (defn- stale-names
-  "The bbh processes running older code than the checkout. The checkout's
-  version hashes all of bbh's source, too slow for every reload on a fiber,
-  so it is recomputed at most every 30 s."
+  "The bbh processes running older code than the checkout. bbh hashes its
+  source again only when a file changed, so this costs a stat of each file."
   []
-  (let [now (System/currentTimeMillis)
-        [at v] @source-version
-        v (if (and v (< (- now at) 30000))
-            v
-            (let [v ((requiring-resolve 'bbh.version/fingerprint))] (reset! source-version [now v]) v))]
-    ((requiring-resolve 'bbh.version/stale) ((requiring-resolve 'bbh.super.client/data-dir)) v)))
+  ((requiring-resolve 'bbh.version/stale) ((requiring-resolve 'bbh.super.client/data-dir))))
 
 (defn fetch
   "What the Inbox shows, from the controller: {:sections :header :lines}.
