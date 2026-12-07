@@ -882,10 +882,11 @@
 
 (defn say!
   "TEXT to the Router, or about thread TO to its Worker (the controller
-  routes \"T12 ...\" there), from ORIGIN, :tern unless given."
-  [text to & [origin]]
+  routes \"T12 ...\" there), from ORIGIN, :tern unless given, with the
+  pictures at the absolute paths IMAGES."
+  [text to & [origin images]]
   (let [text (if (string? to) (str to " " text) text)
-        go (fn [origin] (call! {:command :say! :args {:text text :origin origin}}))
+        go (fn [origin] (call! {:command :say! :args (cond-> {:text text :origin origin} (seq images) (assoc :images (vec images)))}))
         ;; A controller on code from before an origin existed refuses it.
         old? (fn [e] (and (= :invalid (:error (ex-data e))) (= :origin (:field (ex-data e)))))]
     (loop [[o & more] (distinct [(or origin :tern) :tern :rex])]
@@ -950,13 +951,69 @@
 ;;; RET in Normal state, sends it as [popup] and closes; ESC in Normal state
 ;;; or C-c C-c closes and keeps the draft for next time; C-c C-k discards.
 ;;; The draft is saved as you type, so a window closed by accident keeps it.
+;;; With TERN_VARV_POPUP_IMAGE, a screenshot's path (Cmd+Shift+I, T353), the
+;;; picture shows above the box and goes with what you send, which may then
+;;; be empty; closing without sending deletes it.
 
 (def popup-buf "*varv popup*")
 
 (defn popup-draft-file []
   (str (app-dir (or (not-empty (System/getenv "XDG_STATE_HOME")) (str (System/getenv "HOME") "/.local/state"))) "/popup-draft.md"))
 
-(defonce popup (atom nil)) ; {:saved text :sending bool :done bool}, while this Tern is the popup
+(defonce popup (atom nil)) ; {:saved text :sending bool :done bool :image path :sent bool}, while this Tern is the popup
+
+(def popup-shot-buf "*varv popup shot*")
+
+(defn popup-image
+  "The screenshot to send with the popup's words: TERN_VARV_POPUP_IMAGE, when the file is there."
+  []
+  (some-> (System/getenv "TERN_VARV_POPUP_IMAGE") not-empty (#(when (.exists (java.io.File. %)) %))))
+(def popup-box-rows "The box's height under a screenshot, its mode line included." 6)
+
+(defn- drop-shot!
+  "Delete the popup's screenshot unless it was sent: it stays only where a
+  message took it."
+  []
+  (let [{:keys [image sent]} @popup]
+    (when (and image (not sent))
+      (.delete (java.io.File. image))
+      (swap! popup dissoc :image))))
+
+(defn- fit
+  "S cut to N characters, ending in … when cut."
+  [s n]
+  (if (<= (count s) n) s (str (subs s 0 (max 0 (dec n))) "…")))
+
+(defn- draw-shot!
+  "Buffer popup-shot-buf: the screenshot IMAGE as large as fits a terminal of
+  ROWS and COLS above the box, under a line that says what it is. With SEND?,
+  also the picture itself to the terminal."
+  [image [rows cols] send?]
+  (let [[pw ph] (or (png-size image) [16 10])
+        {:keys [ratio]} (image-config)
+        ;; The window: its rows less the heading and its mode line.
+        room (max 2 (- rows popup-box-rows 1 2))
+        width (max 4 (min (- cols 2) (long (/ room (* ratio (/ (double ph) (max 1 pw))))) 128))
+        [icols irows] (v/image-size [pw ph] width ratio)
+        id (v/image-id (str image " " (.lastModified (java.io.File. image)) " " icols "x" irows))
+        heading (fit (format "Screenshot %dx%d, sent with your words; ESC deletes it" pw ph) (max 1 (dec cols)))
+        h (show! popup-shot-buf (str/join "\n" (cons heading (v/image-lines icols irows))) "markdown")]
+    (tern.core/set-images! h (vec (for [r (range irows)] [(inc r) id r])))
+    (when send? (send-images! [[id (v/image-command image id icols irows)]]))))
+
+(defn- show-shot!
+  "The screenshot IMAGE in this window above the box, drawn again whenever
+  the terminal's size changes: at startup Tern does not know it yet, and the
+  terminal keeps the alternate screen's images apart, so the picture itself
+  goes once the editor runs."
+  [image]
+  (draw-shot! image (tern.core/size) false)
+  (let [drawn (atom nil)]
+    (t/every! ::popup-shot 200 (fn []
+                                 (let [size (tern.core/size)]
+                                   (when (not= size @drawn)
+                                     (reset! drawn size)
+                                     (draw-shot! image size true)))))))
 
 (defn- popup-text []
   (if (handle-of popup-buf)
@@ -994,9 +1051,11 @@
 
 (defn- popup-quit!
   "Quit. KEEP false: what the box holds is sent or discarded, so it is no
-  draft, and the :quit hook must not save it again."
+  draft, and the :quit hook must not save it again. A screenshot not sent is
+  deleted either way."
   [keep]
   (if keep (save-draft!) (do (save-draft! "") (swap! popup assoc :done true)))
+  (drop-shot!)
   (t/ex! "qa!"))
 
 (defn popup-send!
@@ -1005,16 +1064,18 @@
   sending, keep the popup open with the new edits instead of discarding them."
   []
   (let [raw (popup-text)
-        text (str/trim raw)]
+        text (str/trim raw)
+        image (:image @popup)]
     (cond
       (:sending @popup) (t/message "sending...")
-      (str/blank? text) (t/message "write something first")
+      (and (str/blank? text) (not image)) (t/message "write something first")
       :else
       (do (save-draft! raw)
           (swap! popup assoc :sending true)
           (t/message "sending...")
-          (async! #(say! text :router :popup)
+          (async! #(if image (say! text :router :popup [image]) (say! text :router :popup))
                   (fn [r]
+                    (when image (swap! popup assoc :sent true :image nil))
                     (let [unchanged? (= (str/trim (popup-text)) text)]
                       (notify! "Sent to varv" (str (str/upper-case (subs (sent-message r) 0 1)) (subs (sent-message r) 1)) unchanged?)
                       (if unchanged?
@@ -1043,9 +1104,13 @@
   []
   (reset! popup {:saved nil})
   (let [f (java.io.File. (popup-draft-file))
-        draft (if (.exists f) (slurp f) "")]
-    (swap! popup assoc :saved draft)
+        draft (if (.exists f) (slurp f) "")
+        image (popup-image)]
+    (swap! popup assoc :saved draft :image image)
     (t/ex! "only")
+    (when image
+      (show-shot! image)
+      (tern.core/split-below! popup-box-rows))
     (tern.core/scratch! popup-buf draft)
     (tern.core/readonly! false)
     (tern.core/set-lang! "markdown")
@@ -1058,10 +1123,12 @@
                  ["C-c C-c" popup-close!] ["C-c C-k" popup-discard!]]]
     (t/bind! [:buffer popup-buf] k f))
   (t/every! ::popup-draft 300 save-draft!)
-  (t/add-hook! :quit ::popup-draft #(save-draft!))
+  (t/add-hook! :quit ::popup-draft #(do (t/cancel! ::popup-shot) (save-draft!) (drop-shot!)))
   ;; varv's code loads now, not on the first send.
   (future (try (load-varv!) (catch Throwable _ nil)))
-  (t/message "To the Router: C-n, or RET in Normal, sends; ESC closes and keeps it; C-c C-k discards"))
+  (t/message (if (:image @popup)
+                "C-n sends with the shot; ESC drops it"
+                "To the Router: C-n, or RET in Normal, sends; ESC closes and keeps it; C-c C-k discards")))
 
 ;;; Docs and images.
 

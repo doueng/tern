@@ -99,6 +99,43 @@
       (check "edits during send stay in buffer" (= "first more" (text)) (text))
       (check "edits during send saved as draft" (= "first more" (draft-text)) (draft-text)))))
 
+;; With a screenshot (Cmd+Shift+I, T353): it shows above the box, goes with
+;; the words, which may be none, and ESC deletes it without sending.
+(.delete draft)
+(def shots (atom []))
+(defn shot-file []
+  (let [f (java.io.File/createTempFile "popup-shot" ".png")]
+    (spit f "not really a png")
+    (str f)))
+(let [img (shot-file)
+      quits0 @quits]
+  (with-redefs [t/ex! (fn [s] (if (= "qa!" s) (swap! quits inc) (ex0 s)))
+                varv/popup-image (constantly img)
+                varv/say! (fn [text to origin & [images]]
+                            (swap! shots conj [text to origin images])
+                            {:to :router})]
+    (varv/open-popup!)
+    (check "with a shot, the box is current" (varv/current? varv/popup-buf))
+    (check "under the shot's window" (and (= 2 (count (tern.core/windows))) (varv/window-of varv/popup-shot-buf)) (tern.core/windows))
+    (check "in insert" (= :insert (tern.core/mode)) (tern.core/mode))
+    (press "C-n")
+    (settle!)
+    (check "C-n with no words sends the shot" (= [["" :router :popup [img]]] @shots) @shots)
+    (check "and closes" (= (inc quits0) @quits) @quits)
+    (check "and keeps the file it sent" (.exists (java.io.File. img))))
+  (let [img2 (shot-file)]
+    (with-redefs [t/ex! (fn [s] (if (= "qa!" s) (swap! quits inc) (ex0 s)))
+                  varv/popup-image (constantly img2)
+                  varv/say! (fn [text to origin & [images]]
+                              (swap! shots conj [text to origin images])
+                              {:to :router})]
+      (varv/open-popup!)
+      (press "l o o k ESC ESC")
+      (check "ESC closes the popup with a shot" (= (+ 2 quits0) @quits) @quits)
+      (check "without sending" (= 1 (count @shots)) @shots)
+      (check "and deletes the shot" (not (.exists (java.io.File. img2))))
+      (check "but keeps the words" (= "look" (draft-text)) (draft-text)))))
+
 (.delete draft)
 (if (seq @fails)
   (do (println "FAIL" (pr-str @fails)) (System/exit 1))
