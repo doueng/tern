@@ -8,7 +8,8 @@ const ESC = "\x1b";
 const MODES = ["NORMAL", "REC", "INSERT", "REPLACE", "VISUAL", "V-LINE", "V-BLOCK", "COMMAND"];
 
 type View = { drawn: boolean; mode: string | null; key: string | null; lines: string[]; line: number; col: number; dirty: boolean;
-  bottom: string; jumping: boolean; escEndsVisualJump: boolean; afterMacro: boolean; prompt: boolean; readonly: boolean };
+  bottom: string; jumping: boolean; escEndsVisualJump: boolean; afterMacro: boolean; prompt: boolean; readonly: boolean;
+  jumpAsked: boolean; jumpOk: boolean; wordTyped: string | null; jkOk: boolean };
 
 const VISUALS = ["VISUAL", "V-LINE", "V-BLOCK"];
 
@@ -29,6 +30,21 @@ let prevMode: string | null = null;
 let afterMacro = false;
 let macroPlayed = false;
 const PENDING = ["@a", "ds", "dS", "cs", "ys"];
+// Bombadil reads the screen once Tern has written nothing for 50 ms, so a
+// Tern that stalls longer (swapping, say) shows a screen from before the
+// key: a rule about a key's effect waits for it up to 1 s instead of
+// reading the next screen. prev is the screen before this one; settled the
+// last one that differed from the one before it, and carried the keys sent
+// since, which Tern may not have read yet.
+let prev: View | null = null;
+let settled: View | null = null;
+let carried: string[] = [];
+// An s that asked for a jump and the keys sent after it, until Tern draws.
+let asked: { from: View; keys: string[] } | null = null;
+// j and k move one line at most, by visual rows with wrap on or by lines
+// with it off; over a closed fold (org-ellipsis on screen) they skip its
+// lines, as in Vim.
+const folded = (s: View) => s.lines.some((l) => /\S \.\.\.\s*$/.test(l));
 const view = extract((s): View => {
   const n = s.grid.size.rows;
   const lines: string[] = [];
@@ -48,7 +64,7 @@ const view = extract((s): View => {
   if (key === "@a") macroPlayed = true;
   if (key !== null && PENDING.includes(key)) afterMacro = true;
   else if (key === ESC && !macroPlayed) afterMacro = false;
-  return {
+  const cur: View = {
     drawn,
     mode,
     key,
@@ -66,7 +82,46 @@ const view = extract((s): View => {
     // any picker ("References: query_   3/40") and LSP rename. Its title
     // row starts at column 1, where text rows have the gutter's 2 columns.
     prompt: lines.some((l) => /^\s*M-x /.test(l)) || /^ [A-Z][\w -]*: /.test(lines[n - 3] ?? ""),
+    jumpAsked: false,
+    jumpOk: true,
+    wordTyped: null,
+    jkOk: true,
   };
+  // Bombadil picks a key by the screen before it, so the key means what
+  // that screen says only when Tern had drawn every key before it: when
+  // that screen changed and no key since left the screen as it was.
+  const known = prev !== null && prev === settled && carried.length === 0;
+  // s in normal mode with nothing pending, q's register included.
+  cur.jumpAsked = known && key === "s" && prev!.mode === "NORMAL" && !prev!.jumping && prev!.key !== "q" && !prev!.afterMacro && !prev!.prompt;
+  cur.wordTyped = known && prev!.mode === "INSERT" && !cur.readonly && key !== null && /^[a-z]{3,6}$/.test(key) ? key : null;
+  // j and k from a settled normal-mode screen move one line for each key
+  // Tern may have read since; any other key among those may move further.
+  const changed = prev === null || prev.bottom !== bottom || prev.line !== cur.line || prev.col !== cur.col || prev.mode !== mode || prev.lines.join("\n") !== lines.join("\n");
+  if (key !== null && !changed) carried.push(key);
+  else if (key !== null) {
+    const ks = [...carried, key];
+    const a = settled;
+    if (a && a.mode === "NORMAL" && !a.jumping && !a.afterMacro && !a.prompt && !folded(a) && ks.every((k) => k === "j" || k === "k"))
+      cur.jkOk = Math.abs(cur.line - a.line) <= ks.length;
+    carried = [];
+  }
+  // The first screen Tern draws after an s shows its prompt: char 1:, or
+  // char 2:, jump: or zero candidates when later keys came in the same
+  // read. Escape or a control key may end the jump unseen, and two
+  // characters may land it at once.
+  if (cur.jumpAsked) asked = { from: prev!, keys: [] };
+  else if (asked && key !== null) asked.keys.push(key);
+  if (asked && changed) {
+    const ks = asked.keys;
+    if (ks.length === 0) cur.jumpOk = bottom.startsWith("char 1:");
+    else if (!ks.some((k) => /[\x00-\x1f\x7f]/.test(k)))
+      cur.jumpOk = jumping || bottom.startsWith("zero candidates") ||
+        (ks.join("").length >= 2 && (cur.line !== asked.from.line || cur.col !== asked.from.col));
+    asked = null;
+  }
+  if (changed) settled = cur;
+  prev = cur;
+  return cur;
 });
 const v = () => view.current;
 
@@ -91,20 +146,11 @@ export const jumpHoldsCursor = always(() => {
   return next(() => !was.jumping || !v().jumping || (v().line === was.line && v().col === was.col));
 });
 
-// s in normal mode, with nothing pending, prompts for the first character.
-export const jumpPrompts = always(() => {
-  const was = v();
-  return next(() => !(v().key === "s" && was.mode === "NORMAL" && !was.jumping && was.key !== "q" && !was.afterMacro && !was.prompt) || v().bottom.startsWith("char 1:"));
-});
+// s in normal mode, with nothing pending, prompts for the first character
+// on the next screen Tern draws.
+export const jumpPrompts = always(() => v().jumpOk);
 
-// j and k move one line at most, by visual rows with wrap on or by lines
-// with it off; over a closed fold (org-ellipsis on screen) they skip its
-// lines, as in Vim.
-const folded = (s: View) => s.lines.some((l) => /\S \.\.\.\s*$/.test(l));
-export const jkMoveOneLine = always(() => {
-  const was = v();
-  return next(() => !(was.mode === "NORMAL" && !was.jumping && !was.afterMacro && !was.prompt && !folded(was) && (v().key === "j" || v().key === "k")) || Math.abs(v().line - was.line) <= 1);
-});
+export const jkMoveOneLine = always(() => v().jkOk);
 
 // Line and column are 1-based and stay on the screen's scale.
 export const positionSane = always(() => v().line >= 1 && v().col >= 1);
@@ -112,16 +158,12 @@ export const positionSane = always(() => v().line >= 1 && v().col >= 1);
 // Tern never shows a Zig panic or a Clojure stack trace.
 export const noCrash = always(() => !v().lines.some((l) => /panic|reached unreachable|Exception|integer overflow/.test(l)));
 
-// A word typed in insert mode shows on the screen, unless the buffer is
-// read-only.
+// A word typed in insert mode shows on the screen within 1 s, unless the
+// buffer is read-only. A view scrolled right (Vim's sidescroll 1) may hide
+// the word's first letters, so its last two must show.
 export const typedWordShows = always(() => {
-  const was = v().mode;
-  return next(() => {
-    const k = v().key;
-    // A view scrolled right (Vim's sidescroll 1) may hide the word's first
-    // letters, so its last two must show.
-    return was !== "INSERT" || v().readonly || k === null || !/^[a-z]{3,6}$/.test(k) || v().lines.some((l) => l.includes(k.slice(-2)));
-  });
+  const w = v().wordTyped ?? "";
+  return now(() => w !== "").implies(eventually(() => v().lines.some((l) => l.includes(w.slice(-2)))).within(1, "seconds"));
 });
 
 const key = (k: string) => ({ TypeText: { Regexp: k.replace(/[.\[\]$^\\*+?(){}|]/g, (c) => "\\" + c) } });
