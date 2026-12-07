@@ -1,6 +1,6 @@
 """Tern in a pty, read back as a screen: a small terminal emulator over
 what Tern writes (cursor moves, SGR colours, text), so tests can check the
-cells, their colours and the cursor. Run a named check (wrap, reload, clipboard);
+cells, their colours and the cursor. Run a named check (wrap, reload, clipboard, popup);
 test/rex_screen.clj has the wrap walk and Ctrl+j in a real Rex pane:
     python3 -I test/screen.py wrap rel/tern
 Each check prints what it saw and exits 1 on a failure."""
@@ -120,6 +120,15 @@ class Screen:
     def line_col(self):
         m = re.search(r'(\d+):(\d+)\s*$', self.status())
         return (int(m.group(1)), int(m.group(2))) if m else None
+
+    def resize(self, cols, rows):
+        # TIOCSWINSZ on the pty sends Tern SIGWINCH, as a window resize does.
+        self.cols, self.rows = cols, rows
+        self.cells = [[' '] * cols for _ in range(rows)]
+        self.fg = [[None] * cols for _ in range(rows)]
+        self.y = self.x = 0
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+        self.pump(quiet=0.3, most=3.0)
 
     def close(self):
         try:
@@ -304,7 +313,57 @@ def clipboard_check(tern):
         scr.close()
         shutil.rmtree(d, ignore_errors=True)
 
+def words_of(rows):
+    return ' '.join(' '.join(r.split()) for r in rows).split()
+
+def popup_check(tern):
+    # Cmd+I's popup (TERN_VARV=popup): a message longer than the window
+    # wraps on word boundaries within its width, wraps again when the
+    # window resizes, j and k move by visual row, and C-n sends the text
+    # exactly as typed, its own line break kept and no wrap breaks added.
+    d = tempfile.mkdtemp(prefix='tern-popup.')
+    cfg, home, state, src = (os.path.join(d, x) for x in ('cfg', 'home', 'state', 'varv-src'))
+    for x in (os.path.join(cfg, 'tern'), home, state, src): os.makedirs(x)
+    sent = os.path.join(d, 'sent.edn')
+    with open(os.path.join(cfg, 'tern', 'init.clj'), 'w') as f:
+        f.write('(ns user.config (:require [tern.api :as t] [tern.mod.varv :as varv]))\n(t/reload-on-save! false)\n(t/modules! :varv)\n'
+                '(alter-var-root (var varv/say!) (constantly (fn [text to & [origin]] (spit %s (pr-str [text to origin])) {:to :router})))\n' % ('"' + sent + '"'))
+    first = ' '.join(['please wrap this long message so the whole of it shows while typing'] * 2)
+    msg = first + '\nand a second line'
+    env = {'HOME': home, 'TERN_LEADER': '/dev/null', 'XDG_RUNTIME_DIR': d, 'XDG_CONFIG_HOME': cfg,
+           'XDG_STATE_HOME': state, 'TERN_VARV': 'popup', 'TERN_VARV_SRC': src}
+    scr = Screen([os.path.abspath(tern)], 40, 16, env, cwd=d)
+    def body():
+        rows = []
+        for y in range(scr.rows - 2):
+            r = scr.text(y)
+            if r.strip() in ('', '~'): break
+            rows.append(r)
+        return rows
+    try:
+        scr.pump(most=5)
+        scr.send([c if c != '\n' else '\r' for c in msg], gap=0.005)
+        rows = body()
+        check('popup: the long line wraps onto rows within 40 columns', len(rows) >= 5 and all(len(r.rstrip()) <= 40 for r in rows), scr)
+        check('popup: wrapped rows break between words, losing none', words_of(rows) == msg.split(), scr)
+        scr.send(['\x1b', 'gg', 'jjj'])
+        scr.pump(quiet=0.3)
+        # Line 1 fills rows 0 to 3: three j stay in it, one visual row each.
+        check('popup: j moves by visual row within line 1', (scr.y, scr.x) == (3, 2), scr)
+        scr.send(['kkk'])
+        scr.pump(quiet=0.3)
+        check('popup: k comes back to the first row', (scr.y, scr.x) == (0, 2), scr)
+        scr.resize(28, 16)
+        rows = body()
+        check('popup: a resize to 28 columns wraps it again', len(rows) >= 7 and all(len(r.rstrip()) <= 28 for r in rows) and words_of(rows) == msg.split(), scr)
+        scr.send(['\x0e'])
+        check('popup: C-n sends the text unchanged', wait_for(lambda: os.path.exists(sent) and os.path.getsize(sent) > 0, scrs=(scr,))
+              and open(sent).read() == '[%s :router :popup]' % ('"' + msg.replace('\n', '\\n') + '"'), scr)
+    finally:
+        scr.close()
+        shutil.rmtree(d, ignore_errors=True)
+
 if __name__ == '__main__':
     {'wrap': wrap_org_check, 'reload': reload_check,
-     'clipboard': clipboard_check}[sys.argv[1]](sys.argv[2])
+     'clipboard': clipboard_check, 'popup': popup_check}[sys.argv[1]](sys.argv[2])
     sys.exit(1 if FAILS else 0)

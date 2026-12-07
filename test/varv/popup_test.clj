@@ -39,6 +39,7 @@
   (check "the popup box is current" (varv/current? varv/popup-buf))
   (check "the only window" (= 1 (count (tern.core/windows))) (tern.core/windows))
   (check "in insert" (= :insert (tern.core/mode)) (tern.core/mode))
+  (check "long lines soft-wrap" (true? (:wrap (t/buffer))) (t/buffer))
   (press "h i RET t h e r e")
   (check "RET in insert breaks a line" (= "hi\nthere" (text)) (text))
   (press "ESC")

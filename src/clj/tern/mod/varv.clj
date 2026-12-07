@@ -1049,6 +1049,9 @@
     (tern.core/scratch! popup-buf draft)
     (tern.core/readonly! false)
     (tern.core/set-lang! "markdown")
+    ;; Long lines wrap at the window's edge, on screen only: the text sent
+    ;; keeps its own line breaks, and j and k move by visual row.
+    (t/wrap! true :local)
     (tern.core/set-cursor! (tern.core/buf-len))
     (when-not (= :insert (tern.core/mode)) (t/keys! "A")))
   (doseq [[k f] [["C-n" popup-send!] ["RET" (in-normal "RET" popup-send!)] ["ESC" (in-normal "ESC" popup-close!)]
