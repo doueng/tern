@@ -91,8 +91,11 @@ python3 -I test/screen.py wrap rel/tern
 
 echo '== clipboard (y and d copy, p reads it, a bracketed paste (Cmd+V) is p; a fake wl-copy and wl-paste)'
 python3 -I test/screen.py clipboard rel/tern
-echo '== Ctrl+j (LF) is C-j, focus down, not Enter'
-python3 -I test/screen.py ctrlj rel/tern
+echo '== Rex pane: the wrap walk (goldens in test/rex/golden), Ctrl+j and Ctrl+k move focus, not Enter'
+# Tern in panes of a throwaway Rex server, as rexdrive scenarios (guix's
+# desktop/build/rexdrive). Exit 2 means no rexdrive was found: skipped.
+status=0; bb test/rex_screen.clj rel/tern || status=$?
+if [ $status = 2 ]; then echo 'skip: no rexdrive (REXDRIVE)'; elif [ $status != 0 ]; then exit $status; fi
 
 echo '== read-only buffers refuse edits'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/readonly.clj")'

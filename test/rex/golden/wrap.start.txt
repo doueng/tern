@@ -1,0 +1,17 @@
+  (ns sample)
+  the quick brown fox jumps over the lazy dog the quick brow
+  short
+  word word word word word word word word word word word wor
+  last line
+  ~
+  ~
+  ~
+  ~
+  ~
+  ~
+  ~
+  ~
+  ~
+ NORMAL  sample.txt                               text  1:1
+
+-- cursor 1,3

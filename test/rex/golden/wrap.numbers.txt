@@ -1,0 +1,17 @@
+    1 (ns sample)
+    2 the quick brown fox jumps over the lazy dog the quick
+      brown fox jumps over the lazy dog the quick brown fox
+      jumps over the lazy dog the quick brown fox jumps over
+      the lazy dog the quick brown fox jumps over the lazy
+      dog the quick brown fox jumps over the lazy dog
+    3 short
+    4 word word word word word word word word word word word
+      word word word word word word word word word word word
+      word word word word word word word word word word word
+      word word word word word word word word word word word
+      word word word word word word word word word word word
+      word word word word word word word word word word word
+      word word word word word word word word word word word
+ NORMAL  sample.txt                               text  1:1
+line numbers here: absolute
+-- cursor 1,7

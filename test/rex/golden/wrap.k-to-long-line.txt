@@ -1,0 +1,17 @@
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word
+  last line
+ NORMAL  sample.txt                           text  4:15000
+wrap here: on
+-- cursor 13,42

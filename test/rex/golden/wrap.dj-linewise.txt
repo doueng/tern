@@ -1,0 +1,17 @@
+  short
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+ NORMAL  sample.txt ●                             text  1:1
+wrap here: on
+-- cursor 1,3

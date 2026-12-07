@@ -1,0 +1,17 @@
+  (ns sample)
+  the quick brown fox jumps over the lazy dog the quick
+  brown fox jumps over the lazy dog the quick brown fox
+  jumps over the lazy dog the quick brown fox jumps over the
+  lazy dog the quick brown fox jumps over the lazy dog the
+  quick brown fox jumps over the lazy dog
+  short
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+  word word word word word word word word word word word
+ NORMAL  sample.txt                              text  2:55
+wrap here: on
+-- cursor 3,3
