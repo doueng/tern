@@ -52,8 +52,9 @@
 ;; :insert, :motion (normal and visual), or [:lang :clojure],
 ;; [:buffer "*jj*"] for the keys of one language or buffer, which come
 ;; first; {:lang :clojure :mode :normal} is one language's keys in one
-;; mode. A target is a command name, a function, or a key string for the
-;; Vim engine ("keys:dd").
+;; mode, and {:buffer "*tree*" :mode :normal} one buffer's, before all.
+;; A target is a command name, a function, or a key string for the Vim
+;; engine ("keys:dd").
 
 (defonce keymaps (atom {}))
 (defonce labels (atom {}))
@@ -62,7 +63,9 @@
   ([modes ks target] (bind! modes ks target nil))
   ([modes ks target label]
    (let [modes (cond (keyword? modes) [modes]
-                     (map? modes) (mapv (fn [m] [:lang-mode (:lang modes) m])
+                     (map? modes) (mapv (fn [m] (if (:buffer modes)
+                                                  [:buffer-mode (:buffer modes) m]
+                                                  [:lang-mode (:lang modes) m]))
                                         (let [m (:mode modes)] (if (keyword? m) [m] m)))
                      (#{:lang :buffer} (first modes)) [modes]
                      :else modes)
@@ -167,6 +170,16 @@
 (defn lang [] (:lang (buffer)))
 (defn ex! [s] (tern.core/ex s))
 (defn keys! [s] (tern.core/feed-keys s))
+
+;; Saving a buffer with no file: :w and SPC f s in one asks its writer,
+;; by buffer name, as a file tree applies its edits (else E32).
+
+(defonce writers (atom {}))
+
+(defn on-write!
+  "f runs when a buffer named name, with no file, is written."
+  [name f]
+  (swap! writers assoc name f))
 
 (defn line-numbers!
   "Line numbers :absolute, :relative or :off, for every buffer (the

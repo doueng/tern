@@ -425,7 +425,12 @@ fn save(v: *Vim, path: ?[]const u8) !void {
     const b = v.buf();
     var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
     const abs = if (path) |p| ed.absolute(&abs_buf, p) else null;
-    if (abs == null and b.path == null) return error.NoFileName;
+    if (abs == null and b.path == null) {
+        // A buffer with no file: config may save it, as a file tree applies
+        // its edits (tern.main's "write" request); else E32.
+        if (ed.curSlot().scratch) return v.request("write");
+        return error.NoFileName;
+    }
     try b.save(abs);
     if (abs) |a| {
         const s = ed.curSlot();

@@ -20,7 +20,8 @@
                (:insert :replace) [:insert]
                :cmdline []
                [:normal :motion])]
-    (concat [[:buffer (:name b)]]
+    (concat (map (fn [x] [:buffer-mode (:name b) x]) base)
+            [[:buffer (:name b)]]
             ;; q and the like for every *buffer*, as Emacs's special-mode:
             ;; not while typing in one (*scratch*).
             (when (and (str/starts-with? (str (:name b)) "*") (not (#{:insert :replace} m))) [[:buffer "*"]])
@@ -124,6 +125,10 @@
           cmd (str/replace cmd #"!$" "")]
       (cond (get @t/commands cmd) (binding [t/*args* (first args)] (t/run-command cmd))
             :else (t/error-message (str "E492: Not an editor command: " line))))
+    (= r "write")
+    (if-let [f (get @t/writers (:name (t/buffer)))]
+      (try (f) (catch Throwable e (t/error-message (str "write: " (or (ex-message e) e)))))
+      (t/error-message "E32: No file name"))
     (get @t/commands r) (t/run-command r)
     :else (t/error-message "nothing handles" r)))
 

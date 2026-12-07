@@ -26,6 +26,7 @@ With Guix: `guix build -f guix.scm`.
 
     SPC SPC   find a file         SPC /   search the project
     SPC ,     switch buffer       SPC g g version control status (jj)
+    SPC e     file tree: edit its lines and :w to rename, move, create, delete
     s         jump: two letters, then a label
     SPC h k   what does this key do?
 

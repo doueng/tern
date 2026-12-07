@@ -1,0 +1,15 @@
+  proj/                       │  (ns a)
+    docs/                     │  ~
+    src/                      │  ~
+      alpha.clj               │  ~
+    README.md                 │  ~
+  ~                           │  ~
+  ~                           │  ~
+  ~                           │  ~
+  ~                           │  ~
+  ~                           │  ~
+ Apply 1 change?  y yes (RET)  n no
+ RENAME src/a.clj -> alpha.clj
+ NORMAL  *tree* ●   text  4:9 │ src/a.clj                clojure  1:1
+
+-- cursor 4,11

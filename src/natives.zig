@@ -632,7 +632,7 @@ fn termWrite(args: []Value) E!Value {
     return .nil;
 }
 
-/// (windows): each window as {:index :buffer :cursor :w :h :y :top :line
+/// (windows): each window as {:index :buffer :cursor :x :w :h :y :top :line
 /// :last}, in slot order: :top its first line shown, :line the cursor's,
 /// :last its buffer's last line (0-based), so a test can tell whether it
 /// shows the end.
@@ -645,6 +645,7 @@ fn windowList(args: []Value) E!Value {
             try api.ns.kw("index"),  fixV(i),
             try api.ns.kw("buffer"), fixV(w.buf.int()),
             try api.ns.kw("cursor"), fixV(w.cursor),
+            try api.ns.kw("x"),      fixV(w.x),
             try api.ns.kw("w"),      fixV(w.w),
             try api.ns.kw("h"),      fixV(w.h),
             try api.ns.kw("y"),      fixV(w.y),
@@ -674,6 +675,27 @@ fn splitAbove(args: []Value) E!Value {
     try arity(args, 1, "split-above!");
     const rows = try uint(args[0], "split-above!");
     ed.splitAbove(@intCast(@min(rows, 1000))) catch return fail("split-above!: too many windows", .{});
+    return .nil;
+}
+
+/// (split-left-edge! cols): the whole screen split with a new window at
+/// its left edge, cols wide as the screen resizes, beside every window
+/// there was; the new one is current and shows the same buffer. A file
+/// tree's sidebar.
+fn splitLeftEdge(args: []Value) E!Value {
+    try arity(args, 1, "split-left-edge!");
+    const cols = try uint(args[0], "split-left-edge!");
+    ed.splitLeftEdge(@intCast(@min(cols, 1000))) catch return fail("split-left-edge!: too many windows", .{});
+    return .nil;
+}
+
+/// (reset-undo! handle): buffer handle's undo history dropped; its text
+/// now is the only version and counts as saved. A view drawn afresh from
+/// the disk (a file tree) cannot be undone into an older drawing.
+fn resetUndo(args: []Value) E!Value {
+    try arity(args, 1, "reset-undo!");
+    const b = ed.buffer(try handleArg(args[0], "reset-undo!")).?;
+    b.forgetHistory() catch return api.err.outOfMemory();
     return .nil;
 }
 
@@ -1092,6 +1114,8 @@ const entries = [_]Entry{
     .{ .name = "scroll-window!", .f = scrollWindow },
     .{ .name = "split-below!", .f = splitBelow },
     .{ .name = "split-above!", .f = splitAbove },
+    .{ .name = "split-left-edge!", .f = splitLeftEdge },
+    .{ .name = "reset-undo!", .f = resetUndo },
     .{ .name = "diags-here", .f = diagsAt },
     .{ .name = "deadline!", .f = deadline },
     .{ .name = "leave-terminal!", .f = leaveTerminal },

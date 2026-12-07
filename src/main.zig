@@ -28,6 +28,9 @@ const libs = [_]snabb.Lib{
     .{ .name = "tern.mod.jj", .src = @embedFile("clj/tern/mod/jj.clj") },
     .{ .name = "tern.mod.lsp", .src = @embedFile("clj/tern/mod/lsp.clj") },
     .{ .name = "tern.mod.rex", .src = @embedFile("clj/tern/mod/rex.clj") },
+    .{ .name = "tern.tree.plan", .src = @embedFile("clj/tern/tree/plan.clj") },
+    .{ .name = "tern.tree.fs", .src = @embedFile("clj/tern/tree/fs.clj") },
+    .{ .name = "tern.mod.tree", .src = @embedFile("clj/tern/mod/tree.clj") },
     .{ .name = "tern.varv.view", .src = @embedFile("clj/tern/varv/view.clj") },
     .{ .name = "tern.mod.varv", .src = @embedFile("clj/tern/mod/varv.clj") },
 };
@@ -37,7 +40,7 @@ fn init() anyerror!void {
     try natives.define();
     // Tern's namespaces are read and compiled here, once, so the image
     // holds them and a start only maps it.
-    _ = try eval("(require 'tern.api 'tern.reload 'tern.control 'tern.main 'tern.default 'tern.mod.lisp 'tern.mod.org 'tern.mod.jj 'tern.mod.lsp 'tern.mod.rex 'tern.varv.view 'tern.mod.varv)");
+    _ = try eval("(require 'tern.api 'tern.reload 'tern.control 'tern.main 'tern.default 'tern.mod.lisp 'tern.mod.org 'tern.mod.jj 'tern.mod.lsp 'tern.mod.rex 'tern.tree.plan 'tern.tree.fs 'tern.mod.tree 'tern.varv.view 'tern.mod.varv)");
 }
 
 fn eval(src: []const u8) !api.value.Value {

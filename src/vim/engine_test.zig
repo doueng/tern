@@ -298,6 +298,60 @@ test "splitAbove: a fixed list over the window, through resizes, a box and close
     try std.testing.expectEqual(@as(u16, 23), ed.wins[ed.cur].h);
 }
 
+// A file tree's sidebar: split-left-edge puts the new window at the
+// screen's left edge, the full height and its width fixed as the screen
+// resizes, beside the split there was; a close gives the columns back.
+test "splitLeftEdge: a fixed sidebar beside every window, through resizes and close" {
+    const ed = try gpa.create(Editor);
+    defer gpa.destroy(ed);
+    ed.* = .{};
+    try ed.init();
+    const main = ed.cur;
+    try ed.split(.cols);
+    const other = ed.cur;
+    try ed.splitLeftEdge(30);
+    const tree = ed.cur;
+    try std.testing.expect(tree != main and tree != other);
+    ed.arrange();
+    // 80 columns: 30 for the tree, one for its separator, 49 for the pair.
+    try std.testing.expectEqual(@as(u16, 0), ed.wins[tree].x);
+    try std.testing.expectEqual(@as(u16, 30), ed.wins[tree].w);
+    try std.testing.expectEqual(@as(u16, 23), ed.wins[tree].h);
+    try std.testing.expectEqual(@as(u16, 31), ed.wins[other].x);
+    try std.testing.expectEqual(@as(u16, 80), ed.wins[main].x + ed.wins[main].w);
+    ed.cols = 120;
+    ed.arrange();
+    try std.testing.expectEqual(@as(u16, 30), ed.wins[tree].w);
+    try std.testing.expectEqual(@as(u16, 120), ed.wins[main].x + ed.wins[main].w);
+    // h from the window beside it lands in the tree.
+    ed.cur = other;
+    try std.testing.expectEqual(@as(?u16, tree), ed.neighbour(.left));
+    ed.cur = tree;
+    try std.testing.expect(ed.closeWindow());
+    ed.arrange();
+    try std.testing.expectEqual(@as(u16, 0), ed.wins[other].x);
+    try std.testing.expectEqual(@as(u16, 120), ed.wins[main].x + ed.wins[main].w);
+    try std.testing.expectEqual(@as(usize, 2), ed.windowCount());
+}
+
+// A view drawn afresh drops its undo history: u has nowhere to go.
+test "forgetHistory: the text now is the only version, and clean" {
+    const ed = try gpa.create(Editor);
+    defer gpa.destroy(ed);
+    ed.* = .{};
+    try ed.init();
+    const b = ed.curBuf();
+    try b.insert(0, "one\n");
+    try b.commit();
+    try b.insert(0, "two\n");
+    try b.commit();
+    try std.testing.expect(b.dirty());
+    try b.forgetHistory();
+    try std.testing.expect(!b.dirty());
+    try std.testing.expectEqual(@as(?@import("../core/buffer.zig").Buffer.Step, null), try b.undo());
+    try std.testing.expectEqual(@as(u64, 8), b.len());
+}
+
 test "ex substitute and global" {
     try check("foo bar foo\nfoo\n", ":%s/foo/x/g<CR>", "{\"lines\":[\"x bar x\",\"x\"],\"line\":2,\"col\":0,\"mode\":\"normal\"}");
     try check("a1\nb\na2\n", ":g/a/d<CR>", "{\"lines\":[\"b\"],\"line\":1,\"col\":0,\"mode\":\"normal\"}");

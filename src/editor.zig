@@ -136,7 +136,8 @@ pub const LayoutNode = struct {
     used: bool = false,
     /// Rows split: b keeps this many rows (its mode line included) and a
     /// takes the rest, as a chat's input under its conversation;
-    /// 0 halves them.
+    /// 0 halves them. Cols split: the columns of a, the left window, when
+    /// fixed_top (a file tree's sidebar).
     fixed: u16 = 0,
     /// With fixed: a, the window above, keeps the rows instead, as varv's
     /// thread list over the selected thread.
@@ -554,6 +555,32 @@ pub const Editor = struct {
         p.fixed_top = true;
     }
 
+    /// Splits the whole screen into columns with a new window at its left
+    /// edge, `cols` wide (its separator aside) however the screen resizes,
+    /// beside every window there was: a file tree's sidebar. The new window
+    /// is current and shows the same buffer.
+    pub fn splitLeftEdge(ed: *Editor, cols: u16) !void {
+        var wi: u16 = 0;
+        while (wi < wins_max and ed.wins[wi].used) wi += 1;
+        if (wi == wins_max) return error.TooManyWindows;
+        const a = try ed.freeLayout();
+        ed.layout[a].used = true;
+        const b = try ed.freeLayout();
+        const r = ed.layout_root;
+        const root_parent = ed.layout[r].parent;
+        ed.layout[b] = ed.layout[r];
+        ed.layout[b].parent = r;
+        if (ed.layout[b].kind != .leaf) {
+            ed.layout[ed.layout[b].a].parent = b;
+            ed.layout[ed.layout[b].b].parent = b;
+        }
+        ed.wins[wi] = ed.wins[ed.cur];
+        ed.wins[wi].used = true;
+        ed.layout[a] = .{ .kind = .leaf, .win = wi, .parent = r, .used = true };
+        ed.layout[r] = .{ .kind = .cols, .a = a, .b = b, .parent = root_parent, .used = true, .fixed = @max(cols, 2), .fixed_top = true };
+        ed.cur = wi;
+    }
+
     pub fn windowCount(ed: *Editor) usize {
         var n: usize = 0;
         for (&ed.wins) |*w| n += @intFromBool(w.used);
@@ -621,7 +648,9 @@ pub const Editor = struct {
                 ed.place(node.b, x, y + top, w, h - top, depth + 1);
             },
             .cols => {
-                const left = w / 2;
+                // With fixed: the left window keeps that many columns (fixed_top)
+                // or the right one does, the separator aside.
+                const left = if (node.fixed == 0) w / 2 else if (node.fixed_top) @min(node.fixed + 1, w -| 2) else w -| @min(node.fixed, w -| 2);
                 ed.place(node.a, x, y, left -| 1, h, depth + 1);
                 ed.place(node.b, x + left, y, w - left, h, depth + 1);
             },

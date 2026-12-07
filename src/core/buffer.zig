@@ -266,6 +266,18 @@ pub const Buffer = struct {
         return .{ lo, hi };
     }
 
+    /// Drops every version but the text now, which becomes the only one and
+    /// counts as saved: a view drawn afresh from the disk cannot be undone
+    /// into an older drawing.
+    pub fn forgetHistory(b: *Buffer) !void {
+        b.pending_at = null;
+        for (b.versions.items) |v| b.pool.release(v.root);
+        b.versions.clearRetainingCapacity();
+        try b.versions.append(gpa, .{ .root = b.pool.retain(b.root), .parent = none, .at = 0, .seq = 0, .time_ms = sys.milliTimestamp() });
+        b.head = 0;
+        b.markClean();
+    }
+
     pub const Step = struct { at: u64, line: u64, col: u64 };
 
     /// Back one version; where the undone change began and the cursor it

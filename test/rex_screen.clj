@@ -71,14 +71,44 @@
                   [[:type "iq"] [:key "enter"]] esc (cmd ":w")
                   [[:file b "q\nwyb1\nb2\n"]]))}))
 
+(defn tree [d]
+  (let [p (str d "/proj")
+        esc [[:key "escape"] [:visible "NORMAL"]]
+        cmd (fn [c] [[:type c] [:key "enter"]])]
+    (fs/create-dirs (str p "/.git"))
+    (fs/create-dirs (str p "/src"))
+    (fs/create-dirs (str p "/docs"))
+    (spit (str p "/src/a.clj") "(ns a)\n")
+    (spit (str p "/docs/guide.md") "# Guide\n")
+    (spit (str p "/README.md") "R\n")
+    {:name "tree" :cmd [tern "src/a.clj"] :cwd p :size [70 14]
+     :env (assoc (env d) "XDG_DATA_HOME" (str d "/data")) :golden (str root "/test/rex/golden")
+     :steps (vec (concat
+                  [[:raw] [:screen "(ns a)"]
+                   ;; SPC e: the tree at the left edge, src/ open to show a.clj.
+                   [:type " e"] [:visible "proj/"] [:expect "open"]
+                   ;; cw renames; :w shows the plan; y applies it.
+                   [:type "cwalpha"]] esc (cmd ":w")
+                  [[:visible "Apply 1 change"] [:expect "confirm"] [:type "y"]
+                   [:file (str p "/src/alpha.clj") "(ns a)\n"] [:visible "alpha.clj"]
+                   ;; dd deletes: the plan asks, and the file goes to the Trash.
+                   [:type "Gdd"]] (cmd ":w")
+                  [[:visible "to the Trash"] [:type "y"]
+                   [:file (str d "/data/Trash/files/README.md") "R\n"]
+                   ;; l opens docs/, RET opens guide.md beside the tree.
+                   [:type "ggj"] [:type "l"] [:visible "guide.md"] [:type "j"] [:key "enter"]
+                   [:visible "# Guide"] [:expect "opened"]
+                   ;; SPC e again: the tree goes.
+                   [:type " e"] [:expect "closed"]]))}))
+
 (defn -main []
-  (let [dirs (vec (repeatedly 2 #(str (fs/create-temp-dir {:prefix "tern-rex-"}))))
+  (let [dirs (vec (repeatedly 3 #(str (fs/create-temp-dir {:prefix "tern-rex-"}))))
         _ (doseq [d dirs] (fs/create-dirs (str d "/home")) (fs/create-dirs (str d "/run")))
         srv (rd/server!)]
     (System/exit
      (try
-       (let [results (rd/run-all! srv [(wrap (dirs 0)) (ctrlj (dirs 1))] :parallel 2)
-             golden (rd/golden! (str root "/test/rex/golden") (first results))
+       (let [results (rd/run-all! srv [(wrap (dirs 0)) (ctrlj (dirs 1)) (tree (dirs 2))] :parallel 3)
+             golden (mapcat #(rd/golden! (str root "/test/rex/golden") %) results)
              ok (every? rd/report results)]
          (doseq [{:keys [file want got]} golden]
            (println "FAIL golden" file) (println "want:") (print want) (println "got:") (print got))
