@@ -2,7 +2,7 @@
 //! windows. A command the core does not know goes to config as a
 //! request (Editor.request), so modules add their own.
 const std = @import("std");
-const sys = @import("../sys.zig");
+const sys = @import("sys");
 const keys = @import("../keys.zig");
 const text = @import("../core/text.zig");
 const Buffer = @import("../core/buffer.zig").Buffer;

@@ -2,7 +2,7 @@
 //! decoded into keys (CSI and SS3 sequences, Alt as an ESC prefix,
 //! bracketed paste). Output goes through one buffer written once a frame.
 const std = @import("std");
-const sys = @import("../sys.zig");
+const sys = @import("sys");
 const posix = std.posix;
 const keys = @import("../keys.zig");
 const Key = keys.Key;

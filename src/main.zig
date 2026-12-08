@@ -7,7 +7,7 @@
 //!   tern --batch [EX]              headless: cases on stdin (headless.zig)
 //!   tern --eval EXPR               evaluate Clojure inside Tern, print it
 const std = @import("std");
-const sys = @import("sys.zig");
+const sys = @import("sys");
 const snabb = @import("snabb");
 const api = snabb.api;
 const headless = @import("headless.zig");
@@ -89,8 +89,9 @@ fn entry(args: []const [:0]const u8) anyerror!void {
 }
 
 pub fn main(init_: std.process.Init.Minimal) !void {
-    // Tern's sys.zig is its own copy: its threaded Io spawns wl-copy and
-    // the rest with this environment (PATH included).
+    // sys (virke's) runs wl-copy and the rest through its threaded Io with
+    // this environment, PATH included. snabb.main sets it again when
+    // snabb shares this sys.
     sys.setEnviron(init_.environ);
     // TERN_AS_FBB=1: this binary is snabb's command line, with Tern's
     // natives and namespaces in its image, so snabb's corpus can check

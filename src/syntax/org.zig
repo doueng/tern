@@ -7,7 +7,7 @@
 //! own files (TERN_ORG_FILES). Also the colours (lex.zig calls colour)
 //! and the line ranges a fold hides.
 const std = @import("std");
-const sys = @import("../sys.zig");
+const sys = @import("sys");
 const lex = @import("lex.zig");
 const ed_mod = @import("../editor.zig");
 const Lang = ed_mod.Lang;

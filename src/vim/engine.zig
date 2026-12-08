@@ -5,7 +5,7 @@
 //! headless Neovim, fed the same keys, leaves the same text and cursor
 //! (test/nvim).
 const std = @import("std");
-const sys = @import("../sys.zig");
+const sys = @import("sys");
 const assert = std.debug.assert;
 const keys = @import("../keys.zig");
 const Key = keys.Key;

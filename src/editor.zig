@@ -2,7 +2,7 @@
 //! generational handles, the window layout, registers,
 //! options and the message line. One thread writes all of it.
 const std = @import("std");
-const sys = @import("sys.zig");
+const sys = @import("sys");
 const assert = std.debug.assert;
 const piece = @import("core/piece.zig");
 const Buffer = @import("core/buffer.zig").Buffer;

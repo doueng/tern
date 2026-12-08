@@ -8,3 +8,4 @@ zig-out/
 notes/
 local.env
 __pycache__/
+zig-pkg/

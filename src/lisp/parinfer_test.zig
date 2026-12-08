@@ -3,7 +3,7 @@
 //! error's name and position, tab stops and paren trails, then the
 //! idempotence and cross-mode checks.
 const std = @import("std");
-const sys = @import("../sys.zig");
+const sys = @import("sys");
 const parinfer = @import("parinfer.zig");
 const NULL = parinfer.NULL;
 

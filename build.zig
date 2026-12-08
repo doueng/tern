@@ -25,6 +25,10 @@ pub fn build(b: *std.Build) void {
     // search.zig calls PCRE2 directly: pcre2.h as snabb's build translates it.
     const pcre2_c = snabb_dep.module("pcre2_c");
 
+    // sys, the posix wrappers, is virke's (github.com/doueng/virke), shared
+    // with snabb, segel and skal; build.zig.zon pins it.
+    const sys = b.dependency("virke", .{ .target = target, .optimize = optimize }).module("sys");
+
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
@@ -35,6 +39,7 @@ pub fn build(b: *std.Build) void {
     });
     mod.addImport("snabb", snabb);
     mod.addImport("pcre2_c", pcre2_c);
+    mod.addImport("sys", sys);
     const exe = b.addExecutable(.{ .name = "tern", .root_module = mod, .linkage = .static });
 
     // As snabb: the raw binary boots from source, saves its image, and the
@@ -56,6 +61,7 @@ pub fn build(b: *std.Build) void {
     });
     tmod.addImport("snabb", snabb);
     tmod.addImport("pcre2_c", pcre2_c);
+    tmod.addImport("sys", sys);
     const tests = b.addTest(.{ .root_module = tmod });
     const run_tests = b.addRunArtifact(tests);
     b.step("test", "unit, model and property tests").dependOn(&run_tests.step);

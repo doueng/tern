@@ -2,7 +2,7 @@
 //! lines and the cursor as JSON. The Neovim differential test (test/nvim)
 //! and Quint trace replay call it; nothing is drawn.
 const std = @import("std");
-const sys = @import("sys.zig");
+const sys = @import("sys");
 const keys = @import("keys.zig");
 const text = @import("core/text.zig");
 const Editor = @import("editor.zig").Editor;

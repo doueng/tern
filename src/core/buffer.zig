@@ -5,7 +5,7 @@
 //! or one Vim command does. A version is a root; undo moves to the parent
 //! and redo to the child visited last, so no branch is ever lost.
 const std = @import("std");
-const sys = @import("../sys.zig");
+const sys = @import("sys");
 const assert = std.debug.assert;
 const piece = @import("piece.zig");
 const Node = piece.Node;

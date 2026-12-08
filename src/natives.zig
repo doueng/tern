@@ -3,7 +3,7 @@
 //! crosses as an integer handle, never a pointer. The editor is one static value, so the collector, which scans the
 //! binary's writable segments, needs no roots declared for it.
 const std = @import("std");
-const sys = @import("sys.zig");
+const sys = @import("sys");
 const snabb = @import("snabb");
 const api = snabb.api;
 const Value = api.value.Value;
