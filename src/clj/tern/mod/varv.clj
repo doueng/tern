@@ -285,6 +285,22 @@
   ;; touches it.
   (atom :idle))
 
+(defonce ^:private fetches
+  ;; How many fetches have started: a row kept by act-in-place! is cleared
+  ;; only by a fetch started after its action, so a stale one cannot win.
+  (atom 0))
+
+(defn- selection
+  "The thread to select in Inbox state ST' fetched after ST: a goto's
+  thread once the fetch shows it; after an action at the cursor, the thread
+  now on the row it was on (act-in-place!); else as v/choose."
+  [st st']
+  (let [now (shown-ids st')
+        {:keys [pos]} (:anchor st)]
+    (or (some #{(:thread (:jump st))} now)
+        (when (and pos (seq now)) (get now (min pos (dec (count now)))))
+        (v/choose (:selected st) (shown-ids st) now (set (waiting-ids-of st'))))))
+
 (defn refresh!
   "Fetch the Inbox from the controller, then redraw what shows it. One fetch
   at a time: asks while one runs make one more after it, so a burst of
@@ -294,19 +310,19 @@
   (if (not= :idle @refreshing)
     (reset! refreshing :again)
     (do (reset! refreshing :running)
-        (async! (fn [] (try (let [r (fetch)] (assoc r :progress (fetch-progress (:selected @inbox))))
-                            (catch Throwable e {::failed e})))
-                (fn [{:keys [progress] ::keys [failed] :as r}]
+        (async! (let [gen (swap! fetches inc)]
+                  (fn [] (try (let [r (fetch)] (assoc r :progress (fetch-progress (:selected @inbox)) ::gen gen))
+                              (catch Throwable e {::failed e}))))
+                (fn [{:keys [progress] ::keys [failed gen] :as r}]
                   (let [again (= :again @refreshing)]
                     (reset! refreshing :idle)
                     (if failed
                       (t/error-message (str "varv: " (or (ex-message failed) failed)))
                       (let [was (:selected @inbox)]
-                        (swap! inbox (fn [st] (let [st' (with-default-folds (cond-> (merge st (dissoc r :progress))
+                        (swap! inbox (fn [st] (let [st' (with-default-folds (cond-> (merge st (dissoc r :progress ::gen))
                                                                                (:selected st) (assoc-in [:progress (:selected st)] progress)))]
-                                                ;; A goto's thread wins once the fetch shows it.
-                                                (assoc st' :selected (or (some #{(:thread (:jump st))} (shown-ids st'))
-                                                                         (v/choose (:selected st) (shown-ids st) (shown-ids st') (set (waiting-ids-of st'))))))))
+                                                (cond-> (assoc st' :selected (selection st st'))
+                                                  (some-> (:anchor st) :gen (< gen)) (dissoc :anchor)))))
                         (redraw!)
                         (let [now (:selected @inbox)]
                           (when (and now (not= now was)) (select! now)))
@@ -458,6 +474,18 @@
 
 (defcommand varv-inbox-refresh "Reload the Inbox now; pushed changes reload by themselves." [] (refresh!))
 
+(defn- act-in-place!
+  "As act!, for a verb that may move its thread in the list (read, approve,
+  dismiss): the refresh after it selects the thread now on the selected
+  one's row, clamped to the last, so the cursor stays where it was."
+  [f & [msg]]
+  (let [st @inbox
+        pos (first (keep-indexed #(when (= %2 (:selected st)) %1) (shown-ids st)))]
+    (act! #(let [r (f)]
+             (when pos (swap! inbox assoc :anchor {:pos pos :gen @fetches}))
+             r)
+          msg)))
+
 (defn- step-list! [n]
   (let [ids (:list-ids @inbox)
         [l _] (tern.core/line-col)
@@ -561,24 +589,24 @@
 
 (defcommand varv-inbox-approve "Approve the review here, at the revision and evidence it shows." []
   (let [{:keys [thread ask]} (here)]
-    (act! #((pane 'approve!) thread ask) (str "approved " thread))))
+    (act-in-place! #((pane 'approve!) thread ask) (str "approved " thread))))
 
 (defcommand varv-inbox-dismiss "Close the thread's asks: its Worker stops waiting." []
   (let [thread (thread-here)]
     (when (t/yes? (str "Dismiss " thread "'s asks?"))
-      (act! #(call! {:command :dismiss! :args {:thread thread}}) (str "dismissed " thread)))))
+      (act-in-place! #(call! {:command :dismiss! :args {:thread thread}}) (str "dismissed " thread)))))
 
 (defcommand varv-inbox-read "Mark the thread read without opening its Worker." []
-  (let [thread (thread-here)] (act! #((pane 'read!) [thread] true))))
+  (let [thread (thread-here)] (act-in-place! #((pane 'read!) [thread] true))))
 
 (defcommand varv-inbox-unread "Mark the thread unread." []
-  (let [thread (thread-here)] (act! #((pane 'read!) [thread] false))))
+  (let [thread (thread-here)] (act-in-place! #((pane 'read!) [thread] false))))
 
 (defcommand varv-inbox-read-all "Mark every unread thread read." []
-  (act! #((pane 'read!) ["all"] true) "all read"))
+  (act-in-place! #((pane 'read!) ["all"] true) "all read"))
 
 (defcommand varv-inbox-archive "Archive the thread." []
-  (let [thread (thread-here)] (act! #(call! {:command :archive! :args {:thread thread}}) (str "archived " thread))))
+  (let [thread (thread-here)] (act-in-place! #(call! {:command :archive! :args {:thread thread}}) (str "archived " thread))))
 
 (defcommand varv-inbox-cancel "Cancel the thread's Worker, after asking." []
   (let [thread (thread-here)]
