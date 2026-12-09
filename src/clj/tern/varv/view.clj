@@ -99,7 +99,10 @@
 
 ;; The thread list, as the Emacs split view draws it.
 
-(def glyphs {:on-you "●" :stuck "✖" :working "◐"})
+(def glyphs
+  "Each status's mark, as varv's website draws it: a cancelled or quiet
+  thread is ·, not ✓ (T395)."
+  {:on-you "●" :stuck "✖" :working "◐" :done "✓" :archived "▪" :quiet "·"})
 
 (defn row-line
   "Thread T, a row of the controller's sections, as one list line of WIDTH
@@ -109,7 +112,7 @@
         right (str/trim (str (if (pos? n) (str n "?") "") " " age))
         tw (max 8 (- width 9 (max 6 (count right))))
         title (let [t (str/replace (str title) #"\s+" " ")] (if (> (count t) tw) (str (subs t 0 (dec tw)) "…") t))]
-    (str (if unseen "•" " ") (get glyphs status "✓") " " (format "%-4s" id) " "
+    (str (if unseen "•" " ") (get glyphs status "·") " " (format "%-4s" id) " "
          (format (str "%-" tw "s") title) " " (format (str "%" (max 6 (count right)) "s") right))))
 
 (defn list-lines
@@ -122,7 +125,7 @@
                       (when (seq archived)
                         (cons [(str "  " (if show-archived "▾" "▸") " " (count archived) " archived") :archived]
                               (when show-archived (map (fn [r] [(row-line r width) (:id r)]) archived))))
-                      [["" nil] ["● you  ◐ working  ✖ stuck  ✓ done  • new" nil]])]
+                      [["" nil] ["● you  ◐ working  ✖ stuck  ✓ done  · quiet  • new" nil]])]
     {:lines (mapv first shown) :ids (mapv second shown)}))
 
 (defn choose

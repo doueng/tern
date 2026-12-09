@@ -149,6 +149,14 @@
     (is (= 40 (count (first lines))))
     (is (= "  ▸ 1 archived" (second lines)))))
 
+(deftest each-status-has-the-websites-mark
+  ;; varv's statuses (varv.super.model/status) and the marks its website draws (app.cljs glyphs), T395
+  (is (= {:on-you "●" :working "◐" :stuck "✖" :done "✓" :archived "▪" :quiet "·"}
+         (into {} (for [s [:on-you :working :stuck :done :archived :quiet]]
+                    [s (subs (v/row-line {:id "T1" :title "t" :status s :asks []} 40) 1 2)]))))
+  (is (str/starts-with? (v/row-line {:id "T1" :title "t" :status :quiet :asks []} 40) " · T1")
+      "a cancelled thread is quiet, not done"))
+
 
 (deftest a-click-lands-on-the-ask
   (testing "the outline: the ask under its thread, else the thread"
