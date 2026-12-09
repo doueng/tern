@@ -54,13 +54,24 @@ pub fn count(bytes: []const u8) struct { nl: u32, u16s: u32 } {
     var nl: u32 = 0;
     var u16s: u32 = 0;
     var i: usize = 0;
-    while (i + 16 <= bytes.len) : (i += 16) {
-        const v: V = bytes[i..][0..16].*;
-        const nls: @Vector(16, u1) = @bitCast(v == @as(V, @splat('\n')));
-        const lead: @Vector(16, u1) = @bitCast((v & @as(V, @splat(0xC0))) != @as(V, @splat(0x80)));
-        const four: @Vector(16, u1) = @bitCast(v >= @as(V, @splat(0xF0)));
-        nl += @reduce(.Add, @as(@Vector(16, u8), nls));
-        u16s += @reduce(.Add, @as(@Vector(16, u8), lead)) + @as(u32, @reduce(.Add, @as(@Vector(16, u8), four)));
+    // Per-lane counters, summed across the lanes once per 255 blocks: a
+    // horizontal add per block cost more than the compares.
+    while (i + 16 <= bytes.len) {
+        var a_nl: V = @splat(0);
+        var a_u: @Vector(16, u16) = @splat(0);
+        var k: usize = 0;
+        while (k < 255 and i + 16 <= bytes.len) : ({
+            k += 1;
+            i += 16;
+        }) {
+            const v: V = bytes[i..][0..16].*;
+            a_nl += @intFromBool(v == @as(V, @splat('\n')));
+            const lead: V = @intFromBool((v & @as(V, @splat(0xC0))) != @as(V, @splat(0x80)));
+            const four: V = @intFromBool(v >= @as(V, @splat(0xF0)));
+            a_u += @as(@Vector(16, u16), lead + four);
+        }
+        nl += @reduce(.Add, @as(@Vector(16, u32), a_nl));
+        u16s += @reduce(.Add, @as(@Vector(16, u32), a_u));
     }
     while (i < bytes.len) : (i += 1) {
         const c = bytes[i];
@@ -628,7 +639,21 @@ pub const Tree = struct {
             if (node.leaf) {
                 const bytes = t.store.slice(node.kids.pieces[i]);
                 var need = k - before.nl;
-                for (bytes, 0..) |c, off| {
+                // 16 bytes at a time: skip a block holding fewer newlines
+                // than still needed, else drop need-1 set bits and take the next.
+                const V = @Vector(16, u8);
+                var at: usize = 0;
+                while (at + 16 <= bytes.len) : (at += 16) {
+                    const m: u16 = @bitCast(bytes[at..][0..16].* == @as(V, @splat('\n')));
+                    const c = @popCount(m);
+                    if (c >= need) {
+                        var mm = m;
+                        while (need > 1) : (need -= 1) mm &= mm - 1;
+                        return before.bytes + at + @ctz(mm) + 1;
+                    }
+                    need -= c;
+                }
+                for (bytes[at..], at..) |c, off| {
                     if (c == '\n') {
                         need -= 1;
                         if (need == 0) return before.bytes + off + 1;
@@ -753,6 +778,42 @@ test "count matches a scalar loop" {
     var it = (try std.unicode.Utf8View.init(s)).iterator();
     while (it.nextCodepoint()) |cp| u += if (cp >= 0x10000) 2 else 1;
     try testing.expectEqual(u, c.u16s);
+}
+
+test "count and lineStart match scalar loops on large random text" {
+    var prng = std.Random.DefaultPrng.init(392);
+    const r = prng.random();
+    const buf = try testing.allocator.alloc(u8, 200_000);
+    defer testing.allocator.free(buf);
+    for (0..20) |round| {
+        // round 0 is all newlines, so every lane counter fills to its limit
+        const alpha = if (round == 0) "\n" else "ab\n\n\xf0\x9f\x98\x80\xc3\xa9\x80\xff";
+        const n = r.uintAtMost(usize, buf.len);
+        for (buf[0..n]) |*c| c.* = alpha[r.uintLessThan(usize, alpha.len)];
+        const s = buf[0..n];
+        var nl: u32 = 0;
+        var u: u32 = 0;
+        for (s) |c| {
+            nl += @intFromBool(c == '\n');
+            u += @intFromBool(c & 0xC0 != 0x80);
+            u += @intFromBool(c >= 0xF0);
+        }
+        const got = count(s);
+        try testing.expectEqual(nl, got.nl);
+        try testing.expectEqual(u, got.u16s);
+
+        var pool = Pool{};
+        var store = try Store.init(s, false);
+        defer store.deinit();
+        const t = Tree{ .pool = &pool, .store = &store };
+        const root = try t.fromOriginal();
+        defer pool.release(root);
+        var k: u64 = 1;
+        for (s, 0..) |c, i| if (c == '\n') {
+            try testing.expectEqual(@as(u64, i + 1), t.lineStart(root, k));
+            k += 1;
+        };
+    }
 }
 
 test "random edits match a plain array, every version kept" {
