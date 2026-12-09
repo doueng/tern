@@ -130,6 +130,9 @@ pub fn compile(pattern: []const u8, ignorecase: bool, smartcase: bool) !Regex {
     var erroff: usize = 0;
     const opts: u32 = c.PCRE2_UTF | c.PCRE2_MATCH_INVALID_UTF | (if (icase) c.PCRE2_CASELESS else 0);
     const code = c.pcre2_compile_8(out.items.ptr, out.items.len, opts, &errcode, &erroff, null) orelse return error.BadPattern;
+    // PCRE2's JIT has its own NEON scan for a pattern's first bytes (snabb's
+    // regex.zig JITs every pattern); without it pcre2_match interprets.
+    _ = c.pcre2_jit_compile_8(code, c.PCRE2_JIT_COMPLETE);
     const md = c.pcre2_match_data_create_from_pattern_8(code, null) orelse return error.OutOfMemory;
     return .{ .code = code, .md = md };
 }
