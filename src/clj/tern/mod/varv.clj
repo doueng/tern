@@ -62,14 +62,14 @@
 
 (defn async!
   "F on another fiber, then (DONE result) on the main loop; a failure is a
-  message, not a stopped editor, after (FAILED) when given."
+  message, not a stopped editor, after (FAILED exception) when given."
   ([f] (async! f (fn [_])))
   ([f done] (async! f done nil))
   ([f done failed]
    (future
      (try (let [r (f)] (t/post! #(done r)))
           (catch Throwable e
-            (t/post! #(do (when failed (failed))
+            (t/post! #(do (when failed (failed e))
                           (t/error-message (str "varv: " (or (ex-message e) e))))))))))
 
 (defn act!
@@ -913,8 +913,8 @@
           (case kind
             ;; A refused message goes back into the box, unless something was typed since.
             :say (async! #(say! text to) #(t/message (sent-message %))
-                         #(when-let [h (handle-of compose-buf)]
-                            (when (str/blank? (composed-text)) (tern.core/set-text! h text))))
+                         (fn [_] (when-let [h (handle-of compose-buf)]
+                                   (when (str/blank? (composed-text)) (tern.core/set-text! h text)))))
             :answer (act! #(do ((pane 'answer!) thread ask text) ((pane 'send!) thread)) (str "sent " thread))
             :note (act! #(do ((pane 'note!) thread text) ((pane 'send!) thread)) (str "sent " thread)))))))
 
@@ -1037,17 +1037,13 @@
        (swap! popup assoc :saved text)))))
 
 (defn- notify!
-  "A desktop notification, which Dusk shows; it outlives this Tern.
-  When WAIT? is true, waits briefly so closing the popup pty does not
-  SIGHUP notify-send before it reaches D-Bus."
-  ([summary body] (notify! summary body false))
-  ([summary body wait?]
-   (try
-     (let [p ((requiring-resolve 'babashka.process/process) {:out :discard :err :discard :in ""}
-              "notify-send" "-a" "varv" "-t" "2500" summary body)]
-       (when (and wait? p) (deref p 500 nil))
-       p)
-     (catch Throwable _ nil))))
+  "A desktop notification, which Dusk shows; it outlives this Tern. Only a
+  failed send raises one, and the popup stays open then."
+  [summary body]
+  (try
+    ((requiring-resolve 'babashka.process/process) {:out :discard :err :discard :in ""}
+     "notify-send" "-a" "varv" "-t" "2500" summary body)
+    (catch Throwable _ nil)))
 
 (defn- popup-quit!
   "Quit. KEEP false: what the box holds is sent or discarded, so it is no
@@ -1059,9 +1055,11 @@
   (t/ex! "qa!"))
 
 (defn popup-send!
-  "Send the box to the Router as [popup], then close; a refusal keeps the
-  popup open with the text, and says why. If the user edited the box while
-  sending, keep the popup open with the new edits instead of discarding them."
+  "Send the box to the Router as [popup], then close; closing is the only
+  confirmation (T382: no desktop notification on success). A refusal keeps
+  the popup open with the text and raises a notification saying why. If the
+  user edited the box while sending, keep the popup open with the new edits
+  instead of discarding them."
   []
   (let [raw (popup-text)
         text (str/trim raw)
@@ -1077,14 +1075,14 @@
                   (fn [r]
                     (when image (swap! popup assoc :sent true :image nil))
                     (let [unchanged? (= (str/trim (popup-text)) text)]
-                      (notify! "Sent to varv" (str (str/upper-case (subs (sent-message r) 0 1)) (subs (sent-message r) 1)) unchanged?)
                       (if unchanged?
                         (popup-quit! false)
                         (do (swap! popup assoc :sending false)
                             (save-draft!)
                             (t/message "Sent previous message; keeping your new edits")))))
-                  #(do (swap! popup assoc :sending false)
-                       (notify! "varv: not sent" "The popup kept your text; the reason is in its last line.")))))))
+                  (fn [e]
+                    (swap! popup assoc :sending false)
+                    (notify! "varv: not sent" (str (or (ex-message e) e) "\nThe popup kept your text."))))))))
 
 (defn popup-close!
   "Close the popup and keep what it holds as the draft."

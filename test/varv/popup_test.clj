@@ -21,6 +21,10 @@
 (def sent (atom []))
 (def refuse (atom false))
 (def ex0 t/ex!)
+;; Desktop notifications (T382): a send that gets through raises none, the
+;; popup closing is enough; a refused one raises one that says why.
+(def notes (atom []))
+(alter-var-root #'tern.mod.varv/notify! (constantly (fn [summary body] (swap! notes conj [summary body]))))
 (defn settle!
   "Wait for the send's fiber and run what it posted, as the main loop would."
   []
@@ -58,6 +62,7 @@
   (check "C-n sends it to the Router as popup" (= [["hi\nthere" :router :popup]] @sent) @sent)
   (check "and closes" (= 2 @quits) @quits)
   (check "and removes the draft" (nil? (draft-text)) (draft-text))
+  (check "a successful send raises no notification" (empty? @notes) @notes)
 
   (varv/open-popup!)
   (check "after a send the popup opens empty" (= "" (text)) (text))
@@ -79,10 +84,14 @@
   (check "a refused send keeps the popup open" (= 4 @quits) @quits)
   (check "with the text" (= "kept" (text)) (text))
   (check "and as the draft" (= "kept" (draft-text)) (draft-text))
+  (check "a refused send raises one notification, with the reason"
+         (and (= 1 (count @notes)) (= "varv: not sent" (ffirst @notes)) (str/includes? (second (first @notes)) "no-router"))
+         @notes)
   (reset! refuse false)
   (press "C-n")
   (settle!)
   (check "sending again works" (and (= 5 @quits) (= ["kept" :router :popup] (last @sent))) [@quits @sent])
+  (check "and raises no further notification" (= 1 (count @notes)) @notes)
 
   ;; Edits typed while a send is in flight are kept instead of silently discarded.
   (let [gate (promise)]
@@ -122,7 +131,8 @@
     (settle!)
     (check "C-n with no words sends the shot" (= [["" :router :popup [img]]] @shots) @shots)
     (check "and closes" (= (inc quits0) @quits) @quits)
-    (check "and keeps the file it sent" (.exists (java.io.File. img))))
+    (check "and keeps the file it sent" (.exists (java.io.File. img)))
+    (check "a sent shot raises no notification" (= 1 (count @notes)) @notes))
   (let [img2 (shot-file)]
     (with-redefs [t/ex! (fn [s] (if (= "qa!" s) (swap! quits inc) (ex0 s)))
                   varv/popup-image (constantly img2)
