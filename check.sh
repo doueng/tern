@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tern's checks, each a gate the design holds Tern to:
-#   1. unit, model and parinfer tests (zig build test)
+#   1. unit, model and parinfer tests (zig build test), and the
+#      microbenchmarks' allocation check and perf gate (bench/main.zig)
 #   2. the release build, and the gates measured inside it (test/bench.clj)
 #   3. the Neovim differential gate on 300 seeded cases (FULL=1: 2,000)
 #   4. the Quint specs for modes and undo: tests, a seeded run, TLC
@@ -47,6 +48,12 @@ if [ -n "${TERN_BIN:-}" ]; then
 else
   echo '== tests'
   zig build test
+  # bench/main.zig on a P-core: reads allocate no node pages, and no case
+  # regresses against bench/baseline.json (~1 s). A deliberate change:
+  # zig build bench -- --save-baseline.
+  echo '== microbenchmarks (zig build check-allocations, zig build perf)'
+  zig build check-allocations
+  zig build perf
   echo '== release build'
   zig build -p rel --release -Dstrip=true
 fi

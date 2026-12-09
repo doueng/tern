@@ -19,7 +19,9 @@ pub fn build(b: *std.Build) void {
         b.pathJoin(&.{ home, ".cache/snabb/src/sqlite-autoconf-3530400" });
     const zlib_dir = b.option([]const u8, "zlib", "unpacked zlib source directory") orelse
         b.pathJoin(&.{ home, ".cache/snabb/src/zlib-1.3.1" });
-    const snabb_dep = b.dependency("snabb", .{ .target = target, .release = optimize != .debug, .pcre2 = pcre2_dir, .sqlite = sqlite_dir, .zlib = zlib_dir });
+    const tracy = b.option(bool, "tracy", "Tracy zones (virke's trace module)") orelse false;
+    // .tracy too, so snabb's virke is Tern's and sys exists once.
+    const snabb_dep = b.dependency("snabb", .{ .target = target, .release = optimize != .debug, .pcre2 = pcre2_dir, .sqlite = sqlite_dir, .zlib = zlib_dir, .tracy = tracy });
     const snabb = snabb_dep.module("snabb");
 
     // search.zig calls PCRE2 directly: pcre2.h as snabb's build translates it.
@@ -27,8 +29,13 @@ pub fn build(b: *std.Build) void {
 
     // sys, the posix wrappers, is virke's (github.com/doueng/virke), shared
     // with snabb, segel and skal; build.zig.zon pins it.
-    const virke = b.dependency("virke", .{ .target = target, .optimize = optimize });
+    // -Dprofile keeps symbols and frame pointers (perf, samply); -Dtracy
+    // turns on the Tracy zones (frame, layout, flush) of virke's trace
+    // module. docs/zig-perf-tooling.html in ~/guix.
+    const prof = @import("virke").profileOption(b);
+    const virke = b.dependency("virke", .{ .target = target, .optimize = optimize, .tracy = tracy });
     const sys = virke.module("sys");
+    const trace = virke.module("trace");
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -36,8 +43,10 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
         .stack_protector = false,
-        .strip = b.option(bool, "strip", "strip debug info (default false)"),
+        .strip = if (prof) |p| p.strip else b.option(bool, "strip", "strip debug info (default false)"),
+        .omit_frame_pointer = if (prof) |p| p.omit_frame_pointer else null,
     });
+    mod.addImport("trace", trace);
     mod.addImport("snabb", snabb);
     mod.addImport("pcre2_c", pcre2_c);
     mod.addImport("sys", sys);
@@ -63,10 +72,29 @@ pub fn build(b: *std.Build) void {
     tmod.addImport("snabb", snabb);
     tmod.addImport("pcre2_c", pcre2_c);
     tmod.addImport("sys", sys);
+    tmod.addImport("trace", trace);
     const tests = b.addTest(.{ .root_module = tmod });
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "unit, model and property tests, and that Tern reaches into no other project");
     test_step.dependOn(&run_tests.step);
     // deps/snabb until snabb is a pinned package too.
     test_step.dependOn(@import("virke").guard(b, virke, &.{"deps/snabb"}));
+
+    // The benchmarks (bench/main.zig) on the piece table as Tern ships it,
+    // ReleaseSafe: zig build bench, perf, check-allocations and profile
+    // (virke's benchSteps); bench/baseline.json is the gate's baseline.
+    @import("virke").benchSteps(b, virke, .{
+        .project = "tern",
+        .root_source_file = b.path("bench/main.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .imports = &.{.{ .name = "piece", .module = b.createModule(.{
+            .root_source_file = b.path("src/core/piece.zig"),
+            .target = target,
+            .optimize = .ReleaseSafe,
+            .strip = false,
+            .omit_frame_pointer = false,
+        }) }},
+        .sizes = &.{.{ .name = "tern", .artifact = exe }},
+    });
 }

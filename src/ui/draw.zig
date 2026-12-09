@@ -4,6 +4,7 @@
 //! piece tree a visible line at a time; a line longer than the screen is
 //! read only as far as it shows.
 const std = @import("std");
+const trace = @import("trace");
 const term = @import("term.zig");
 const text = @import("../core/text.zig");
 const Buffer = @import("../core/buffer.zig").Buffer;
@@ -165,6 +166,8 @@ fn scroll(ed: *Editor, w: *ed_mod.Window, text_w: u16) void {
 var rows_cur: ?wrap.Rows = null;
 
 fn wrapRows(ed: *Editor, w: *const ed_mod.Window, b: *const Buffer, width: u64) *wrap.Rows {
+    const z = trace.zone(@src(), "layout");
+    defer z.end();
     if (rows_cur == null) rows_cur = wrap.Rows.init(gpa, b, width, ed.opts.tabstop);
     const r = &rows_cur.?;
     r.reset(b, width, ed.opts.tabstop);
@@ -736,6 +739,9 @@ fn drawSeparators(ed: *Editor) void {
 
 /// Draws everything and writes what changed.
 pub fn frame(ed: *Editor, v: *Vim) void {
+    const z = trace.zone(@src(), "frame");
+    defer z.end();
+    defer trace.frame();
     const sz = term.size();
     const r = @min(sz.rows, rows_max);
     const c = @min(sz.cols, cols_max);
@@ -796,6 +802,8 @@ fn same(a: Cell, b: Cell) bool {
 }
 
 fn flushGrid() void {
+    const z = trace.zone(@src(), "flush");
+    defer z.end();
     term.write("\x1b[?25l");
     var last: ?Cell = null;
     var r: u16 = 0;
