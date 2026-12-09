@@ -461,7 +461,7 @@ fn popup(args: []Value) E!Value {
     p.lines.clearRetainingCapacity();
     gpa.free(p.title);
     p.title = &.{};
-    if (args[0].isNil()) {
+    if (args[0] == .nil) {
         p.visible = false;
         return .nil;
     }
