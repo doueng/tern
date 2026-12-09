@@ -25,8 +25,10 @@
            ((getenv "SNABB_DIR") => identity)
            (else (string-append (dirname %source-dir) "/snabb"))))))
 
-;; Zig 0.17.1, which Guix does not package yet: snabb's zig.scm.
+;; Zig 0.17.1, which Guix does not package yet: snabb's zig.scm, and its
+;; build runner compiled once (snabb's zig-cache.scm).
 (define zig-0.17 (primitive-load (string-append %snabb-dir "/zig.scm")))
+(define zig-cache (primitive-load (string-append %snabb-dir "/zig-cache.scm")))
 
 ;; virke (github.com/doueng/virke), the Zig modules Tern shares with snabb, segel and skal,
 ;; at the commit build.zig.zon pins: its source under src/zig, where
@@ -49,8 +51,23 @@
       (description "virke's source, for zig-build-system.")
       (license license:expat))))
 
-(define (source-file? file stat)
-  (not (member (basename file) '(".zig-cache" "zig-out" "zig-pkg" "build" "rel" "deps" "results" ".jj" ".jj-workspaces" ".git" "notes" "local.env"))))
+;; What the build reads from a checkout, and nothing else, so a commit to
+;; the docs, tests, specs or spikes rebuilds nothing.
+(define (checkout-files dir names)
+  (lambda (file stat)
+    (or (string=? file dir)
+        (let ((rel (string-drop file (+ 1 (string-length dir)))))
+          (and (member (car (string-split rel #\/)) names)
+               (not (member (basename file) '(".zig-cache" "zig-out"))))))))
+
+(define source-file?
+  (checkout-files %source-dir '("build.zig" "build.zig.zon" "src" "LICENSE")))
+(define snabb-file?
+  (checkout-files %snabb-dir '("build.zig" "build.zig.zon" "runtime" "LICENSE")))
+
+;; PCRE2, SQLite and zlib, compiled once for Tern's target (snabb's cdeps.scm).
+(define snabb-cdeps
+  ((primitive-load (string-append %snabb-dir "/cdeps.scm")) virke '()))
 
 (define-public tern
   (package
@@ -65,16 +82,17 @@
       #:zig-release-type "safe"
       #:install-source? #f
       #:zig-build-flags
-      #~(list "-Dstrip=true" "-Dpcre2=/tmp/pcre2-src/pcre2-10.47" "-Dsqlite=/tmp/sqlite-src" "-Dzlib=/tmp/zlib-src")
-      #:zig-test-flags
-      #~(list "-Dpcre2=/tmp/pcre2-src/pcre2-10.47" "-Dsqlite=/tmp/sqlite-src" "-Dzlib=/tmp/zlib-src")
+      #~(list "-Dstrip=true" "-Dpcre2=/tmp/pcre2-src/pcre2-10.47" "-Dsqlite=/tmp/sqlite-src" "-Dzlib=/tmp/zlib-src"
+              (string-append "-Dcdeps=" #$(file-append snabb-cdeps "/lib/libsnabbc.a")))
+      ;; check.sh runs zig build test, and more, before a commit lands.
+      #:tests? #f
       #:phases
       #~(modify-phases %standard-phases
           (add-after 'unpack 'add-snabb
             (lambda _
               (mkdir-p "deps")
               (copy-recursively #$(local-file %snabb-dir "snabb-checkout" #:recursive? #t
-                                              #:select? source-file?)
+                                              #:select? snabb-file?)
                                 "deps/snabb")))
           (add-after 'unpack 'unpack-pcre2
             (lambda _
@@ -90,9 +108,15 @@
               (invoke "tar" "xf" #$(package-source sqlite-next) "-C" "/tmp/sqlite-src" "--strip-components=1")))
           (add-after 'configure 'use-zig-musl
             (lambda _ (unsetenv "ZIG_LIBC")))
+          (add-after 'configure 'warm-zig-cache
+            (lambda _
+              (copy-recursively #$zig-cache "/tmp/zig-cache" #:log (%make-void-port "w"))
+              (for-each make-file-writable (find-files "/tmp/zig-cache" #:directories? #t))))
           ;; The core image is appended to the binary; strip would cut it off.
           (delete 'strip)
-          (add-after 'install 'move-to-bin
+          ;; patch-shebangs follows the install in both zig-build-systems:
+          ;; 'install until Guix merged it into 'build+install (3 Nov 2026).
+          (add-before 'patch-shebangs 'move-to-bin
             (lambda _
               (mkdir-p (string-append #$output "/bin"))
               (rename-file (string-append #$output "/tern")

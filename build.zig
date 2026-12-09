@@ -8,7 +8,7 @@ const std = @import("std");
 //   zig build test                    unit, model and property tests (Zig)
 //
 // deps/snabb is snabb's source (a link to a checkout; check.sh makes
-// it). -Dpcre2=DIR, -Dsqlite=DIR and -Dzlib=DIR as snabb's own build.
+// it). -Dpcre2=DIR, -Dsqlite=DIR, -Dzlib=DIR and -Dcdeps=FILE as snabb's own build.
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{ .default_target = .{ .abi = .musl, .cpu_model = .native } });
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .safe });
@@ -20,8 +20,9 @@ pub fn build(b: *std.Build) void {
     const zlib_dir = b.option([]const u8, "zlib", "unpacked zlib source directory") orelse
         b.pathJoin(&.{ home, ".cache/snabb/src/zlib-1.3.1" });
     const tracy = b.option(bool, "tracy", "Tracy zones (virke's trace module)") orelse false;
+    const cdeps = b.option([]const u8, "cdeps", "prebuilt libsnabbc.a (snabb's zig build cdeps)");
     // .tracy too, so snabb's virke is Tern's and sys exists once.
-    const snabb_dep = b.dependency("snabb", .{ .target = target, .release = optimize != .debug, .pcre2 = pcre2_dir, .sqlite = sqlite_dir, .zlib = zlib_dir, .tracy = tracy });
+    const snabb_dep = b.dependency("snabb", .{ .target = target, .release = optimize != .debug, .pcre2 = pcre2_dir, .sqlite = sqlite_dir, .zlib = zlib_dir, .tracy = tracy, .cdeps = cdeps });
     const snabb = snabb_dep.module("snabb");
 
     // search.zig calls PCRE2 directly: pcre2.h as snabb's build translates it.
