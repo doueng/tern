@@ -31,6 +31,7 @@ const libs = [_]snabb.Lib{
     .{ .name = "tern.tree.plan", .src = @embedFile("clj/tern/tree/plan.clj") },
     .{ .name = "tern.tree.fs", .src = @embedFile("clj/tern/tree/fs.clj") },
     .{ .name = "tern.mod.tree", .src = @embedFile("clj/tern/mod/tree.clj") },
+    .{ .name = "tern.varv.md", .src = @embedFile("clj/tern/varv/md.clj") },
     .{ .name = "tern.varv.view", .src = @embedFile("clj/tern/varv/view.clj") },
     .{ .name = "tern.mod.varv", .src = @embedFile("clj/tern/mod/varv.clj") },
 };

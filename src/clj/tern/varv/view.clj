@@ -2,7 +2,8 @@
 ;; no editor in them, so plain bb tests them and Tern draws what they return
 ;; (test/varv/view_test.clj).
 (ns tern.varv.view
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [tern.varv.md :as md]))
 
 ;; Org outlines: varv's Inbox text, folded by heading.
 
@@ -154,10 +155,11 @@
 (def frame-open
   "The line that opens a tool call's or result's frame, then its label:
   Tern's org colouring (src/syntax/org.zig) reads it as a block's start, so
-  no #+begin_ line shows."
-  "╭─ ")
+  no #+begin_ line shows. Fenced code in Workers' Markdown is framed
+  the same way (tern.varv.md)."
+  md/frame-open)
 
-(def frame-close "The line that closes a frame, for #+end_." "╰─")
+(def frame-close "The line that closes a frame, for #+end_." md/frame-close)
 
 (defn frame
   "BODY, lines, framed under LABEL and indented, so none reads as a heading
@@ -167,29 +169,31 @@
 
 (defn message-lines
   "Message M of a transcript as lines of org: a prompt is a heading, a reply
-  is indented under it (so no Markdown line reads as a heading), a tool
+  is its Markdown as Org under it (tern.varv.md, wrapped to COLS columns
+  when given; only its own subheadings start a line with a star), a tool
   call and its result are frames (clojure and result), the result cut to
   result-lines unless its call id is in OPEN."
-  [m open]
-  (case (:role m)
-    "user" (let [[first-line & more] (str/split-lines (str/trim (content-text (:content m))))]
-             (into [(str "* " (or first-line ""))] (when (seq more) (str/split-lines (indent "  " (str/join "\n" more))))))
-    "assistant" (into (let [t (str/trim (content-text (:content m)))] (if (str/blank? t) [] (str/split-lines (indent "  " t))))
-                      (mapcat (fn [{:keys [function]}]
-                                (let [args (:arguments function)
-                                      code (or (when (string? args)
-                                                 (try (:code ((requiring-resolve 'cheshire.core/parse-string) args true))
-                                                      (catch Exception _ nil)))
-                                               (:code args)
-                                               args)]
-                                  (frame "clojure" (str/split-lines (str code)))))
-                              (:tool_calls m)))
-    "tool" (let [ls (str/split-lines (str (content-text (:content m))))
-                 id (:tool_call_id m)
-                 cut (and (not (contains? open id)) (> (count ls) result-lines))]
-             (frame "result" (concat (if cut (take result-lines ls) ls)
-                                     (when cut [(str "… " (- (count ls) result-lines) " more lines, TAB shows them")]))))
-    []))
+  ([m open] (message-lines m open nil))
+  ([m open cols]
+   (case (:role m)
+     "user" (let [[first-line & more] (str/split-lines (str/trim (content-text (:content m))))]
+              (into [(str "* " (or first-line ""))] (when (seq more) (str/split-lines (indent "  " (str/join "\n" more))))))
+     "assistant" (into (let [t (str/trim (content-text (:content m)))] (if (str/blank? t) [] (md/convert t {:level 1 :cols cols})))
+                       (mapcat (fn [{:keys [function]}]
+                                 (let [args (:arguments function)
+                                       code (or (when (string? args)
+                                                  (try (:code ((requiring-resolve 'cheshire.core/parse-string) args true))
+                                                       (catch Exception _ nil)))
+                                                (:code args)
+                                                args)]
+                                   (frame "clojure" (str/split-lines (str code)))))
+                               (:tool_calls m)))
+     "tool" (let [ls (str/split-lines (str (content-text (:content m))))
+                  id (:tool_call_id m)
+                  cut (and (not (contains? open id)) (> (count ls) result-lines))]
+              (frame "result" (concat (if cut (take result-lines ls) ls)
+                                      (when cut [(str "… " (- (count ls) result-lines) " more lines, TAB shows them")]))))
+     [])))
 
 (def ^:private result-open (str frame-open "result"))
 
@@ -256,19 +260,27 @@
 
 ;; Paths and URLs under the cursor: the Router writes them set off by spaces.
 
+(defn- target [t]
+  (let [t (str/replace t #"^file:" "")]
+    (cond (re-matches #"https?://\S+" t) {:url t}
+          (re-matches #"(/|~/).+" t) {:path t})))
+
 (defn thing-at
-  "The path or URL around column COL of LINE, or nil."
+  "The path or URL around column COL of LINE, or nil: an Org link's target
+  anywhere on it (its description may hold spaces), else the word there,
+  less the punctuation a sentence puts after it."
   [line col]
   (let [line (str line)
-        col (max 0 (min col (dec (count line))))]
-    (when (and (seq line) (not (Character/isWhitespace (.charAt line col))))
-      (let [a (loop [i col] (if (and (pos? i) (not (Character/isWhitespace (.charAt line (dec i))))) (recur (dec i)) i))
-            z (loop [i col] (if (and (< i (count line)) (not (Character/isWhitespace (.charAt line i)))) (recur (inc i)) i))
-            w (subs line a z)]
-        (cond (re-matches #"https?://\S+" w) {:url w}
-              (re-matches #"(/|~/)\S+" w) {:path w}
-              (re-matches #"\[\[file:([^\]]+)\]\[.*" w) {:path (second (re-matches #"\[\[file:([^\]]+)\]\[.*" w))}
-              :else nil)))))
+        col (max 0 (min col (dec (count line))))
+        m (re-matcher #"\[\[([^\]]+)\](?:\[[^\]]*\])?\]" line)
+        link (loop [] (when (.find m) (if (<= (.start m) col (dec (.end m))) (.group m 1) (recur))))]
+    (if link
+      (target link)
+      (when (and (seq line) (not (Character/isWhitespace (.charAt line col))))
+       (let [a (loop [i col] (if (and (pos? i) (not (Character/isWhitespace (.charAt line (dec i))))) (recur (dec i)) i))
+             z (loop [i col] (if (and (< i (count line)) (not (Character/isWhitespace (.charAt line i)))) (recur (inc i)) i))
+             w (str/replace (subs line a z) #"^[(\"'<]+|[.,;:!?)\"'>]+$" "")]
+         (target w))))))
 
 (defn ask-heading?
   "Whether view line L is ASK's heading."

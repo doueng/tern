@@ -70,8 +70,11 @@
 
 (deftest transcript
   (is (= ["* [Mail 1-o1] o1 [tern] hi" "  more"] (v/message-lines {:role "user" :content "[Mail 1-o1] o1 [tern] hi\nmore"} #{})))
-  (testing "a reply is indented, so Markdown never reads as a heading"
-    (is (= ["  * not a heading" "  see /a/b.html line 3"] (v/message-lines {:role "assistant" :content "* not a heading\nsee /a/b.html line 3"} #{}))))
+  (testing "a reply is its Markdown as Org, indented, so only its own subheadings read as headings"
+    (is (= ["  - not a heading" "  see /a/b.html line 3"] (v/message-lines {:role "assistant" :content "* not a heading\nsee /a/b.html line 3"} #{})))
+    (is (= ["** Done" "   - *ok:* ~x~" "╭─ bash" "     ls" "╰─"]
+           (v/message-lines {:role "assistant" :content "**Done:**\n- **ok:** `x`\n```bash\nls\n```"} #{})))
+    (is (= ["  one two" "  three"] (v/message-lines {:role "assistant" :content "one two three"} #{} 9)) "wrapped to the window"))
   (testing "a call and its result are frames, with no org block line"
     (is (= ["╭─ clojure" "  (+ 1 2)" "" "  :x" "╰─"]
            (v/message-lines {:role "assistant" :content "" :tool_calls [{:id "t1" :function {:name "clojure" :arguments "{\"code\":\"(+ 1 2)\\n\\n:x\"}"}}]} #{})))
@@ -106,7 +109,13 @@
     (is (= {:path "/home/user/docs/a.html"} (v/thing-at l 10)))
     (is (= {:url "https://e.com/q"} (v/thing-at l 52)))
     (is (nil? (v/thing-at l 1)))
-    (is (nil? (v/thing-at l 3)))))
+    (is (nil? (v/thing-at l 3))))
+  (testing "an Org link opens its target from anywhere on it; a sentence's punctuation is not the path's"
+    (let [l "   see [[/home/u/the doc.html][the full doc]] or https://e.com/q."]
+      (is (= {:path "/home/u/the doc.html"} (v/thing-at l 32)))
+      (is (= {:path "/home/u/the doc.html"} (v/thing-at l 7)))
+      (is (= {:url "https://e.com/q"} (v/thing-at l 55))))
+    (is (= {:url "https://x.org"} (v/thing-at "[[https://x.org][x]]" 3)))))
 
 (def paths-whole
   ;; A path set off by spaces is found whole from any column inside it.

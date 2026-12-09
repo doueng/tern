@@ -77,6 +77,12 @@ bb -cp src/clj test/varv/view_test.clj
 echo '== varv keys (M-j and M-k page the views, from the composer and the list too, in normal and insert; Cmd+V in a transcript pastes into its composer; r in the Inbox marks the thread read; C-j and C-k between a transcript and its box)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/keys_test.clj")'
 
+echo '== varv markdown (unit and property tests of tern.varv.md: no word lost, idempotent, fits the width)'
+bb -cp src/clj test/varv/md_test.clj
+
+echo '== varv markdown e2e (the message from W552 in the Inbox, its outline and a transcript, drawn as Org)'
+TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/markdown_e2e.clj")'
+
 echo '== varv inbox cursor (r, M and the other verbs that re-sort the list keep the cursor on its row; a push keeps the thread)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/inbox_cursor_test.clj")'
 

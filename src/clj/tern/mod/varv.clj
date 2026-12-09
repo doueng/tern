@@ -9,6 +9,7 @@
             [clojure.string :as str]
             [tern.api :as t :refer [defcommand]]
             [tern.varv.view :as v]
+            [tern.varv.md :as md]
             [tern.control :as control]))
 
 (declare transcript-keys! open-worker! draw-list! refresh! compose! goto! select! jump! tell-selection! redraw! other-pane!)
@@ -189,6 +190,27 @@
 
 ;;; Drawing.
 
+(defn text-cols-of
+  "The columns Workers' Markdown wraps to (tern.varv.md) in a window W
+  wide: its text area (less the sign column and line numbers, as draw.zig
+  lays it out), less one so a line never touches the edge, where soft wrap
+  would break it again."
+  [w]
+  (let [gutter (+ (if (tern.core/option "signcolumn") 2 0)
+                  (if (or (tern.core/option "number") (tern.core/option "relativenumber")) 5 0))]
+    (max 20 (- w gutter 1))))
+
+(defn text-cols
+  "text-cols-of the window showing the Inbox's text, else the widest."
+  []
+  (text-cols-of (or (some #(some-> (window-of %) :w) [thread-buf outline-buf]) (apply max 81 (map :w (tern.core/windows))))))
+
+(defn- with-markdown
+  "Inbox state ST with its outline's Workers' Markdown drawn as Org for COLS
+  columns (md/render): :raw-lines keeps varv's text, :lines is what shows."
+  [st cols]
+  (assoc st :lines (md/render (:raw-lines st) cols) :cols cols))
+
 (defn- with-default-folds
   "FOLDS with the default fold of each heading not seen before."
   [{:keys [lines view] :as st}]
@@ -272,6 +294,16 @@
   (when (or (window-of list-buf) (current? list-buf)) (draw-list!))
   (when (or (window-of thread-buf) (current? thread-buf)) (draw-thread!)))
 
+(defn rewrap!
+  "Once the Inbox's window changes width, its Workers' text wraps again
+  (to COLS, else the window's)."
+  ([] (when (or (window-of thread-buf) (window-of outline-buf)) (rewrap! (text-cols))))
+  ([cols]
+   (let [st @inbox]
+     (when (and (:raw-lines st) (not= cols (:cols st)))
+       (swap! inbox #(with-default-folds (with-markdown % cols)))
+       (redraw!)))))
+
 (defn- shown-ids
   "The threads Inbox state ST lists, in order: the archived only when shown."
   [st]
@@ -319,7 +351,7 @@
                     (if failed
                       (t/error-message (str "varv: " (or (ex-message failed) failed)))
                       (let [was (:selected @inbox)]
-                        (swap! inbox (fn [st] (let [st' (with-default-folds (cond-> (merge st (dissoc r :progress ::gen))
+                        (swap! inbox (fn [st] (let [st' (with-default-folds (cond-> (with-markdown (merge st (-> r (dissoc :progress ::gen :lines) (assoc :raw-lines (:lines r)))) (text-cols))
                                                                                (:selected st) (assoc-in [:progress (:selected st)] progress)))]
                                                 (cond-> (assoc st' :selected (selection st st'))
                                                   (some-> (:anchor st) :gen (< gen)) (dissoc :anchor)))))
@@ -727,8 +759,12 @@
     (swap! images-sent conj id)
     (tern.core/term-write! c)))
 
-(defn- render-messages [msgs open start]
-  (with-images (vec (mapcat #(v/message-lines % open) msgs)) start))
+(defn- render-messages
+  "MSGS as transcript lines from line START, replies wrapped to the
+  window: the one showing buffer NAME, else this one."
+  [name msgs open start]
+  (let [cols (text-cols-of (or (:w (window-of name)) (:w (some #(when (= (:index %) (tern.core/window)) %) (tern.core/windows))) 100))]
+    (with-images (vec (mapcat #(v/message-lines % open cols) msgs)) start)))
 
 (defn transcript-name [label] (str "*varv " label "*"))
 
@@ -738,7 +774,7 @@
   [name]
   (let [{:keys [msgs open title]} (get @transcripts name)
         head (str title "   i or C-n write  TAB result  RET open path  gr reload  q close")
-        {:keys [lines images commands]} (render-messages msgs open 1)
+        {:keys [lines images commands]} (render-messages name msgs open 1)
         h (show! name (str/join "\n" (cons head lines)) "org")]
     (swap! transcripts update name assoc :line-count (inc (count lines)) :images images)
     (tern.core/set-images! h (vec images))
@@ -760,7 +796,7 @@
             (when (seq s)
               (let [[ls rest'] (v/split-complete (str rest s))
                     msgs (keep parse-json ls)
-                    {:keys [lines images commands]} (render-messages msgs (:open tr) (:line-count tr))
+                    {:keys [lines images commands]} (render-messages name msgs (:open tr) (:line-count tr))
                     h (handle-of name)]
                 (swap! transcripts update name (fn [t] (-> t (assoc :offset off :rest rest')
                                                          (update :msgs into msgs)
@@ -1361,7 +1397,7 @@
 (defn init! []
   (bind-keys!)
   (t/add-hook! :after-command ::follow follow-list!)
-  (t/every! ::follow 150 #(do (follow-list!) (tell-selection!)))
+  (t/every! ::follow 150 #(do (follow-list!) (tell-selection!) (rewrap!)))
   (t/add-hook! :after-command ::selection tell-selection!)
   (t/add-hook! :startup ::env start-from-env!)
   (t/add-hook! :quit ::listener unlisten!)
