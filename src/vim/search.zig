@@ -150,6 +150,9 @@ pub const Match = struct { from: u64, to: u64 };
 pub fn next(b: *const Buffer, r: *const Regex, pos: u64, back: bool, wrap: bool, buf: *std.ArrayList(u8)) !?Match {
     const lines = text.lines(b);
     const l0 = text.lineOf(b, pos);
+    // Going forward, line k+1 starts one past line k's newline: reuse it
+    // instead of finding the start again from the root.
+    var prev: ?struct { line: u64, nul: u64 } = null;
     var k: u64 = 0;
     while (k <= lines) : (k += 1) {
         const line = if (back) (l0 + lines * 2 - k) % lines else (l0 + k) % lines;
@@ -157,8 +160,11 @@ pub fn next(b: *const Buffer, r: *const Regex, pos: u64, back: bool, wrap: bool,
             if (!back and line < l0) return null;
             if (back and line > l0) return null;
         }
-        const s = text.start(b, line);
-        const t = try lineText(b, line, buf);
+        const s = if (prev) |p| (if (p.line + 1 == line) p.nul + 1 else text.start(b, line)) else text.start(b, line);
+        const e = text.nul(b, line);
+        prev = .{ .line = line, .nul = e };
+        try buf.resize(gpa, @intCast(e - s));
+        const t = b.read(s, buf.items);
         if (!back) {
             var from: usize = 0;
             if (k == 0) from = @intCast(pos - s + 1);
