@@ -2,7 +2,9 @@
 # Tern's checks, each a gate the design holds Tern to:
 #   1. unit, model and parinfer tests (zig build test), and the
 #      microbenchmarks' allocation check and perf gate (bench/main.zig)
-#   2. the release build, and the gates measured inside it (test/bench.clj)
+#   2. the release build, the Guix build linking against deps/snabb
+#      (test/guix_link.sh), no libc names exported (snabb's
+#      test/libc_exports.bb), and the gates measured inside it (test/bench.clj)
 #   3. the Neovim differential gate on 300 seeded cases (FULL=1: 2,000)
 #   4. the Quint specs for modes and undo: tests, a seeded run, TLC
 #   5. Bombadil's random keys against rel/tern for 60 s (test/bombadil)
@@ -33,9 +35,9 @@ if [ -f local.env ]; then . ./local.env; fi
 # Tern's unnamed register is the Wayland clipboard: no test may touch yours.
 unset WAYLAND_DISPLAY
 export TERN_ORG_FILES=${TERN_ORG_FILES:-} TERN_ORG_ALIGNED=${TERN_ORG_ALIGNED:-}
+snabb_dir=$(if [ -e deps/snabb ]; then echo deps/snabb; else echo "${SNABB_DIR:-../snabb}"; fi)
 if [ -n "${ZIG:-}" ]; then zig() { "$ZIG" "$@"; }
 elif command -v guix >/dev/null; then
-  snabb_dir=$(if [ -e deps/snabb ]; then echo deps/snabb; else echo "${SNABB_DIR:-../snabb}"; fi)
   zig_scm=$(realpath "$snabb_dir/zig.scm")
   zig() { guix shell -e "(load \"$zig_scm\")" --preserve='^TERN_ORG' -- zig "$@"; }
 fi
@@ -56,7 +58,17 @@ else
   zig build perf
   echo '== release build'
   zig build -p rel --release -Dstrip=true
+  # Guix's build: aarch64-linux-musl, only the files guix.scm selects,
+  # snabb copied in. T400: memchr exported by both repos broke only this.
+  echo '== guix link (test/guix_link.sh)'
+  test/guix_link.sh "$snabb_dir"
 fi
+
+# Zig's bundled musl defines these names; a second strong one breaks the
+# link. snabb's lint, over Tern and the snabb runtime it embeds.
+echo '== no libc names exported (src, bench, snabb runtime)'
+libc_s=$(zig env | sed -n 's/^ *\.lib_dir = "\(.*\)",$/\1/p')/libc/musl/libc.S
+bb "$snabb_dir/test/libc_exports.bb" "$libc_s" src bench "$snabb_dir/runtime"
 
 echo '== varv view (tern.varv.view: folds, transcripts, images, selection)'
 bb -cp src/clj test/varv/view_test.clj
