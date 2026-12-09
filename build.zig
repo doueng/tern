@@ -27,7 +27,8 @@ pub fn build(b: *std.Build) void {
 
     // sys, the posix wrappers, is virke's (github.com/doueng/virke), shared
     // with snabb, segel and skal; build.zig.zon pins it.
-    const sys = b.dependency("virke", .{ .target = target, .optimize = optimize }).module("sys");
+    const virke = b.dependency("virke", .{ .target = target, .optimize = optimize });
+    const sys = virke.module("sys");
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -64,5 +65,8 @@ pub fn build(b: *std.Build) void {
     tmod.addImport("sys", sys);
     const tests = b.addTest(.{ .root_module = tmod });
     const run_tests = b.addRunArtifact(tests);
-    b.step("test", "unit, model and property tests").dependOn(&run_tests.step);
+    const test_step = b.step("test", "unit, model and property tests, and that Tern reaches into no other project");
+    test_step.dependOn(&run_tests.step);
+    // deps/snabb until snabb is a pinned package too.
+    test_step.dependOn(@import("virke").guard(b, virke, &.{"deps/snabb"}));
 }
