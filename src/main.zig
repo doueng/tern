@@ -11,9 +11,6 @@ const sys = @import("sys");
 const snabb = @import("snabb");
 const api = snabb.api;
 const headless = @import("headless.zig");
-comptime {
-    _ = @import("memchr.zig");
-}
 const natives = @import("natives.zig");
 const lisp = @import("lisp/lisp.zig");
 

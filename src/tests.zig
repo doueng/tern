@@ -14,5 +14,4 @@ test {
     _ = @import("syntax/lex.zig");
     _ = @import("syntax/org.zig");
     _ = @import("core/fold.zig");
-    _ = @import("memchr.zig");
 }
