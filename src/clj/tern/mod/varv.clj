@@ -1,5 +1,5 @@
-;; varv super's frontend in Tern: the Inbox (the thread list over the
-;; selected thread, or every thread in one outline), the Router's and each
+;; varv super's frontend in Tern: the Inbox (the selected thread over the
+;; thread list, or every thread in one outline), the Router's and each
 ;; Worker's transcript as it grows, a composer that sends with C-n, the Docs
 ;; list and generated images. varv's own code runs in this process (its
 ;; Inbox text, drafts and replies are varv.super.pane's), so this file only
@@ -10,7 +10,8 @@
             [tern.api :as t :refer [defcommand]]
             [tern.varv.view :as v]
             [tern.varv.md :as md]
-            [tern.control :as control]))
+            [tern.control :as control]
+            [tern.pair :as pair]))
 
 (declare transcript-keys! open-worker! draw-list! refresh! compose! goto! select! jump! tell-selection! redraw! other-pane!)
 
@@ -137,9 +138,12 @@
 (def outline-buf "*varv inbox*")
 
 (defonce config
-  ;; :list-rows, the thread list's height over the selected thread, its mode
-  ;; line included; list-rows! sets it from init.clj.
-  (atom {:list-rows 10}))
+  ;; :list-rows, the thread list's height under the selected thread, its mode
+  ;; line included; list-rows! sets it from init.clj. :panes, whether the
+  ;; views' bottom part (the list, the input box) shows in a pane of its own
+  ;; under Rex (tern.pair, T415): TERN_VARV_PANES=0 or (panes! false) turns
+  ;; that off.
+  (atom {:list-rows 10 :panes (not= "0" (System/getenv "TERN_VARV_PANES"))}))
 
 (defonce inbox
   (atom {:view :split      ; or :outline, as gv switches
@@ -468,18 +472,19 @@
 ;;; Views.
 
 (defn layout-split!
-  "The thread list on top, list-rows high whatever the screen's size, and
-  the selected thread under it in the rest; the list is current."
+  "The selected thread on top, and the thread list under it, list-rows high
+  whatever the screen's size (with a pair, the bottom pane's); the list is
+  current."
   []
   (t/ex! "only")
   (show! thread-buf "" "org" :wrap true)
   (display! thread-buf)
-  ;; split-above! puts the new window on top, and it is current: the list.
-  (tern.core/split-above! (:list-rows @config))
+  ;; split-below! puts the new window under, and it is current: the list.
+  (tern.core/split-below! (:list-rows @config))
   (show! list-buf "" "org")
   (display! list-buf))
 
-(defcommand varv-inbox "varv's Inbox: the thread list over the selected thread (gv: one outline)." []
+(defcommand varv-inbox "varv's Inbox: the selected thread over the thread list (gv: one outline)." []
   (listen!)
   (if (= :split (:view @inbox))
     (layout-split!)
@@ -553,7 +558,7 @@
   (let [target (if (current? list-buf) thread-buf list-buf)]
     (if-let [w (window-of target)] (tern.core/select-window! (:index w)) (t/message "o: only in the split view"))))
 
-(defcommand varv-inbox-other-pane "Move between the thread list and the selected thread (o, TAB in the list)." []
+(defcommand varv-inbox-other-pane "Move between the selected thread and the thread list under it (o, TAB in the list)." []
   (other-pane!))
 
 (defcommand varv-inbox-fold "Fold or unfold the heading here (TAB); on a tool result, show it whole." []
@@ -1421,8 +1426,46 @@
 (defn transcript-keys! [name]
   (doseq [[k c] (concat transcript-keys page-keys)] (t/bind! [:buffer name] k c)))
 
+;;; Panes (T415): under Rex, the view's bottom part, the thread list or
+;;; the input box, shows in a Rex pane of its own under this one
+;;; (tern.pair), which segel stacks with a gap, each pane its own glass.
+
+(def ^:private input-max-lines "The input box grows to this many lines as you type." 10)
+
+(defn pane-rows
+  "The rows the bottom pane wants for what shows now, its mode line and
+  the command line included: the input box under a transcript, one more
+  than its lines (at least 3, at most input-max-lines more), the thread
+  list list-rows and the command line; nil for a view of one window."
+  []
+  (cond (and (window-of compose-buf) (chat?))
+        (let [n (in-window (window-of compose-buf) #(count (str/split-lines (str (tern.core/text 0 (tern.core/buf-len)) " "))))]
+          (+ 2 (max 1 (min input-max-lines n))))
+        (and (window-of list-buf) (window-of thread-buf)) (inc (:list-rows @config))
+        :else nil))
+
+(defn sync-pane!
+  "The bottom pane as the view wants it: made, sized, or closed. Only in
+  the Tern that shows varv (not the popup), when :panes is on."
+  []
+  (when (and (:panes @config) (frontend?) (pair/rex-block))
+    (let [rows (pane-rows)]
+      (cond (nil? rows) (when (pair/attached?) (pair/stop!))
+            (pair/attached?) (pair/want-rows! rows)
+            :else (pair/start! rows)))))
+
+(defn panes!
+  "Whether the views' bottom part shows in a Rex pane of its own: true by
+  default under Rex. In init.clj, (tern.mod.varv/panes! false)."
+  [on]
+  (swap! config assoc :panes (boolean on))
+  (when-not on (pair/stop!)))
+
 (defn init! []
   (bind-keys!)
+  ;; Closing the bottom pane closes the view, as closing its window would.
+  (t/add-hook! :pair-closed ::panes #(when (frontend?) (t/ex! "qa!")))
+  (t/every! ::panes 200 sync-pane!)
   (t/add-hook! :after-command ::follow follow-list!)
   (t/every! ::follow 150 #(do (follow-list!) (tell-selection!) (rewrap!)))
   (t/add-hook! :after-command ::selection tell-selection!)

@@ -90,8 +90,20 @@ var cols: u16 = 0;
 /// The cursor as the terminal last showed it: a frame that changes no
 /// cell and moves no cursor writes nothing.
 var shown_cursor: ?struct { y: u16, x: u16, mode: []const u8 } = null;
-/// Whether this frame has opened its synchronized update.
+/// Whether this frame has opened its synchronized update, on each terminal.
 var began = false;
+var began_on = [2]bool{ false, false };
+/// With a pair (term.zig): the first row the pair's terminal shows, else
+/// rows (every row is Tern's own terminal's).
+var split: u16 = 0;
+
+/// The terminal screen row R is on, and its row there.
+fn ttyOf(r: u16) u1 {
+    return if (r >= split) 1 else 0;
+}
+fn rowOn(r: u16) u16 {
+    return if (r >= split) r - split else r;
+}
 /// Frames go inside synchronized output unless TERN_SYNC_OUTPUT=0: for a
 /// test driver that reads a screen per completed synchronized frame and so
 /// needs one frame per key (Bombadil 0.8.0, test/bombadil/run.sh).
@@ -111,10 +123,17 @@ pub fn invalidate() void {
 /// whole (DEC mode 2026, synchronized output), never half drawn or half
 /// scrolled, and the cursor stays hidden while cells change.
 fn begin() void {
-    if (began) return;
     began = true;
+    if (began_on[term.out_to]) return;
+    began_on[term.out_to] = true;
     if (syncOutput()) term.write("\x1b[?2026h");
     term.write("\x1b[?25l");
+}
+
+/// Output to terminal T, its frame opened.
+fn beginOn(t: u1) void {
+    term.to(t);
+    begin();
 }
 
 fn put(r: u16, c: u16, cell: Cell) void {
@@ -782,13 +801,20 @@ pub fn frame(ed: *Editor, v: *Vim) void {
     defer z.end();
     defer trace.frame();
     const sz = term.size();
-    const r = @min(sz.rows, rows_max);
-    const c = @min(sz.cols, cols_max);
-    if (r != rows or c != cols or r != ed.rows or c != ed.cols) {
+    // A pair: the screen is Tern's terminal over the pair's, as wide as
+    // the narrower.
+    const two = term.sizeOf(1);
+    const top_rows = @min(sz.rows, rows_max -| 2);
+    const r = if (two) |p| @min(top_rows + p.rows, rows_max) else @min(sz.rows, rows_max);
+    const c = if (two) |p| @min(@min(sz.cols, p.cols), cols_max) else @min(sz.cols, cols_max);
+    const sp: u16 = if (two != null) top_rows else r;
+    if (r != rows or c != cols or r != ed.rows or c != ed.cols or sp != split) {
         rows = r;
         cols = c;
         ed.rows = r;
         ed.cols = c;
+        split = sp;
+        ed.pair_split = if (two != null) sp else 0;
         prev_valid = false;
     }
     // Every frame: a split or close made from code (an ex command a
@@ -816,6 +842,7 @@ pub fn frame(ed: *Editor, v: *Vim) void {
         cx = x;
     }
     began = false;
+    began_on = .{ false, false };
     if (prev_valid) scrollBands(ed);
     flushGrid();
     // The cursor: an underscore, hidden while
@@ -827,13 +854,24 @@ pub fn frame(ed: *Editor, v: *Vim) void {
     };
     const same_cursor = if (shown_cursor) |s| s.y == cy and s.x == cx and s.mode.ptr == mode.ptr else false;
     if (began or !same_cursor) {
-        begin();
-        term.print("\x1b[{d};{d}H", .{ cy + 1, cx + 1 });
+        // With a pair, the other terminal shows no cursor: hidden by begin.
+        const cur_t = ttyOf(cy);
+        if (split < rows) beginOn(cur_t ^ 1);
+        beginOn(cur_t);
+        term.print("\x1b[{d};{d}H", .{ rowOn(cy) + 1, cx + 1 });
         term.write(mode);
-        if (syncOutput()) term.write("\x1b[?2026l");
         shown_cursor = .{ .y = cy, .x = cx, .mode = mode };
     }
+    // Each frame opened closes, the cursor's terminal last.
+    if (syncOutput()) {
+        const cur_t = ttyOf(cy);
+        for ([_]u1{ cur_t ^ 1, cur_t }) |t| if (began_on[t]) {
+            term.to(t);
+            term.write("\x1b[?2026l");
+        };
+    }
     term.flush();
+    term.to(0);
 }
 
 fn sgr(cell: Cell) void {
@@ -876,6 +914,8 @@ fn scrollBands(ed: *Editor) void {
         if (!w.used or w.x != 0 or w.w != cols or w.h < 4) continue;
         const top: u16 = w.y;
         const n: u16 = @min(w.h - 1, rows -| top);
+        // A band scrolls on one terminal: none across a pair's cut.
+        if (top < split and top + n > split) continue;
         if (n < 3) continue;
         // Rows match by their text, not the gutter: relative numbers change
         // on every row a key moves, and the cell diff writes just those.
@@ -912,8 +952,8 @@ fn scrollBands(ed: *Editor) void {
         // Worth it when it saves more than the scroll costs.
         if (best_d == 0 or best < still + 3) continue;
         const k: u16 = @intCast(@abs(best_d));
-        begin();
-        term.print("\x1b[{d};{d}r\x1b[{d}{s}\x1b[r", .{ top + 1, top + n, k, if (best_d > 0) "T" else "S" });
+        beginOn(ttyOf(top));
+        term.print("\x1b[{d};{d}r\x1b[{d}{s}\x1b[r", .{ rowOn(top) + 1, rowOn(top) + n, k, if (best_d > 0) "T" else "S" });
         if (best_d > 0) {
             var i: u16 = n;
             while (i > k) {
@@ -945,8 +985,9 @@ fn flushGrid() void {
                 continue;
             }
             if (cell.cont) continue;
-            begin();
-            if (at == null or at.? != c) term.print("\x1b[{d};{d}H", .{ r + 1, c + 1 });
+            if (term.out_to != ttyOf(r)) last = null;
+            beginOn(ttyOf(r));
+            if (at == null or at.? != c) term.print("\x1b[{d};{d}H", .{ rowOn(r) + 1, c + 1 });
             if (last) |l| {
                 if (l.bold != cell.bold or l.under != cell.under or l.italic != cell.italic or l.strike != cell.strike) {
                     sgr(cell);
@@ -975,7 +1016,10 @@ fn flushGrid() void {
         }
         @memcpy(prev[r][0..cols], grid[r][0..cols]);
     }
-    if (began) term.write("\x1b[0m");
+    for ([_]u1{ 0, 1 }) |t| if (began_on[t]) {
+        term.to(t);
+        term.write("\x1b[0m");
+    };
     prev_valid = true;
 }
 

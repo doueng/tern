@@ -214,6 +214,10 @@ pub const Editor = struct {
     quit: bool = false,
     rows: u16 = 24,
     cols: u16 = 80,
+    /// With a pair (T415): the rows of Tern's own terminal, the top of a
+    /// screen whose rest is the pair's terminal. The layout's root split
+    /// into rows is cut there, so each terminal shows its own windows.
+    pair_split: u16 = 0,
     popup: Popup = .{},
     /// The mode line's right side and other text config sets.
     status_extra: [128]u8 = undefined,
@@ -643,7 +647,9 @@ pub const Editor = struct {
                 win_.h = @max(h, 2);
             },
             .rows => {
-                const top = if (node.fixed == 0) h / 2 else if (node.fixed_top) @min(node.fixed, h -| 2) else h -| @min(node.fixed, h -| 2);
+                const top = if (depth == 0 and ed.pair_split > 0)
+                    @min(ed.pair_split, h -| 2)
+                else if (node.fixed == 0) h / 2 else if (node.fixed_top) @min(node.fixed, h -| 2) else h -| @min(node.fixed, h -| 2);
                 ed.place(node.a, x, y, w, top, depth + 1);
                 ed.place(node.b, x, y + top, w, h - top, depth + 1);
             },

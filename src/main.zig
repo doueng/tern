@@ -6,6 +6,8 @@
 //!   tern [FILE...]                 edit
 //!   tern --batch [EX]              headless: cases on stdin (headless.zig)
 //!   tern --eval EXPR               evaluate Clojure inside Tern, print it
+//!   tern --attach SOCKET           this terminal becomes the bottom of the
+//!                                  Tern listening at SOCKET (ui/pair.zig)
 const std = @import("std");
 const sys = @import("sys");
 const snabb = @import("snabb");
@@ -21,6 +23,7 @@ const libs = [_]snabb.Lib{
     .{ .name = "tern.api", .src = @embedFile("clj/tern/api.clj") },
     .{ .name = "tern.reload", .src = @embedFile("clj/tern/reload.clj") },
     .{ .name = "tern.control", .src = @embedFile("clj/tern/control.clj") },
+    .{ .name = "tern.pair", .src = @embedFile("clj/tern/pair.clj") },
     .{ .name = "tern.main", .src = @embedFile("clj/tern/main.clj") },
     .{ .name = "tern.default", .src = @embedFile("clj/tern/default.clj") },
     .{ .name = "tern.mod.lisp", .src = @embedFile("clj/tern/mod/lisp.clj") },
@@ -41,7 +44,7 @@ fn init() anyerror!void {
     try natives.define();
     // Tern's namespaces are read and compiled here, once, so the image
     // holds them and a start only maps it.
-    _ = try eval("(require 'tern.api 'tern.reload 'tern.control 'tern.main 'tern.default 'tern.mod.lisp 'tern.mod.org 'tern.mod.jj 'tern.mod.lsp 'tern.mod.rex 'tern.tree.plan 'tern.tree.fs 'tern.mod.tree 'tern.varv.view 'tern.mod.varv)");
+    _ = try eval("(require 'tern.api 'tern.reload 'tern.control 'tern.pair 'tern.main 'tern.default 'tern.mod.lisp 'tern.mod.org 'tern.mod.jj 'tern.mod.lsp 'tern.mod.rex 'tern.tree.plan 'tern.tree.fs 'tern.mod.tree 'tern.varv.view 'tern.mod.varv)");
 }
 
 fn eval(src: []const u8) !api.value.Value {
@@ -61,6 +64,9 @@ fn setupEditor() !void {
 fn entry(args: []const [:0]const u8) anyerror!void {
     if (args.len >= 1 and std.mem.eql(u8, args[0], "--batch")) {
         return headless.batch(if (args.len >= 2) args[1] else "");
+    }
+    if (args.len >= 2 and std.mem.eql(u8, args[0], "--attach")) {
+        std.process.exit(@import("ui/pair.zig").attachMain(args[1]));
     }
     try setupEditor();
     if (args.len >= 2 and std.mem.eql(u8, args[0], "--eval")) {

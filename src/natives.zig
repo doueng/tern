@@ -17,6 +17,7 @@ const ex = @import("vim/ex.zig");
 const lisp = @import("lisp/lisp.zig");
 const term = @import("ui/term.zig");
 const draw = @import("ui/draw.zig");
+const pair = @import("ui/pair.zig");
 const org = @import("syntax/org.zig");
 
 const gpa = std.heap.page_allocator;
@@ -103,8 +104,12 @@ fn readKey(args: []Value) E!Value {
     if (!term.pending()) {
         const w = try api.fiber.park(@intFromPtr(&loop_wait), std.posix.STDIN_FILENO, std.posix.POLL.IN, ms);
         if (term.resized.swap(false, .acq_rel)) return fixV(keys.resize);
-        if (w == .unparked) return .nil;
-        if (!term.fill()) return .nil;
+        // A pair's keys come in on its fiber (pair-input!), which reads them
+        // and wakes this. Woken, stdin may have nothing: reading it would
+        // block on a pipe, so only stdin's readiness reads it.
+        if (w == .unparked) {
+            if (!term.pending()) return .nil;
+        } else if (!term.fillFrom(0) and !term.pending()) return .nil;
     }
     const k = term.next();
     if (k == keys.none) return .nil;
@@ -450,6 +455,95 @@ fn wake(args: []Value) E!Value {
 fn window(args: []Value) E!Value {
     try arity(args, 0, "window");
     return fixV(ed.cur);
+}
+
+// A pair (ui/pair.zig): a second terminal shows the bottom of the screen.
+
+/// (pair-listen! path): a socket at path that `tern --attach path` hands its
+/// terminal to; its descriptor.
+fn pairListen(args: []Value) E!Value {
+    try arity(args, 1, "pair-listen!");
+    const fd = pair.listen(try bytes(args[0], "pair-listen!")) catch |e| return fail("pair-listen!: {s}", .{@errorName(e)});
+    return fixV(@intCast(fd));
+}
+
+/// (pair-accept! fd): waits (parked, so the editor runs) for one `tern
+/// --attach` on listening socket fd, makes its terminal the screen's
+/// bottom, and returns the connection's descriptor. A second attach
+/// replaces the first.
+fn pairAccept(args: []Value) E!Value {
+    try arity(args, 1, "pair-accept!");
+    const l: std.posix.fd_t = @intCast(try int(args[0], "pair-accept!"));
+    _ = try api.fiber.park(0, l, std.posix.POLL.IN, -1);
+    const c = pair.accept(l) catch |e| return fail("pair-accept!: {s}", .{@errorName(e)});
+    if (in_terminal) term.attach(c.in, c.out) catch |e| {
+        _ = std.os.linux.close(c.conn);
+        return fail("pair-accept!: {s}", .{@errorName(e)});
+    };
+    draw.invalidate();
+    _ = api.fiber.unpark(@intFromPtr(&loop_wait));
+    return fixV(@intCast(c.conn));
+}
+
+/// (pair-input!): waits (parked) for keys from the pair's terminal, reads
+/// them and wakes the loop; false once no pair is attached.
+fn pairInput(args: []Value) E!Value {
+    try arity(args, 0, "pair-input!");
+    const fd = term.fd_in[1];
+    if (fd < 0) return Value.bool_(false);
+    const w = try api.fiber.park(0, fd, std.posix.POLL.IN, 1000);
+    if (term.fd_in[1] != fd) return Value.bool_(false);
+    if (w == .timeout) return Value.bool_(true);
+    if (term.fillFrom(1)) {
+        _ = api.fiber.unpark(@intFromPtr(&loop_wait));
+        return Value.bool_(true);
+    }
+    // Ready with nothing to read: the pane hung up.
+    return Value.bool_(false);
+}
+
+/// (pair-conn! fd): waits (parked) on the attach's connection fd: true on a
+/// resize (the loop wakes to draw again), false once it closed.
+fn pairConn(args: []Value) E!Value {
+    try arity(args, 1, "pair-conn!");
+    const c: std.posix.fd_t = @intCast(try int(args[0], "pair-conn!"));
+    _ = try api.fiber.park(0, c, std.posix.POLL.IN, -1);
+    const live = pair.alive(c);
+    _ = api.fiber.unpark(@intFromPtr(&loop_wait));
+    return Value.bool_(live);
+}
+
+/// (pair-detach! fd): the pair's terminal goes back as it was, and its
+/// connection fd (nil: none) closes, which ends its `tern --attach`.
+fn pairDetach(args: []Value) E!Value {
+    try arity(args, 1, "pair-detach!");
+    term.detach();
+    if (args[0].isFix()) _ = std.os.linux.close(@intCast(args[0].fix()));
+    draw.invalidate();
+    return .nil;
+}
+
+/// (pair-close! fd): closes a pair's listening socket fd.
+fn pairClose(args: []Value) E!Value {
+    try arity(args, 1, "pair-close!");
+    _ = std.os.linux.close(@intCast(try int(args[0], "pair-close!")));
+    return .nil;
+}
+
+/// (pair): nil without a pair, else {:rows the pair's terminal's rows
+/// :split the screen row it starts at :screen 0 or 1, the terminal the
+/// current window is on :key-from 0 or 1, the terminal of the last key}.
+fn pairInfo(args: []Value) E!Value {
+    try arity(args, 0, "pair");
+    const sz = term.sizeOf(1) orelse return .nil;
+    const w = &ed.wins[ed.cur];
+    const screen: u64 = if (ed.pair_split > 0 and w.y >= ed.pair_split) 1 else 0;
+    return api.coll.mapFromKvs(&.{
+        try api.ns.kw("rows"),     fixV(sz.rows),
+        try api.ns.kw("split"),    fixV(ed.pair_split),
+        try api.ns.kw("screen"),   fixV(screen),
+        try api.ns.kw("key-from"), fixV(term.src),
+    }, false);
 }
 
 fn cwd(args: []Value) E!Value {
@@ -1118,6 +1212,13 @@ const entries = [_]Entry{
     .{ .name = "set-lang!", .f = setLang },
     .{ .name = "windows", .f = windowList },
     .{ .name = "wake!", .f = wake },
+    .{ .name = "pair-listen!", .f = pairListen },
+    .{ .name = "pair-accept!", .f = pairAccept },
+    .{ .name = "pair-input!", .f = pairInput },
+    .{ .name = "pair-conn!", .f = pairConn },
+    .{ .name = "pair-detach!", .f = pairDetach },
+    .{ .name = "pair-close!", .f = pairClose },
+    .{ .name = "pair", .f = pairInfo },
     .{ .name = "select-window!", .f = selectWindow },
     .{ .name = "scroll-window!", .f = scrollWindow },
     .{ .name = "split-below!", .f = splitBelow },

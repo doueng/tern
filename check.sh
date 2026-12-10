@@ -137,6 +137,10 @@ echo '== Rex pane: the wrap walk (goldens in test/rex/golden), Ctrl+j and Ctrl+k
 status=0; snabb test/rex_screen.clj rel/tern || status=$?
 if [ $status = 2 ]; then echo 'skip: no rexdrive (REXDRIVE)'; elif [ $status != 0 ]; then exit $status; fi
 
+echo '== pair (T415): the bottom windows in a Rex pane of their own: order, label, keys from either pane, C-j and C-k move Rex focus, closing the pane'
+status=0; snabb test/pair_e2e.clj rel/tern || status=$?
+if [ $status = 2 ]; then echo 'skip: no rexdrive (REXDRIVE)'; elif [ $status != 0 ]; then exit $status; fi
+
 echo '== file tree planner (properties: apply then re-read is the edited buffer, no text lost, undo restores)'
 snabb -cp src/clj test/tree/plan_test.clj 300
 

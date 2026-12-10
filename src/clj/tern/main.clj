@@ -5,6 +5,7 @@
   (:require [clojure.string :as str]
             [tern.api :as t]
             [tern.control :as control]
+            [tern.pair :as pair]
             [tern.reload :as reload]))
 
 (def which-key-ms 400)
@@ -157,7 +158,11 @@
                    :else 1000)
         k (tern.core/read-key wait)]
     (if k
-      (handle-key k)
+      (if (pair/attached?)
+        (do (pair/before-key!)
+            (handle-key k)
+            (pair/after-key!))
+        (handle-key k))
       (when (seq @pending)
         ;; A pause on a prefix: which-key; a longer one runs an exact match.
         (if (:exact (lookup @pending))
@@ -205,4 +210,4 @@
              (t/error-message (str "error: " (or (ex-message e) e)))))
       (when-not (tern.core/quit?) (recur)))
     (t/run-hook :quit)
-    (finally (tern.core/leave-terminal!))))
+    (finally (pair/stop!) (tern.core/leave-terminal!))))

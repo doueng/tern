@@ -1,6 +1,11 @@
 //! The terminal: raw mode, the alternate screen, size, and input bytes
 //! decoded into keys (CSI and SS3 sequences, Alt as an ESC prefix,
 //! bracketed paste). Output goes through one buffer written once a frame.
+//!
+//! A pair (T415): a second terminal, handed over by `tern --attach` in
+//! another pane, shows the bottom of the screen. Terminal 0 is Tern's own,
+//! 1 the pair's; each has its own input bytes, and the output buffer goes
+//! to the one `to` chose.
 const std = @import("std");
 const sys = @import("sys");
 const posix = std.posix;
@@ -14,10 +19,23 @@ pub var out_len: usize = 0;
 pub var written: u64 = 0;
 
 var orig: ?posix.termios = null;
+var orig_pair: ?posix.termios = null;
 pub var resized = std.atomic.Value(bool).init(false);
 
-/// Bytes read and not yet decoded.
-var in_buf: [64 * 1024]u8 = undefined;
+/// Each terminal's input and output descriptors; the pair's are -1 when
+/// none is attached.
+pub var fd_in = [2]posix.fd_t{ posix.STDIN_FILENO, -1 };
+pub var fd_out = [2]posix.fd_t{ posix.STDOUT_FILENO, -1 };
+/// The terminal the output buffer goes to.
+pub var out_to: u1 = 0;
+/// The terminal the key next() returned last came from.
+pub var src: u1 = 0;
+
+/// Bytes read and not yet decoded, per terminal; in_buf and in_len are
+/// src's while a key is decoded.
+var in_bufs: [2][64 * 1024]u8 = undefined;
+var in_lens = [2]usize{ 0, 0 };
+var in_buf: *[64 * 1024]u8 = &in_bufs[0];
 var in_len: usize = 0;
 /// The text of the last bracketed paste.
 pub var paste: std.ArrayList(u8) = .empty;
@@ -28,9 +46,7 @@ fn onWinch(_: posix.SIG) callconv(.c) void {
     resized.store(true, .release);
 }
 
-pub fn enter() !void {
-    const t = try posix.tcgetattr(posix.STDIN_FILENO);
-    orig = t;
+fn rawOf(t: posix.termios) posix.termios {
     var raw = t;
     raw.iflag.BRKINT = false;
     raw.iflag.ICRNL = false;
@@ -45,7 +61,13 @@ pub fn enter() !void {
     raw.lflag.ISIG = false;
     raw.cc[@backingInt(posix.V.MIN)] = 0;
     raw.cc[@backingInt(posix.V.TIME)] = 0;
-    try posix.tcsetattr(posix.STDIN_FILENO, .FLUSH, raw);
+    return raw;
+}
+
+pub fn enter() !void {
+    const t = try posix.tcgetattr(posix.STDIN_FILENO);
+    orig = t;
+    try posix.tcsetattr(posix.STDIN_FILENO, .FLUSH, rawOf(t));
     const act = posix.Sigaction{ .handler = .{ .handler = onWinch }, .mask = posix.sigemptyset(), .flags = 0 };
     posix.sigaction(posix.SIG.WINCH, &act, null);
     // Alternate screen, bracketed paste, keypad off, clear.
@@ -54,17 +76,70 @@ pub fn enter() !void {
 }
 
 pub fn leave() void {
+    detach();
+    to(0);
     write("\x1b[0m\x1b[?2004l\x1b[?25h\x1b[2 q\x1b[?1049l");
     flush();
     if (orig) |t| posix.tcsetattr(posix.STDIN_FILENO, .FLUSH, t) catch {};
     orig = null;
 }
 
-pub fn size() struct { rows: u16, cols: u16 } {
+/// The pair's terminal, at descriptors IN and OUT (from `tern --attach`):
+/// raw, on the alternate screen, cleared. Its descriptors are Tern's now.
+pub fn attach(in: posix.fd_t, out_fd: posix.fd_t) !void {
+    detach();
+    const t = try posix.tcgetattr(in);
+    orig_pair = t;
+    try posix.tcsetattr(in, .FLUSH, rawOf(t));
+    fd_in[1] = in;
+    fd_out[1] = out_fd;
+    in_lens[1] = 0;
+    to(1);
+    write("\x1b[?1049h\x1b[?2004h\x1b[H\x1b[2J\x1b[?25l");
+    to(0);
+}
+
+pub fn attached() bool {
+    return fd_out[1] >= 0;
+}
+
+/// The pair's terminal back as it was, its descriptors closed.
+pub fn detach() void {
+    if (fd_out[1] < 0) return;
+    to(1);
+    write("\x1b[0m\x1b[?2004l\x1b[?25h\x1b[2 q\x1b[?1049l");
+    to(0);
+    if (orig_pair) |t| posix.tcsetattr(fd_in[1], .FLUSH, t) catch {};
+    orig_pair = null;
+    if (fd_in[1] != fd_out[1]) _ = std.os.linux.close(fd_in[1]);
+    _ = std.os.linux.close(fd_out[1]);
+    fd_in[1] = -1;
+    fd_out[1] = -1;
+    in_lens[1] = 0;
+    if (src == 1) src = 0;
+}
+
+pub const Size = struct { rows: u16, cols: u16 };
+
+pub fn size() Size {
+    return sizeOf(0) orelse .{ .rows = 24, .cols = 80 };
+}
+
+/// Terminal T's size, or null when it has none (no pair, or no answer).
+pub fn sizeOf(t: u1) ?Size {
+    if (fd_out[t] < 0) return null;
     var ws: posix.winsize = undefined;
-    const rc = posix.system.ioctl(posix.STDOUT_FILENO, posix.T.IOCGWINSZ, @intFromPtr(&ws));
-    if (rc != 0 or ws.row == 0 or ws.col == 0) return .{ .rows = 24, .cols = 80 };
+    const rc = posix.system.ioctl(fd_out[t], posix.T.IOCGWINSZ, @intFromPtr(&ws));
+    if (rc != 0 or ws.row == 0 or ws.col == 0) return null;
     return .{ .rows = ws.row, .cols = ws.col };
+}
+
+/// The output buffer goes to terminal T from here: what it holds for the
+/// other goes out first.
+pub fn to(t: u1) void {
+    if (t == out_to) return;
+    flush();
+    out_to = t;
 }
 
 pub fn write(s: []const u8) void {
@@ -80,30 +155,48 @@ pub fn print(comptime fmt: []const u8, args: anytype) void {
 }
 
 pub fn flush() void {
+    const fd = fd_out[out_to];
     var at: usize = 0;
-    while (at < out_len) {
-        const n = sys.write(posix.STDOUT_FILENO, out[at..out_len]) catch break;
+    while (fd >= 0 and at < out_len) {
+        const n = sys.write(fd, out[at..out_len]) catch break;
         at += n;
     }
     written += at;
     out_len = 0;
 }
 
-/// Reads what stdin has without waiting; true when bytes came.
-pub fn fill() bool {
-    if (in_len >= in_buf.len) return true;
-    const n = posix.read(posix.STDIN_FILENO, in_buf[in_len..]) catch return false;
-    in_len += n;
+/// Reads what terminal T has without waiting; true when bytes came.
+pub fn fillFrom(t: u1) bool {
+    if (fd_in[t] < 0) return false;
+    if (in_lens[t] >= in_bufs[t].len) return true;
+    const n = posix.read(fd_in[t], in_bufs[t][in_lens[t]..]) catch return false;
+    in_lens[t] += n;
     return n > 0;
 }
 
+/// Reads what the terminals have without waiting; true when bytes came.
+pub fn fill() bool {
+    const a = fillFrom(0);
+    const b = fillFrom(1);
+    return a or b;
+}
+
 pub fn pending() bool {
-    return in_len > 0;
+    return in_lens[0] > 0 or in_lens[1] > 0;
+}
+
+/// Terminal T's bytes are the ones decoded. in_lens holds the truth:
+/// fill adds to it, consume writes in_len back.
+fn use(t: u1) void {
+    src = t;
+    in_buf = &in_bufs[t];
+    in_len = in_lens[t];
 }
 
 fn consume(n: usize) void {
     std.mem.copyForwards(u8, in_buf[0 .. in_len - n], in_buf[n..in_len]);
     in_len -= n;
+    in_lens[src] = in_len;
 }
 
 fn csiMods(param: u32) u32 {
@@ -132,10 +225,16 @@ fn tildeKey(n: u32) ?Key {
     };
 }
 
-/// The next key from the bytes read so far, or none. A lone ESC is the
+/// The next key from the bytes read so far, Tern's own terminal's first,
+/// or none; src says which terminal it came from. A lone ESC is the
 /// Escape key only when nothing follows it in the same read (fill reads
 /// what the terminal sent together).
 pub fn next() Key {
+    if (in_lens[0] > 0) use(0) else if (in_lens[1] > 0) use(1) else return keys.none;
+    return nextHere();
+}
+
+fn nextHere() Key {
     if (in_len == 0) return keys.none;
     const b = in_buf[0..in_len];
     if (b[0] != 0x1b) {
@@ -176,7 +275,7 @@ pub fn next() Key {
     }
     // Alt: ESC then the key.
     consume(1);
-    const k = next();
+    const k = nextHere();
     if (k == keys.none or k == keys.esc) return keys.esc;
     return k | keys.alt;
 }
@@ -227,8 +326,10 @@ fn csi(b: []const u8) Key {
 
 /// The keys BYTES decode to, as next reads them from the terminal.
 fn decodeAll(bytes: []const u8, a: std.mem.Allocator) ![]Key {
+    use(0);
     @memcpy(in_buf[0..bytes.len], bytes);
     in_len = bytes.len;
+    in_lens[0] = in_len;
     var ks: std.ArrayList(Key) = .empty;
     while (in_len > 0) try ks.append(a, next());
     return ks.toOwnedSlice(a);
@@ -320,8 +421,11 @@ fn readPaste() void {
         const keep = @min(in_len, end_seq.len - 1);
         paste.appendSlice(gpa, in_buf[0 .. in_len - keep]) catch {};
         consume(in_len - keep);
-        var fds = [_]posix.pollfd{.{ .fd = posix.STDIN_FILENO, .events = posix.POLL.IN, .revents = 0 }};
+        var fds = [_]posix.pollfd{.{ .fd = fd_in[src], .events = posix.POLL.IN, .revents = 0 }};
         _ = posix.poll(&fds, 100) catch return;
-        if (!fill()) return;
+        const t = src;
+        in_lens[t] = in_len;
+        if (!fillFrom(t)) return;
+        in_len = in_lens[t];
     }
 }
