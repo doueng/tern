@@ -196,5 +196,33 @@
 (deftest choose-always-picks-a-shown-thread
   (is (:pass? (tc/quick-check 300 choose-property {:seed 258}))))
 
+(def workers-walk-property
+  ;; Any Workers, listed in any order: the transcript opens on the running
+  ;; one, else the newest, and ]w from the first visits every Worker once,
+  ;; in id order, as [w does backwards from the last.
+  (prop/for-all [[ns listed pick] (gen/let [ns (gen/not-empty (gen/vector-distinct (gen/choose 1 999)))
+                                            listed (gen/shuffle ns)
+                                            pick (gen/one-of [(gen/return nil) (gen/elements ns)])]
+                                    [ns listed pick])]
+    (let [ws (for [n listed] {:id (str "W" n) :generation 1 :conversation (str "super-W" n)})
+          ids (map #(str "W" %) (sort ns))
+          cur (some->> pick (str "W"))
+          walk (fn [start step] (map :id (take-while some? (iterate #(v/worker-beside ws (:id %) step) {:id start}))))]
+      (and (= (:id (v/latest-worker {:worker cur :workers ws})) (or cur (last ids)))
+           (= ids (walk (first ids) 1))
+           (= (reverse ids) (walk (last ids) -1))))))
+
+(deftest workers
+  (let [ws [{:id "W10" :state :working :started-at 0 :conversation "c10"} {:id "W9" :state :done :conversation "c9"}]]
+    (is (= "W10" (:id (v/latest-worker {:workers ws}))) "W10 started after W9, though the string sorts first")
+    (is (= "W9" (:id (v/latest-worker {:worker "W9" :workers ws}))) "the running Worker wins")
+    (is (nil? (v/latest-worker {:workers []})))
+    (is (nil? (v/worker-beside ws "W10" 1)))
+    (let [ws (conj ws {:id "W11" :state :queued} {:id "W8" :state :cancelled} {:id "W7" :state :done :conversation "c7"})]
+      (is (= "W10" (:id (v/latest-worker {:workers ws}))) "a queued Worker has no transcript to open")
+      (is (= "W7" (:id (v/worker-beside ws "W9" -1))) "[w passes over one cancelled before it ran"))
+    (is (re-find #"^Workers  W9 done · \[W10\] working \w+ \d+   \[w \]w" (v/workers-line ws "W10"))))
+  (is (:pass? (tc/quick-check 200 workers-walk-property {:seed 409}))))
+
 (let [{:keys [fail error]} (run-tests 'view-test)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

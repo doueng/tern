@@ -70,7 +70,7 @@ echo '== no libc names exported (src, bench, snabb runtime)'
 libc_s=$(zig env | sed -n 's/^ *\.lib_dir = "\(.*\)",$/\1/p')/libc/musl/libc.S
 bb "$snabb_dir/test/libc_exports.bb" "$libc_s" src bench "$snabb_dir/runtime"
 
-echo '== varv view (tern.varv.view: folds, transcripts, images, selection)'
+echo '== varv view (tern.varv.view: folds, transcripts, images, selection, a thread'\''s Workers)'
 bb -cp src/clj test/varv/view_test.clj
 
 # After the release build, so these test this checkout's varv module, not the last build's.
@@ -85,6 +85,9 @@ TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/markdown_e2e.clj")'
 
 echo '== varv inbox cursor (r, M and the other verbs that re-sort the list keep the cursor on its row; a push keeps the thread)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/inbox_cursor_test.clj")'
+
+echo '== varv workers (Enter opens the thread'\''s running Worker, else its latest; [w and ]w walk its Workers in order)'
+TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/workers_test.clj")'
 
 echo '== varv popup (Cmd+I: RET breaks a line in insert and sends in normal, C-n sends, ESC keeps the draft, C-c C-k discards, a refusal keeps the text)'
 cfg=$(mktemp -d)

@@ -155,8 +155,9 @@
   (load-varv!)
   (let [unread? (requiring-resolve 'varv.super.model/unread?)]
     (for [{:keys [section threads]} sections
-          {:keys [id title status asks updated-at worker] :as t} threads]
+          {:keys [id title status asks updated-at worker history] :as t} threads]
       {:id id :title title :status status :asks asks :section section :worker worker
+       :latest (or worker (last history))
        :unseen (boolean (unread? t))
        :updated-at updated-at})))
 
@@ -230,7 +231,7 @@
                  ["** Progress"]
                  (let [p (get progress id)] (cond (nil? p) ["   …"] (empty? p) ["   nothing yet"] :else p))
                  ["** Worker"
-                  (str "   " (if-let [w (:worker rows)] (str w "'s transcript") "its Worker's transcript")
+                  (str "   " (if-let [w (:latest rows)] (str w "'s transcript") "its Worker's transcript")
                        "   RET opens it   J jjui")]))))
 
 (def thread-header "1-9 pick  . recommended  i answer  n note  s/C-n send  r read  TAB fold  RET open  o list  ]t next waiting  J jjui  gv one buffer  g? help")
@@ -772,11 +773,12 @@
   "Buffer NAME drawn whole from its messages, as when it opens or TAB opens
   a result."
   [name]
-  (let [{:keys [msgs open title]} (get @transcripts name)
-        head (str title "   i or C-n write  TAB result  RET open path  gr reload  q close")
-        {:keys [lines images commands]} (render-messages name msgs open 1)
-        h (show! name (str/join "\n" (cons head lines)) "org")]
-    (swap! transcripts update name assoc :line-count (inc (count lines)) :images images)
+  (let [{:keys [msgs open title workers worker]} (get @transcripts name)
+        head (cond-> [(str title "   i or C-n write  TAB result  RET open path  gr reload  q close")]
+               (seq workers) (conj (v/workers-line workers worker)))
+        {:keys [lines images commands]} (render-messages name msgs open (count head))
+        h (show! name (str/join "\n" (concat head lines)) "org")]
+    (swap! transcripts update name assoc :line-count (+ (count head) (count lines)) :images images)
     (tern.core/set-images! h (vec images))
     (send-images! commands)
     h))
@@ -811,8 +813,9 @@
 
 (defn open-transcript!
   "Conversation CONV's transcript in buffer \"*varv LABEL*\", following it
-  as it grows. TARGET is where what you write goes: :router, or a thread."
-  [conv label target]
+  as it grows. TARGET is where what you write goes: :router, or a thread.
+  A Worker's names its thread's WORKERS and itself, WORKER, for its header."
+  [conv label target & [{:keys [workers worker]}]]
   (let [name (transcript-name label)
         current (chain-end conv)
         file (str (conversations-dir) "/" current "/messages.jsonl")
@@ -820,7 +823,7 @@
         [ls rest] (v/split-complete s)
         msgs (vec (take-last first-messages (keep parse-json ls)))]
     (swap! transcripts assoc name {:conv conv :current current :file file :offset off :rest rest :msgs msgs
-                                   :open #{} :target target :title label})
+                                   :open #{} :target target :title label :workers workers :worker worker})
     (transcript-keys! name)
     (draw-transcript! name)
     (t/ex! "only")
@@ -836,13 +839,35 @@
 (defcommand varv-router "The Router's conversation; what you write goes to the Router." []
   (open-transcript! "router" "Router" :router))
 
-(defn open-worker! [thread]
-  (async! #(let [t (call! {:command :thread :args {:id thread}})] [(last (:workers t)) t])
-          (fn [[w t]]
-            (if-not w
-              (t/message thread "has no Worker yet")
-              (do (open-transcript! (:conversation w) (str thread " " (:id w)) thread)
-                  (async! #((pane 'read!) [thread] true)))))))
+(defn open-worker!
+  "THREAD's Worker transcript: its current Worker, else its latest. With
+  :from and :step, the Worker STEP places from Worker FROM, in the order they
+  started, in place of the transcript showing FROM; with :id, Worker ID's
+  again, its thread's Workers fetched anew."
+  [thread & [{:keys [from step id]}]]
+  (async! #(call! {:command :thread :args {:id thread}})
+          (fn [{:keys [workers] :as t}]
+            (let [w (cond id (some #(when (and (= id (:id %)) (:conversation %)) %) workers)
+                          from (v/worker-beside workers from step)
+                          :else (v/latest-worker t))]
+              (cond (and from (nil? w)) (t/message (str from " is " thread "'s " (if (neg? step) "first" "latest") " Worker with a transcript"))
+                    (nil? w) (t/message thread "has no Worker with a transcript yet")
+                    :else (let [old (when from (handle-of (transcript-name (str thread " " from))))]
+                            (open-transcript! (:conversation w) (str thread " " (:id w)) thread {:workers workers :worker (:id w)})
+                            (when old (tern.core/kill-buffer! old))
+                            (when-not (or from id) (async! #((pane 'read!) [thread] true)))))))))
+
+(defn- step-worker! [step]
+  (let [{:keys [target worker]} (get @transcripts (:name (t/buffer)))]
+    (if (and (string? target) worker)
+      (open-worker! target {:from worker :step step})
+      (t/message "[w and ]w step through a thread's Workers, in a Worker's transcript"))))
+
+(defcommand varv-transcript-previous-worker "The transcript of the thread's Worker before this one." []
+  (step-worker! -1))
+
+(defcommand varv-transcript-next-worker "The transcript of the thread's Worker after this one." []
+  (step-worker! 1))
 
 (defcommand varv-inbox-open "Show the thread's Worker transcript, and mark the thread read." []
   (open-worker! (thread-here)))
@@ -879,8 +904,9 @@
       (goto-line! name l))))
 
 (defcommand varv-transcript-reload "Draw the transcript again from its file." []
-  (let [{:keys [conv title target]} (get @transcripts (:name (t/buffer)))]
-    (when conv (open-transcript! conv title target))))
+  (let [{:keys [conv title target worker]} (get @transcripts (:name (t/buffer)))]
+    (cond (and (string? target) worker) (open-worker! target {:id worker})
+          conv (open-transcript! conv title target))))
 
 ;;; The composer: a box of compose-rows under the view, as a chat's input
 ;;;; C-n sends.
@@ -1328,6 +1354,7 @@
 (def transcript-keys
   [["i" "varv-write"] ["a" "varv-write"] ["C-n" "varv-write"] ["TAB" "varv-transcript-fold"]
    ["RET" "varv-open-at-point"] ["g r" "varv-transcript-reload"] ["g x" "varv-open-at-point"]
+   ["[ w" "varv-transcript-previous-worker"] ["] w" "varv-transcript-next-worker"]
    ["<paste>" "varv-write-paste"]])
 
 (defn- page-window

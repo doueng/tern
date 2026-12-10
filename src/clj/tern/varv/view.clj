@@ -307,3 +307,50 @@
                     (take-while (fn [[_ l]] (not (thread-heading? l))) (drop (inc start) idx))
                     idx)))
           (when outline start)))))
+
+
+;; A thread's Workers: the one a transcript opens on, and the order [w and ]w walk.
+
+(defn worker-number [id] (some-> (re-find #"\d+" (str id)) parse-long))
+
+(defn workers-in-order
+  "WORKERS (varv's :thread :workers) in the order they started: by id, as
+  varv numbers Workers as it creates them, so W9 comes before W10."
+  [workers]
+  (vec (sort-by (comp worker-number :id) workers)))
+
+(defn- transcribed
+  "WORKERS in order that have a transcript: not one queued, or cancelled
+  before it ran."
+  [workers]
+  (filterv :conversation (workers-in-order workers)))
+
+(defn latest-worker
+  "The Worker a thread's transcript opens on: the thread's current Worker
+  (:worker, while one runs), else the last to start that has a transcript."
+  [{:keys [worker workers]}]
+  (let [ws (transcribed workers)]
+    (or (some #(when (= worker (:id %)) %) ws) (last ws))))
+
+(defn worker-beside
+  "The Worker with a transcript STEP places from Worker ID in WORKERS' order
+  (-1 the one before, 1 the one after), or nil past either end."
+  [workers id step]
+  (let [ws (transcribed workers)
+        i (first (keep-indexed #(when (= id (:id %2)) %1) ws))]
+    (when i (get ws (+ i step)))))
+
+(defn- day [ms]
+  (when ms
+    (.format (java.time.format.DateTimeFormatter/ofPattern "MMM d" java.util.Locale/ENGLISH)
+             (.atZone (java.time.Instant/ofEpochMilli ms) (java.time.ZoneId/systemDefault)))))
+
+(defn workers-line
+  "A transcript's line naming its thread's WORKERS in order with their state
+  and start day, the one it shows, ID, in brackets."
+  [workers id]
+  (str "Workers  "
+       (str/join " · " (for [{wid :id :keys [state started-at]} (workers-in-order workers)]
+                          (str/join " " (remove nil? [(if (= id wid) (str "[" wid "]") wid)
+                                                      (some-> state name) (day started-at)]))))
+       "   [w ]w previous, next Worker"))
