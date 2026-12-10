@@ -14,7 +14,7 @@
 #      Bombadil's Org keys over test/org/sample.org
 #   8. LSP: test/lsp.clj against a fake server, typing with it
 #      attached in the gates, and colours while typing in a large file
-# COMPARE=1 also times Tern against Neovim and Doom Emacs (test/compare.py).
+# COMPARE=1 also times Tern against Neovim and Doom Emacs (test/compare.clj).
 # Gate 3 wants 99%; it stands at 96.9% on 2,000, so this holds it at 95%
 # until the residuals are fixed.
 #
@@ -32,6 +32,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 if [ -f local.env ]; then . ./local.env; fi
+echo '== snabb only (snabb-only: no Python, no bb)'
+# snabb-only comes from ~/guix (desktop/bin); elsewhere this step is skipped.
+if command -v snabb-only >/dev/null; then snabb-only; else echo 'SKIPPED: no snabb-only on PATH'; fi
 # Tern's unnamed register is the Wayland clipboard: no test may touch yours.
 unset WAYLAND_DISPLAY
 export TERN_ORG_FILES=${TERN_ORG_FILES:-} TERN_ORG_ALIGNED=${TERN_ORG_ALIGNED:-}
@@ -68,17 +71,17 @@ fi
 # link. snabb's lint, over Tern and the snabb runtime it embeds.
 echo '== no libc names exported (src, bench, snabb runtime)'
 libc_s=$(zig env | sed -n 's/^ *\.lib_dir = "\(.*\)",$/\1/p')/libc/musl/libc.S
-bb "$snabb_dir/test/libc_exports.bb" "$libc_s" src bench "$snabb_dir/runtime"
+snabb "$snabb_dir/test/libc_exports.bb" "$libc_s" src bench "$snabb_dir/runtime"
 
 echo '== varv view (tern.varv.view: folds, transcripts, images, selection, a thread'\''s Workers)'
-bb -cp src/clj test/varv/view_test.clj
+snabb -cp src/clj test/varv/view_test.clj
 
 # After the release build, so these test this checkout's varv module, not the last build's.
 echo '== varv keys (M-j and M-k page the views, from the composer and the list too, in normal and insert; Cmd+V in a transcript pastes into its composer; r in the Inbox marks the thread read; C-j and C-k between a transcript and its box)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/keys_test.clj")'
 
 echo '== varv markdown (unit and property tests of tern.varv.md: no word lost, idempotent, fits the width)'
-bb -cp src/clj test/varv/md_test.clj
+snabb -cp src/clj test/varv/md_test.clj
 
 echo '== varv markdown e2e (the message from W552 in the Inbox, its outline and a transcript, drawn as Org)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/markdown_e2e.clj")'
@@ -106,7 +109,7 @@ echo '== config reload (init.clj loads when saved; a broken one keeps the old; S
 cfg=$(mktemp -d)
 XDG_RUNTIME_DIR=$cfg XDG_CONFIG_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/config_reload.clj")'
 rm -rf "$cfg"
-python3 -I test/screen.py reload rel/tern
+snabb test/screen.clj reload rel/tern
 
 echo '== control (the port lists windows, buffers and views and shows one; wake! ends the wait for a key)'
 cfg=$(mktemp -d)
@@ -118,24 +121,24 @@ TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/org/org_test.clj")' >/de
 
 echo '== wrap (off by default, SPC t w, j by visual rows, t/wrap!)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/wrap.clj")'
-python3 -I test/screen.py wrap rel/tern
+snabb test/screen.clj wrap rel/tern
 
 echo '== scroll frames (k and j: every frame whole inside synchronized output, equal to a full redraw, a one-line scroll within its byte budget, nothing written while idle)'
-python3 -I test/scroll_frames.py rel/tern
+snabb test/scroll_frames.clj rel/tern
 
 echo '== clipboard (y and d copy, p reads it, a bracketed paste (Cmd+V) is p; a fake wl-copy and wl-paste)'
-python3 -I test/screen.py clipboard rel/tern
+snabb test/screen.clj clipboard rel/tern
 echo '== popup wrap (Cmd+I: a long message wraps within the window, again on resize, j by visual row, and sends unchanged)'
-python3 -I test/screen.py popup rel/tern
+snabb test/screen.clj popup rel/tern
 
 echo '== Rex pane: the wrap walk (goldens in test/rex/golden), Ctrl+j and Ctrl+k move focus, not Enter, the file tree (SPC e, rename, delete to the Trash, open), and k and j typed fast, scrolled by the Rex emulator (DECSTBM, SD/SU) to the right screen'
 # Tern in panes of a throwaway Rex server, as rexdrive scenarios (guix's
 # desktop/build/rexdrive). Exit 2 means no rexdrive was found: skipped.
-status=0; bb test/rex_screen.clj rel/tern || status=$?
+status=0; snabb test/rex_screen.clj rel/tern || status=$?
 if [ $status = 2 ]; then echo 'skip: no rexdrive (REXDRIVE)'; elif [ $status != 0 ]; then exit $status; fi
 
 echo '== file tree planner (properties: apply then re-read is the edited buffer, no text lost, undo restores)'
-bb -cp src/clj test/tree/plan_test.clj 300
+snabb -cp src/clj test/tree/plan_test.clj 300
 
 echo '== file tree (SPC e, l, h, RET, cw, dd, p, :w confirm, Trash, SPC m u, g., refusals)'
 cfg=$(mktemp -d)
@@ -155,7 +158,7 @@ echo '== gates'
 for i in 1 2 3; do
   PATH="$PWD/test/lsp/bin:$PATH" script -qec "stty cols 100 rows 30; TERN_BENCH_TTY=1 TERN_LEADER=/dev/null TERN_BENCH_OUT=/tmp/tern-check-bench-$i.edn rel/tern --eval '(load-file \"test/bench.clj\")'" /dev/null >/dev/null
 done
-bb -e '(let [rs (for [i [1 2 3]] (dissoc (clojure.edn/read-string (slurp (str "/tmp/tern-check-bench-" i ".edn"))) :tty))
+snabb -e '(let [rs (for [i [1 2 3]] (dissoc (clojure.edn/read-string (slurp (str "/tmp/tern-check-bench-" i ".edn"))) :tty))
              r (apply merge-with min rs)
              gates {:open-100mb-ms 20 :normal-key-p99-ms 1 :jump-key-p99-ms 1 :wrap-key-p99-ms 1 :config-load-ms 10 :rss-mb-with-21-buffers 50
                     :scroll-key-p99-ms 1 :scroll-key-bytes-p99 1500
@@ -170,14 +173,14 @@ bb -e '(let [rs (for [i [1 2 3]] (dissoc (clojure.edn/read-string (slurp (str "/
 echo '== neovim differential'
 n=300; seed=1
 if [ "${FULL:-}" = 1 ]; then n=2000; seed=7; fi
-TERN=rel/tern bb test/nvim/diff.clj "$n" "$seed" || true
-bb -e '(let [{:keys [agree total]} (clojure.edn/read-string (slurp "test/nvim/out/summary.edn"))]
+TERN=rel/tern snabb test/nvim/diff.clj "$n" "$seed" || true
+snabb -e '(let [{:keys [agree total]} (clojure.edn/read-string (slurp "test/nvim/out/summary.edn"))]
          (println (format "agree %d of %d (%.1f%%)" agree total (* 100.0 (/ agree total))))
          (System/exit (if (>= (/ agree total) 0.95) 0 1)))'
 
 echo '== quint'
 if [ -n "${QUINT_SRC:-}" ]; then
-  bb -cp "$QUINT_SRC" -e '(require (quote quint.checks)) (quint.checks/-main "specs/quint")'
+  snabb -cp "$QUINT_SRC" -e '(require (quote quint.checks)) (quint.checks/-main "specs/quint")'
 else echo 'SKIPPED: set QUINT_SRC in local.env'; fi
 
 echo '== bombadil'
@@ -189,11 +192,11 @@ if [ "${COMPARE:-}" = 1 ]; then
   echo '== against neovim and doom emacs'
   f=$(mktemp /tmp/tern-compare.XXXXXX.clj)
   { echo ';; MARKER-LINE'; for i in $(seq 40); do cat src/clj/tern/default.clj; done; } > "$f"
-  python3 -I test/compare.py "$f" rel/tern
+  snabb test/compare.clj "$f" rel/tern
   rm -f "$f"
 fi
 
 echo '== parinfer-stable'
-if [ -n "${PARINFER_BB:-}" ]; then bb "$PARINFER_BB" --root .
+if [ -n "${PARINFER_BB:-}" ]; then snabb "$PARINFER_BB" --root .
 else echo 'SKIPPED: set PARINFER_BB in local.env'; fi
 echo 'all checks pass'

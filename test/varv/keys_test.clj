@@ -76,7 +76,7 @@
 ;; C-j and C-k move between a transcript and its input box, in normal and
 ;; insert state, for the Router and for a Worker's steer box. A
 ;; terminal sends Ctrl+j as LF, which Tern reads as C-j, not RET
-;; (test/screen.py ctrlj and test/ctrlj_e2e.sh check that byte).
+;; (test/screen.clj ctrlj and test/ctrlj_e2e.sh check that byte).
 (defn transcript-with-box [name target]
   (t/ex! "only")
   (varv/show! name body "org")

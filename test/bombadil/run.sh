@@ -54,7 +54,7 @@ TERN_SYNC_OUTPUT=0 bombadil terminal test \
 # Which modes the run reached, how many states were inside an s or S
 # jump, and (org.ts) how many showed a closed fold, from each state's
 # snapshots.
-bombadil trace --json "$root/trace.bin" | bb -e '(let [ss (keep #(some-> % (cheshire.core/parse-string true) :metadata :snapshots) (line-seq (clojure.java.io/reader *in*)))
+bombadil trace --json "$root/trace.bin" | snabb -e '(let [ss (keep #(some-> % (cheshire.core/parse-string true) :metadata :snapshots) (line-seq (clojure.java.io/reader *in*)))
       vs (keep #(-> % first :value) ss)
       ms (keep :mode vs)]
   (println "states" (count ms) "by mode" (into (sorted-map) (frequencies ms))

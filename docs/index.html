@@ -290,7 +290,7 @@ symbol: x; kept the old config</code></pre>
 <section id=s11>
 <h2>11. Vim's keys, checked against Neovim</h2>
 <p>Vim's keys are a small language, and their corners are many. Tern's Vim engine is written in Zig from scratch. To be sure it behaves like Vim, a test generates random key sequences, runs each in Neovim and in Tern, and compares the text and cursor at the end. This is called <b>differential testing</b>:</p>
-<pre><code>bb test/nvim/diff.clj 300 1</code></pre>
+<pre><code>snabb test/nvim/diff.clj 300 1</code></pre>
 <pre class=out><code>nvim diff: 294 of 300 agree (98.00%), seed 1</code></pre>
 <p>The six that differ are saved and fixed one by one. Two more tools hunt bugs. Formal models of the modes and of undo, written in Quint, are checked state by state. And Bombadil types random keys at the real program and checks every screen it sees: 867 screens in a minute, across all eight modes.<span class=sn></span><span class=sidenote>All of these run in <code>./check.sh</code>, with timing limits on startup, typing and memory.</span></p>
 <p class=so><b>So:</b> Tern's Vim is compared with Neovim's on thousands of random keystrokes, not guessed.</p>
@@ -322,7 +322,7 @@ symbol: x; kept the old config</code></pre>
 <tr><td>Neovim, a full config</td><td class=r>560 ms</td><td class=r>92 MB</td></tr>
 <tr><td>Doom Emacs</td><td class=r>2,100 ms</td><td class=r>171 MB</td></tr>
 </table>
-<p><span class=marginnote>Measured with <code>test/compare.py</code> on an Apple M1 under Asahi Linux, each editor in a 100×30 pseudo-terminal. The configs are the author's own, with their plugins.</span>Tern starts faster than a bare Neovim, and uses about as much memory, while carrying menus, a language server client and Org support.</p>
+<p><span class=marginnote>Measured with <code>test/compare.clj</code> on an Apple M1 under Asahi Linux, each editor in a 100×30 pseudo-terminal. The configs are the author's own, with their plugins.</span>Tern starts faster than a bare Neovim, and uses about as much memory, while carrying menus, a language server client and Org support.</p>
 <p class=so><b>So:</b> the work of loading Tern's Clojure is done once at build time and mapped back in at start.</p>
 </section>
 
