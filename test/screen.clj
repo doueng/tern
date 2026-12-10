@@ -405,6 +405,7 @@
           (close! scr)
           (fs/delete-tree d))))))
 
-(let [[what tern] *command-line-args*]
-  ((get {"wrap" wrap-org-check "reload" reload-check "clipboard" clipboard-check "popup" popup-check} what) tern)
-  (System/exit (if (seq @fails) 1 0)))
+(when (= *file* (System/getProperty "babashka.file"))
+  (let [[what tern] *command-line-args*]
+    ((get {"wrap" wrap-org-check "reload" reload-check "clipboard" clipboard-check "popup" popup-check} what) tern)
+    (System/exit (if (seq @fails) 1 0))))
