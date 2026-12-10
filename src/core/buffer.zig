@@ -207,7 +207,9 @@ pub const Buffer = struct {
         if (n == 0) return;
         if (b.readonly) return error.ReadOnly;
         assert(pos + n <= b.len());
-        b.touch(if (b.byteAt(pos) == '\n') pos + 1 else pos);
+        // Deleting line l's newline joins the next line to it: the state at
+        // the next line's start changes too, so the dirty line is l.
+        b.touch(pos);
         const r = try b.tree().delete(b.root, pos, n);
         b.pool.release(b.root);
         b.root = r;

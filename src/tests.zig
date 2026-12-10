@@ -12,6 +12,7 @@ test {
     _ = @import("lisp/lisp.zig");
     _ = @import("lisp/lisp_test.zig");
     _ = @import("syntax/lex.zig");
+    _ = @import("ui/draw.zig");
     _ = @import("syntax/org.zig");
     _ = @import("core/fold.zig");
 }

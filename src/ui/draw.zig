@@ -269,10 +269,15 @@ var lex_line: std.ArrayList(u8) = .empty;
 var lex_cls: std.ArrayList(lex.Class) = .empty;
 
 /// The lexer state at line l's start, from the buffer's cache.
-fn lexState(slot: *ed_mod.BufSlot, b: *const Buffer, l: u64) lex.State {
+fn lexState(slot: *ed_mod.BufSlot, b: *Buffer, l: u64) lex.State {
     if (slot.lex_edits != b.edits) {
         slot.lex_valid = @min(slot.lex_valid, b.dirty_line);
         slot.lex_edits = b.edits;
+        // Caught up: the next edit marks its own line. Left at the lowest
+        // line ever changed (0 for a new buffer), every keystroke re-lexed
+        // the file from the top down to the screen (T412: 11 ms a letter
+        // at line 10,000).
+        b.dirty_line = std.math.maxInt(u64);
     }
     if (slot.lang == .text) return 0;
     // Far below what is known: start fresh rather than lex a whole file.
@@ -497,6 +502,15 @@ fn drawGutter(c: *const Ctx, y: u16, l: u64, line_bg: Rgb, number: bool) void {
     }
 }
 
+/// Line l, just lexed, ends in state next: the cache takes it, and the
+/// lines below it are relexed when it changed.
+fn noteLexed(slot: *ed_mod.BufSlot, l: u64, next: lex.State) void {
+    if (slot.lex.items.len > l + 1) {
+        if (slot.lex.items[l + 1] != next and slot.lex_valid > l) slot.lex_valid = l + 1;
+        slot.lex.items[l + 1] = next;
+    }
+}
+
 /// Reads n bytes of line l from byte from into line_buf, its classes into
 /// cls_buf (lexed when the line is short), and into hl_buf search matches
 /// (1), diagnostics (2) and concealed Org link text (4).
@@ -509,11 +523,7 @@ fn prepLine(c: *Ctx, l: u64, ls: u64, llen: u64, from: u64, n: u64) ?[]const u8 
     const st: lex.State = if (!long and slot.lang != .text) lexState(slot, b, l) else 0;
     cls_buf.resize(gpa, s.len) catch return null;
     if (!long and slot.lang != .text) {
-        const next = lex.line(slot.lang, s, st, cls_buf.items);
-        if (slot.lex.items.len > l + 1) {
-            if (slot.lex.items[l + 1] != next and slot.lex_valid > l) slot.lex_valid = l + 1;
-            slot.lex.items[l + 1] = next;
-        }
+        noteLexed(slot, l, lex.line(slot.lang, s, st, cls_buf.items));
     } else @memset(cls_buf.items, .text);
     // Search matches on this line.
     hl_buf.resize(gpa, s.len) catch return null;
@@ -962,4 +972,68 @@ fn flushGrid() void {
     }
     if (began) term.write("\x1b[0m");
     prev_valid = true;
+}
+
+const piece = @import("../core/piece.zig");
+
+/// The state at line l's start, lexed from the top, as reference.
+fn lexFromTop(lang: ed_mod.Lang, b: *const Buffer, l: u64, line: *std.ArrayList(u8), cls: *std.ArrayList(lex.Class)) !lex.State {
+    var st: lex.State = 0;
+    var k: u64 = 0;
+    while (k < l) : (k += 1) {
+        const n = @min(text.lineLen(b, k), 4096);
+        try line.resize(std.testing.allocator, n);
+        const s = b.read(text.start(b, k), line.items[0..n]);
+        try cls.resize(std.testing.allocator, s.len);
+        st = lex.line(lang, s, st, cls.items);
+    }
+    return st;
+}
+
+test "property: through random edits and draws, the lexer cache gives each line the state a lex from the top gives" {
+    const t = std.testing;
+    var prng = std.Random.DefaultPrng.init(412);
+    const r = prng.random();
+    // Tokens that open and close multi-line states in the languages below.
+    const toks = [_][]const u8{ "/*", "*/", "\"", "\\", "//", "\n", "x", " ", "'", "\\\\", "\"\"\"", "#", ";", "(", "\n\n", "r#\"", "\"#" };
+    const langs = [_]ed_mod.Lang{ .c, .zig, .rust, .python, .clojure, .markdown, .org, .js, .sh };
+    var line: std.ArrayList(u8) = .empty;
+    defer line.deinit(t.allocator);
+    var cls: std.ArrayList(lex.Class) = .empty;
+    defer cls.deinit(t.allocator);
+    for (0..300) |_| {
+        const lang = langs[r.uintLessThan(usize, langs.len)];
+        var init: std.ArrayList(u8) = .empty;
+        defer init.deinit(t.allocator);
+        for (0..r.uintLessThan(usize, 300)) |_| try init.appendSlice(t.allocator, toks[r.uintLessThan(usize, toks.len)]);
+        var pool = piece.Pool{};
+        const b = try Buffer.initBytes(&pool, init.items, false);
+        defer b.deinit();
+        var slot: ed_mod.BufSlot = .{ .buf = b, .lang = lang };
+        defer slot.lex.deinit(gpa);
+        for (0..80) |_| {
+            switch (r.uintLessThan(u8, 3)) {
+                0 => try b.insert(r.uintAtMost(u64, b.len()), toks[r.uintLessThan(usize, toks.len)]),
+                1 => if (b.len() > 0) {
+                    const at = r.uintLessThan(u64, b.len());
+                    try b.delete(at, @min(r.uintAtMost(u64, 6), b.len() - at));
+                },
+                else => {},
+            }
+            // A screen's worth of lines from a random top, drawn as prepLine does.
+            const n = text.lines(b);
+            const top = r.uintLessThan(u64, n);
+            var l = top;
+            while (l < @min(n, top + 12)) : (l += 1) {
+                const want = try lexFromTop(lang, b, l, &line, &cls);
+                const st = lexState(&slot, b, l);
+                try t.expectEqual(want, st);
+                const len = @min(text.lineLen(b, l), 4096);
+                try line.resize(t.allocator, len);
+                const s = b.read(text.start(b, l), line.items[0..len]);
+                try cls.resize(t.allocator, s.len);
+                noteLexed(&slot, l, lex.line(lang, s, st, cls.items));
+            }
+        }
+    }
 }
