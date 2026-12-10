@@ -77,6 +77,28 @@
                      (tern.core/redraw)
                      (ms t0 (now)))))
                ["gg" "201G" "201G$" "201G500000|" "G"])))
+; k and j over a 2,000-line Org file, each drawn: the view scrolls a line
+; a key past the first screen, which the terminal scrolls (DECSTBM, SD/SU)
+; while Tern writes only the rows that came in, the cursor line and the
+; status line (T407). Bytes are what reached the terminal (tty only).
+(spit "/tmp/tern-bench-scroll.org"
+      (apply str (for [i (range 2000)]
+                   (str (if (zero? (mod i 9)) (str "* Heading " i "\n") "")
+                        "  - item " i " with *bold*, ~code~ and [[https://example.com/" i "][a link]] " (apply str (repeat (mod i 5) "words ")) "\n"))))
+(tern.core/open! "/tmp/tern-bench-scroll.org")
+(def scroll-runs
+  (do (tern.core/feed-keys "G")
+      (tern.core/redraw)
+      (vec (for [i (range 600)]
+             (let [k (tern.core/parse-key (if (< i 300) "k" "j"))
+                   b0 (tern.core/bytes-written)
+                   t0 (now)]
+               (tern.main/handle-key k)
+               (tern.core/redraw)
+               [(ms t0 (now)) (- (tern.core/bytes-written) b0)])))))
+; Only keys past the first screen up, and back down, scroll the view.
+(def scroll-lat (mapv first scroll-runs))
+(def scroll-bytes (mapv second (concat (subvec scroll-runs 40 300) (subvec scroll-runs 340 600))))
 ; Colours on a large file: a 200,000-line C file, typing in its middle
 ; with each letter drawn; /* opens a comment that colours every line below.
 (spit "/tmp/tern-bench-big.c" (apply str (repeat 200000 "int add(int a, int b) { return a + b; } /* sum */ \"s\"\n")))
@@ -130,6 +152,8 @@
              :typed-letter-p50-ms (pct typing 0.5) :typed-letter-p99-ms (pct typing 0.99)
              :jump-key-p50-ms (pct jump-lat 0.5) :jump-key-p99-ms (pct jump-lat 0.99) :jump-landed jump-landed
              :wrap-key-p50-ms (pct wrap-lat 0.5) :wrap-key-p99-ms (pct wrap-lat 0.99)
+             :scroll-key-p50-ms (pct scroll-lat 0.5) :scroll-key-p99-ms (pct scroll-lat 0.99)
+             :scroll-key-bytes-p50 (pct scroll-bytes 0.5) :scroll-key-bytes-p99 (pct scroll-bytes 0.99)
              :highlight-jump-to-middle-ms t-hl-mid
              :highlight-typed-p50-ms (pct hl-typing 0.5) :highlight-typed-p99-ms (pct hl-typing 0.99)
              :lsp-typed-p50-ms (some-> lsp-typing (pct 0.5)) :lsp-typed-p99-ms (some-> lsp-typing (pct 0.99))

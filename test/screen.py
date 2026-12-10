@@ -100,6 +100,20 @@ class Screen:
                     k += 1
         elif f == 'J' and (args[:1] == [2]):
             self.cells = [[' '] * self.cols for _ in range(self.rows)]
+        elif f == 'r':
+            # DECSTBM: the band SU and SD scroll (Tern's one-line scrolls).
+            self.top = max(args[0] if args else 1, 1) - 1
+            self.bot = min(args[1] if len(args) > 1 and args[1] else self.rows, self.rows) - 1
+            self.y = self.x = 0
+        elif f in 'ST':
+            top, bot = getattr(self, 'top', 0), getattr(self, 'bot', self.rows - 1)
+            for _ in range(max(args[0] if args else 1, 1)):
+                for grid in (self.cells, self.fg):
+                    blank = ' ' if grid is self.cells else None
+                    if f == 'S':
+                        del grid[top]; grid.insert(bot, [blank] * self.cols)
+                    else:
+                        del grid[bot]; grid.insert(top, [blank] * self.cols)
 
     def send(self, keys, gap=0.03):
         for ch in keys:

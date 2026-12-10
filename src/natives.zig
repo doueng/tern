@@ -151,6 +151,13 @@ fn redraw(args: []Value) E!Value {
     return .nil;
 }
 
+/// (bytes-written): bytes Tern has written to the terminal, for the
+/// gates that hold a key's frame to a budget (test/bench.clj).
+fn bytesWritten(args: []Value) E!Value {
+    try arity(args, 0, "bytes-written");
+    return fixV(term.written);
+}
+
 fn invalidate(args: []Value) E!Value {
     try arity(args, 0, "invalidate");
     draw.invalidate();
@@ -1064,6 +1071,7 @@ const entries = [_]Entry{
     .{ .name = "feed-keys", .f = feedKeys },
     .{ .name = "redraw", .f = redraw },
     .{ .name = "invalidate", .f = invalidate },
+    .{ .name = "bytes-written", .f = bytesWritten },
     .{ .name = "mode", .f = mode },
     .{ .name = "state", .f = state },
     .{ .name = "key-name", .f = keyName },

@@ -37,8 +37,13 @@ fi
 mkdir -p "$root/home"
 # The XDG dirs too, or random keys (SPC o b r) reach your own varv Router
 # through XDG_DATA_HOME, and Tern loads your init.clj.
+# TERN_SYNC_OUTPUT=0: Bombadil 0.8.0 reads a screen at the first completed
+# synchronized frame after a key, so a key Tern draws twice (a prefix, a
+# jump prompt, a split read) leaves every later screen a key behind; without
+# it Bombadil waits for 50 ms of quiet, as the rules here assume.
 HOME="$root/home" XDG_DATA_HOME="$root/home/.local/share" XDG_STATE_HOME="$root/home/.local/state" \
-XDG_CONFIG_HOME="$root/home/.config" XDG_CACHE_HOME="$root/home/.cache" TERN_LEADER=/dev/null bombadil terminal test \
+XDG_CONFIG_HOME="$root/home/.config" XDG_CACHE_HOME="$root/home/.cache" TERN_LEADER=/dev/null \
+TERN_SYNC_OUTPUT=0 bombadil terminal test \
   --specification "$spec" \
   --time-limit "${secs}s" --exit-on-violation \
   --columns 100 --rows 30 --quiescence-timeout-ms 50 \

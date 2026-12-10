@@ -10,6 +10,8 @@ const Key = keys.Key;
 pub const out_max = 1 << 20;
 pub var out: [out_max]u8 = undefined;
 pub var out_len: usize = 0;
+/// Bytes written to the terminal since start, for the perf gates.
+pub var written: u64 = 0;
 
 var orig: ?posix.termios = null;
 pub var resized = std.atomic.Value(bool).init(false);
@@ -83,6 +85,7 @@ pub fn flush() void {
         const n = sys.write(posix.STDOUT_FILENO, out[at..out_len]) catch break;
         at += n;
     }
+    written += at;
     out_len = 0;
 }
 

@@ -5,6 +5,7 @@
 //! read only as far as it shows.
 const std = @import("std");
 const trace = @import("trace");
+const sys = @import("sys");
 const term = @import("term.zig");
 const text = @import("../core/text.zig");
 const Buffer = @import("../core/buffer.zig").Buffer;
@@ -83,9 +84,34 @@ var prev: [rows_max][cols_max]Cell = undefined;
 var prev_valid = false;
 var rows: u16 = 0;
 var cols: u16 = 0;
+/// The cursor as the terminal last showed it: a frame that changes no
+/// cell and moves no cursor writes nothing.
+var shown_cursor: ?struct { y: u16, x: u16, mode: []const u8 } = null;
+/// Whether this frame has opened its synchronized update.
+var began = false;
+/// Frames go inside synchronized output unless TERN_SYNC_OUTPUT=0: for a
+/// test driver that reads a screen per completed synchronized frame and so
+/// needs one frame per key (Bombadil 0.8.0, test/bombadil/run.sh).
+var sync_output: ?bool = null;
+
+fn syncOutput() bool {
+    if (sync_output == null) sync_output = !std.mem.eql(u8, sys.getenv("TERN_SYNC_OUTPUT") orelse "1", "0");
+    return sync_output.?;
+}
 
 pub fn invalidate() void {
     prev_valid = false;
+    shown_cursor = null;
+}
+
+/// Opens the frame once, at its first write: the terminal shows it only
+/// whole (DEC mode 2026, synchronized output), never half drawn or half
+/// scrolled, and the cursor stays hidden while cells change.
+fn begin() void {
+    if (began) return;
+    began = true;
+    if (syncOutput()) term.write("\x1b[?2026h");
+    term.write("\x1b[?25l");
 }
 
 fn put(r: u16, c: u16, cell: Cell) void {
@@ -776,15 +802,24 @@ pub fn frame(ed: *Editor, v: *Vim) void {
         cy = rows - 1;
         cx = x;
     }
+    began = false;
+    if (prev_valid) scrollBands(ed);
     flushGrid();
-    term.print("\x1b[{d};{d}H", .{ cy + 1, cx + 1 });
     // The cursor: an underscore, hidden while
     // inserting; a bar on the command line.
-    term.write(switch (v.mode) {
+    const mode: []const u8 = switch (v.mode) {
         .insert, .replace => "\x1b[4 q\x1b[?25l",
         .cmdline => "\x1b[6 q\x1b[?25h",
         else => "\x1b[4 q\x1b[?25h",
-    });
+    };
+    const same_cursor = if (shown_cursor) |s| s.y == cy and s.x == cx and s.mode.ptr == mode.ptr else false;
+    if (began or !same_cursor) {
+        begin();
+        term.print("\x1b[{d};{d}H", .{ cy + 1, cx + 1 });
+        term.write(mode);
+        if (syncOutput()) term.write("\x1b[?2026l");
+        shown_cursor = .{ .y = cy, .x = cx, .mode = mode };
+    }
     term.flush();
 }
 
@@ -801,10 +836,88 @@ fn same(a: Cell, b: Cell) bool {
     return a.cp == b.cp and a.fg == b.fg and a.bg == b.bg and a.bold == b.bold and a.under == b.under and a.italic == b.italic and a.strike == b.strike and a.cont == b.cont and a.img_row == b.img_row and a.img_col == b.img_col;
 }
 
+/// A cell no frame draws: rows the terminal scrolled in are unknown
+/// until written, so they hold this and differ from any cell.
+const unknown = Cell{ .cp = std.math.maxInt(u21), .cont = true };
+
+fn rowHash(row: []const Cell) u64 {
+    var h = std.hash.Wyhash.init(0);
+    for (row) |c| {
+        const flags: u8 = @as(u8, @intFromBool(c.bold)) | @as(u8, @intFromBool(c.under)) << 1 | @as(u8, @intFromBool(c.italic)) << 2 | @as(u8, @intFromBool(c.strike)) << 3 | @as(u8, @intFromBool(c.cont)) << 4;
+        const v = [_]u64{ c.cp, c.fg, c.bg, flags, c.img_row, c.img_col };
+        h.update(std.mem.asBytes(&v));
+    }
+    return h.final();
+}
+
+/// A window across the whole width whose text rows are the last frame's
+/// moved up or down (k, j, C-e, C-y, a transcript growing) is scrolled
+/// by the terminal: DECSTBM sets the band, SD or SU moves it, and the
+/// last frame's cells move with it, so damage tracking then writes only
+/// the rows that came in and what truly changed (the cursor line, the
+/// status line), not the whole window again.
+fn scrollBands(ed: *Editor) void {
+    var gh: [rows_max]u64 = undefined;
+    var ph: [rows_max]u64 = undefined;
+    for (&ed.wins) |*w| {
+        if (!w.used or w.x != 0 or w.w != cols or w.h < 4) continue;
+        const top: u16 = w.y;
+        const n: u16 = @min(w.h - 1, rows -| top);
+        if (n < 3) continue;
+        // Rows match by their text, not the gutter: relative numbers change
+        // on every row a key moves, and the cell diff writes just those.
+        const slot = ed.slot(w.buf) orelse continue;
+        const gut = @min(ed.numberWidth(slot) + ed.signWidth(), cols - 1);
+        for (0..n) |i| {
+            gh[i] = rowHash(grid[top + i][gut..cols]);
+            ph[i] = rowHash(prev[top + i][gut..cols]);
+        }
+        // Rows that already match where they are.
+        var still: u16 = 0;
+        for (0..n) |i| still += @intFromBool(gh[i] == ph[i]);
+        if (still + 2 >= n) continue;
+        // The shift d (rows moved down when positive) that leaves the
+        // most rows matching; small shifts first, as a key moves one.
+        var best_d: i32 = 0;
+        var best: u16 = still;
+        var d: i32 = 1;
+        while (d < n) : (d += 1) {
+            for ([_]i32{ d, -d }) |s| {
+                var m: u16 = 0;
+                for (0..n) |i| {
+                    const from = @as(i32, @intCast(i)) - s;
+                    if (from >= 0 and from < n and gh[i] == ph[@intCast(from)]) m += 1;
+                }
+                if (m > best) {
+                    best = m;
+                    best_d = s;
+                }
+            }
+            // No larger shift can keep more rows than remain.
+            if (best >= n - @as(u16, @intCast(d))) break;
+        }
+        // Worth it when it saves more than the scroll costs.
+        if (best_d == 0 or best < still + 3) continue;
+        const k: u16 = @intCast(@abs(best_d));
+        begin();
+        term.print("\x1b[{d};{d}r\x1b[{d}{s}\x1b[r", .{ top + 1, top + n, k, if (best_d > 0) "T" else "S" });
+        if (best_d > 0) {
+            var i: u16 = n;
+            while (i > k) {
+                i -= 1;
+                @memcpy(prev[top + i][0..cols], prev[top + i - k][0..cols]);
+            }
+            for (0..k) |j| @memset(prev[top + j][0..cols], unknown);
+        } else {
+            for (0..n - k) |i| @memcpy(prev[top + i][0..cols], prev[top + i + k][0..cols]);
+            for (n - k..n) |j| @memset(prev[top + j][0..cols], unknown);
+        }
+    }
+}
+
 fn flushGrid() void {
     const z = trace.zone(@src(), "flush");
     defer z.end();
-    term.write("\x1b[?25l");
     var last: ?Cell = null;
     var r: u16 = 0;
     while (r < rows) : (r += 1) {
@@ -817,11 +930,20 @@ fn flushGrid() void {
                 continue;
             }
             if (cell.cont) continue;
+            begin();
             if (at == null or at.? != c) term.print("\x1b[{d};{d}H", .{ r + 1, c + 1 });
-            if (last == null or last.?.fg != cell.fg or last.?.bg != cell.bg or last.?.bold != cell.bold or last.?.under != cell.under or last.?.italic != cell.italic or last.?.strike != cell.strike) {
-                sgr(cell);
-                last = cell;
-            }
+            if (last) |l| {
+                if (l.bold != cell.bold or l.under != cell.under or l.italic != cell.italic or l.strike != cell.strike) {
+                    sgr(cell);
+                } else if (l.fg != cell.fg and l.bg != cell.bg) {
+                    term.print("\x1b[38;2;{d};{d};{d};48;2;{d};{d};{d}m", .{ cell.fg >> 16, (cell.fg >> 8) & 0xff, cell.fg & 0xff, cell.bg >> 16, (cell.bg >> 8) & 0xff, cell.bg & 0xff });
+                } else if (l.fg != cell.fg) {
+                    term.print("\x1b[38;2;{d};{d};{d}m", .{ cell.fg >> 16, (cell.fg >> 8) & 0xff, cell.fg & 0xff });
+                } else if (l.bg != cell.bg) {
+                    term.print("\x1b[48;2;{d};{d};{d}m", .{ cell.bg >> 16, (cell.bg >> 8) & 0xff, cell.bg & 0xff });
+                }
+            } else sgr(cell);
+            last = cell;
             var buf: [4]u8 = undefined;
             const n = std.unicode.utf8Encode(cell.cp, &buf) catch 1;
             term.write(buf[0..n]);
@@ -838,6 +960,6 @@ fn flushGrid() void {
         }
         @memcpy(prev[r][0..cols], grid[r][0..cols]);
     }
-    term.write("\x1b[0m");
+    if (began) term.write("\x1b[0m");
     prev_valid = true;
 }

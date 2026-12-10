@@ -47,6 +47,19 @@
              [:type "ugg tl"] [:expect "numbers"]
              [:type " tl tl tw"] [:expect "unwrapped"]]}))
 
+(defn scroll
+  "k and j typed fast over an Org file: Tern scrolls the window with DECSTBM
+  and SD/SU inside synchronized output (T407), and Rex's own emulator must
+  end on the same screen a full redraw draws."
+  [d]
+  (spit (str d "/t.org") (apply str (for [i (range 300)]
+                                        (str (if (zero? (mod i 7)) (str "* Heading " i "\n") "")
+                                             "  - line " i " with *bold* and ~code~ 漢字\n"))))
+  {:name "scroll" :cmd [tern "t.org"] :cwd d :size [60 16] :env (env d) :golden (str root "/test/rex/golden")
+   :steps [[:raw] [:screen "* Heading 0"] [:type "G"] [:visible "line 299"]
+           [:type (apply str (repeat 40 "k"))] [:expect "k40"]
+           [:type (apply str (repeat 25 "j"))] [:expect "j25"]]})
+
 (defn ctrlj [d]
   (spit (str d "/a.txt") "a1\na2\n")
   (spit (str d "/b.txt") "b1\nb2\n")
@@ -102,12 +115,12 @@
                    [:type " e"] [:expect "closed"]]))}))
 
 (defn -main []
-  (let [dirs (vec (repeatedly 3 #(str (fs/create-temp-dir {:prefix "tern-rex-"}))))
+  (let [dirs (vec (repeatedly 4 #(str (fs/create-temp-dir {:prefix "tern-rex-"}))))
         _ (doseq [d dirs] (fs/create-dirs (str d "/home")) (fs/create-dirs (str d "/run")))
         srv (rd/server!)]
     (System/exit
      (try
-       (let [results (rd/run-all! srv [(wrap (dirs 0)) (ctrlj (dirs 1)) (tree (dirs 2))] :parallel 3)
+       (let [results (rd/run-all! srv [(wrap (dirs 0)) (ctrlj (dirs 1)) (tree (dirs 2)) (scroll (dirs 3))] :parallel 4)
              golden (mapcat #(rd/golden! (str root "/test/rex/golden") %) results)
              ok (every? rd/report results)]
          (doseq [{:keys [file want got]} golden]

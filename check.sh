@@ -120,12 +120,15 @@ echo '== wrap (off by default, SPC t w, j by visual rows, t/wrap!)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/wrap.clj")'
 python3 -I test/screen.py wrap rel/tern
 
+echo '== scroll frames (k and j: every frame whole inside synchronized output, equal to a full redraw, a one-line scroll within its byte budget, nothing written while idle)'
+python3 -I test/scroll_frames.py rel/tern
+
 echo '== clipboard (y and d copy, p reads it, a bracketed paste (Cmd+V) is p; a fake wl-copy and wl-paste)'
 python3 -I test/screen.py clipboard rel/tern
 echo '== popup wrap (Cmd+I: a long message wraps within the window, again on resize, j by visual row, and sends unchanged)'
 python3 -I test/screen.py popup rel/tern
 
-echo '== Rex pane: the wrap walk (goldens in test/rex/golden), Ctrl+j and Ctrl+k move focus, not Enter, and the file tree (SPC e, rename, delete to the Trash, open)'
+echo '== Rex pane: the wrap walk (goldens in test/rex/golden), Ctrl+j and Ctrl+k move focus, not Enter, the file tree (SPC e, rename, delete to the Trash, open), and k and j typed fast, scrolled by the Rex emulator (DECSTBM, SD/SU) to the right screen'
 # Tern in panes of a throwaway Rex server, as rexdrive scenarios (guix's
 # desktop/build/rexdrive). Exit 2 means no rexdrive was found: skipped.
 status=0; bb test/rex_screen.clj rel/tern || status=$?
@@ -155,6 +158,7 @@ done
 bb -e '(let [rs (for [i [1 2 3]] (dissoc (clojure.edn/read-string (slurp (str "/tmp/tern-check-bench-" i ".edn"))) :tty))
              r (apply merge-with min rs)
              gates {:open-100mb-ms 20 :normal-key-p99-ms 1 :jump-key-p99-ms 1 :wrap-key-p99-ms 1 :config-load-ms 10 :rss-mb-with-21-buffers 50
+                    :scroll-key-p99-ms 1 :scroll-key-bytes-p99 1500
                     :highlight-typed-p99-ms 1 :lsp-typed-p99-ms 4}]
          (doseq [[k limit] gates]
            (println (format "%-26s %10.3f  (limit %s)" (name k) (double (get r k)) limit))
