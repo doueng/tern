@@ -26,7 +26,9 @@ pub const rows_max = 300;
 pub const cols_max = 600;
 
 pub const Rgb = u24;
-pub const Cell = struct {
+/// One screen cell, packed into 128 bits: the frame's diff compares a cell
+/// as one integer and an unchanged row as one block of memory (T412).
+pub const Cell = packed struct(u128) {
     cp: u21 = ' ',
     fg: Rgb = 0xbbc2cf,
     bg: Rgb = 0x282c34,
@@ -40,6 +42,7 @@ pub const Cell = struct {
     /// picture this cell shows, written out as diacritics.
     img_row: u16 = 0,
     img_col: u16 = 0,
+    _pad: u22 = 0,
 };
 
 /// The Kitty protocol's row and column marks: the Nth names row or column N.
@@ -843,7 +846,7 @@ fn sgr(cell: Cell) void {
 }
 
 fn same(a: Cell, b: Cell) bool {
-    return a.cp == b.cp and a.fg == b.fg and a.bg == b.bg and a.bold == b.bold and a.under == b.under and a.italic == b.italic and a.strike == b.strike and a.cont == b.cont and a.img_row == b.img_row and a.img_col == b.img_col;
+    return @as(u128, @bitCast(a)) == @as(u128, @bitCast(b));
 }
 
 /// A cell no frame draws: rows the terminal scrolled in are unknown
@@ -931,6 +934,8 @@ fn flushGrid() void {
     var last: ?Cell = null;
     var r: u16 = 0;
     while (r < rows) : (r += 1) {
+        // Most rows of a frame are as they were: one compare skips them.
+        if (prev_valid and std.mem.eql(u8, std.mem.sliceAsBytes(grid[r][0..cols]), std.mem.sliceAsBytes(prev[r][0..cols]))) continue;
         var c: u16 = 0;
         var at: ?u16 = null;
         while (c < cols) : (c += 1) {
