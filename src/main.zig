@@ -37,6 +37,7 @@ const libs = [_]snabb.Lib{
     .{ .name = "tern.varv.md", .src = @embedFile("clj/tern/varv/md.clj") },
     .{ .name = "tern.varv.view", .src = @embedFile("clj/tern/varv/view.clj") },
     .{ .name = "tern.mod.varv", .src = @embedFile("clj/tern/mod/varv.clj") },
+    .{ .name = "tern.mod.notify", .src = @embedFile("clj/tern/mod/notify.clj") },
 };
 
 /// At the end of a boot from source: the natives, so the image has them.
@@ -44,7 +45,7 @@ fn init() anyerror!void {
     try natives.define();
     // Tern's namespaces are read and compiled here, once, so the image
     // holds them and a start only maps it.
-    _ = try eval("(require 'tern.api 'tern.reload 'tern.control 'tern.pair 'tern.main 'tern.default 'tern.mod.lisp 'tern.mod.org 'tern.mod.jj 'tern.mod.lsp 'tern.mod.rex 'tern.tree.plan 'tern.tree.fs 'tern.mod.tree 'tern.varv.view 'tern.mod.varv)");
+    _ = try eval("(require 'tern.api 'tern.reload 'tern.control 'tern.pair 'tern.main 'tern.default 'tern.mod.lisp 'tern.mod.org 'tern.mod.jj 'tern.mod.lsp 'tern.mod.rex 'tern.tree.plan 'tern.tree.fs 'tern.mod.tree 'tern.varv.view 'tern.mod.varv 'tern.mod.notify)");
 }
 
 fn eval(src: []const u8) !api.value.Value {

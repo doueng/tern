@@ -105,6 +105,9 @@ cfg=$(mktemp -d)
 XDG_STATE_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/nav_popup_property_test.clj")'
 rm -rf "$cfg"
 
+echo '== notifications (SPC n lists segel'\''s newest first; RET opens a varv thread, d dismisses, c clears; which-key names it)'
+TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/notify_test.clj")'
+
 echo '== line numbers (off by default, SPC t l, M-x, t/line-numbers!)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/line_numbers.clj")'
 
