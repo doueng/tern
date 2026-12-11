@@ -8,6 +8,7 @@
 # Tern runs on a scratch copy of a Clojure file with no user config.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+repo=$PWD
 # On a hidden test display when the machine has one (a test-display
 # command), so nothing Tern or Bombadil opens reaches your own session.
 if command -v test-display >/dev/null && [ -z "${TEST_DISPLAY:-}" ]; then
@@ -15,20 +16,20 @@ if command -v test-display >/dev/null && [ -z "${TEST_DISPLAY:-}" ]; then
 fi
 secs=${1:-60}
 root=$(mktemp -d /tmp/tern-bombadil.XXXXXX)
-spec=test/bombadil/tern.ts
+spec=$PWD/test/bombadil/tern.ts
 sample="$root/sample.clj"
 if [ "${2:-}" = org ]; then
-  spec=test/bombadil/org.ts
+  spec=$PWD/test/bombadil/org.ts
   sample="$root/sample.org"
   cp test/org/sample.org "$sample"
 elif [ "${2:-}" = lsp ]; then
-  spec=test/bombadil/lsp.ts
+  spec=$PWD/test/bombadil/lsp.ts
   mkdir -p "$root/proj/.git"
   sample="$root/proj/main.rs"
   for i in $(seq 40); do
     printf 'fn add(a: i32, b: i32) -> i32 { a + b }\nfn main() {\n    let x = add(1, 2); // BAD %d\n}\n' "$i"
   done > "$sample"
-  PATH="$PWD/test/lsp/bin:$PATH"
+  PATH="$repo/test/lsp/bin:$PATH"
 else
   cp src/clj/tern/default.clj "$sample"
   # A long line of words, for soft wrap (SPC t w) to fold.
@@ -42,6 +43,9 @@ mkdir -p "$root/home"
 # synchronized frame after a key, so a key Tern draws twice (a prefix, a
 # jump prompt, a split read) leaves every later screen a key behind; without
 # it Bombadil waits for 50 ms of quiet, as the rules here assume.
+# From $root, so the project Tern sees (SPC e's tree, SPC /) is the scratch
+# copy, never this checkout.
+cd "$root"
 HOME="$root/home" XDG_DATA_HOME="$root/home/.local/share" XDG_STATE_HOME="$root/home/.local/state" \
 XDG_CONFIG_HOME="$root/home/.config" XDG_CACHE_HOME="$root/home/.cache" TERN_LEADER=/dev/null \
 SEGEL_SOCKET="$root/no-segel.sock" \
@@ -50,13 +54,15 @@ TERN_SYNC_OUTPUT=0 bombadil terminal test \
   --time-limit "${secs}s" --exit-on-violation \
   --columns 100 --rows 30 --quiescence-timeout-ms 50 \
   --output-path "$root/trace.bin" --output-path-overwrite \
-  -- timeout $((secs + 30)) "$PWD/rel/tern" "$sample" \
+  -- timeout $((secs + 30)) "$repo/rel/tern" "$sample" \
   > "$root/bombadil.log" 2>&1 \
   || { tail -60 "$root/bombadil.log"; echo "bombadil failed; log and trace in $root"; exit 1; }
 # Which modes the run reached, how many states were inside an s or S
 # jump, and (org.ts) how many showed a closed fold, from each state's
 # snapshots.
-bombadil trace --json "$root/trace.bin" | snabb -e '(let [ss (keep #(some-> % (cheshire.core/parse-string true) :metadata :snapshots) (line-seq (clojure.java.io/reader *in*)))
+# A report, not a gate: the verdict is bombadil test's above. Bombadil 0.8.0
+# now and then leaves a truncated trace.bin after a passing run (T437).
+{ bombadil trace --json "$root/trace.bin" || echo "WARNING: unreadable trace $root/trace.bin" >&2; } | snabb -e '(let [ss (keep #(some-> % (cheshire.core/parse-string true) :metadata :snapshots) (line-seq (clojure.java.io/reader *in*)))
       vs (keep #(-> % first :value) ss)
       ms (keep :mode vs)]
   (println "states" (count ms) "by mode" (into (sorted-map) (frequencies ms))

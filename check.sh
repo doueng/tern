@@ -193,6 +193,8 @@ snabb test/screen.clj glass rel/tern
 snabb test/screen.clj varv-glass rel/tern
 echo '== varv pages (T426: RET from the Inbox shows the Worker'\''s page and its box in the same two panes, one frame, the split kept; q back the same; glass, no echo line, errors still shown)'
 snabb test/screen.clj varv-pages rel/tern
+echo '== not UTF-8 (T437: a Latin-1 line on the command line by C-r, a 0xFF byte, a sequence cut at a line'\''s end: drawn, ~ toggled, no panic)'
+snabb test/screen.clj latin1 rel/tern
 
 echo '== Rex pane: the wrap walk (goldens in test/rex/golden), Ctrl+j and Ctrl+k move focus, not Enter, the file tree (SPC e, rename, delete to the Trash, open), and k and j typed fast, scrolled by the Rex emulator (DECSTBM, SD/SU) to the right screen'
 # Tern in panes of a throwaway Rex server, as rexdrive scenarios (guix's
@@ -221,10 +223,10 @@ PATH="$PWD/test/lsp/bin:$PATH" TERN_LEADER=/dev/null rel/tern --eval '(load-file
 echo '== neovim differential'
 n=300; seed=1
 if [ "${FULL:-}" = 1 ]; then n=2000; seed=7; fi
-TERN=rel/tern snabb test/nvim/diff.clj "$n" "$seed" || true
-snabb -e '(let [{:keys [agree total]} (clojure.edn/read-string (slurp "test/nvim/out/summary.edn"))]
-         (println (format "agree %d of %d (%.1f%%)" agree total (* 100.0 (/ agree total))))
-         (System/exit (if (>= (/ agree total) 0.95) 0 1)))'
+# Neovim from test/nvim/manifest.scm when it is not on PATH; with neither,
+# diff.clj fails (exit 2) rather than leave an old summary to read.
+with_nvim=; if ! command -v nvim >/dev/null && command -v guix >/dev/null; then with_nvim='guix shell -m test/nvim/manifest.scm --'; fi
+TERN=rel/tern NVIM_DIFF_MIN=0.95 $with_nvim snabb test/nvim/diff.clj "$n" "$seed"
 
 echo '== quint'
 if [ -n "${QUINT_SRC:-}" ]; then

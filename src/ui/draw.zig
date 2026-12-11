@@ -153,8 +153,11 @@ fn fill(r: u16, c0: u16, c1: u16, bg: Rgb) void {
 /// Writes s at (r, c) until max columns; returns the column after it.
 fn str(r: u16, c0: u16, max: u16, s: []const u8, fg: Rgb, bg: Rgb, bold: bool) u16 {
     var c = c0;
-    var it = std.unicode.Utf8View.initUnchecked(s).iterator();
-    while (it.nextCodepoint()) |cp| {
+    var i: usize = 0;
+    while (i < s.len) {
+        const d = text.decodeAt(s, i);
+        i += d.len;
+        const cp = d.cp;
         const w = text.width(cp);
         if (c + w > max) break;
         put(r, c, .{ .cp = cp, .fg = fg, .bg = bg, .bold = bold });
@@ -603,8 +606,9 @@ fn drawChars(c: *const Ctx, y: u16, s: []const u8, from_i: usize, to_i: usize, b
     var i = from_i;
     const end = @min(to_i, s.len);
     while (i < end) {
-        const ch = std.unicode.utf8Decode(s[i..@min(i + text.seqLen(s[i]), s.len)]) catch s[i];
         const blen: usize = @min(text.seqLen(s[i]), s.len - i);
+        // A sequence cut by the line's end is its lead byte: utf8Decode asserts on a short one.
+        const ch = if (blen == text.seqLen(s[i])) std.unicode.utf8Decode(s[i .. i + blen]) catch s[i] else s[i];
         if (hl_buf.items[i] & 4 != 0) {
             i += @max(blen, 1);
             continue;

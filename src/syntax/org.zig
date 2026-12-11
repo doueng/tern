@@ -312,10 +312,9 @@ pub fn cellWidth(s: []const u8) usize {
             i = e + 2;
             continue;
         };
-        const n = @min(text.seqLen(s[i]), s.len - i);
-        const cp = std.unicode.utf8Decode(s[i .. i + n]) catch s[i];
-        w += text.width(cp);
-        i += n;
+        const d = text.decodeAt(s, i);
+        w += text.width(d.cp);
+        i += d.len;
     }
     return w;
 }
@@ -324,10 +323,9 @@ fn textWidth(s: []const u8) usize {
     var w: usize = 0;
     var i: usize = 0;
     while (i < s.len) {
-        const n = @min(text.seqLen(s[i]), s.len - i);
-        const cp = std.unicode.utf8Decode(s[i .. i + n]) catch s[i];
-        w += text.width(cp);
-        i += n;
+        const d = text.decodeAt(s, i);
+        w += text.width(d.cp);
+        i += d.len;
     }
     return w;
 }

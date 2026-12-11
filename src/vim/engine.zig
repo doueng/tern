@@ -1610,12 +1610,16 @@ pub const Vim = struct {
         defer gpa.free(s);
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(gpa);
-        var it = std.unicode.Utf8View.initUnchecked(s).iterator();
-        while (it.nextCodepointSlice()) |cs| {
-            const cp = std.unicode.utf8Decode(cs) catch {
+        var i: usize = 0;
+        while (i < s.len) {
+            const d = text.decodeAt(s, i);
+            const cs = s[i .. i + d.len];
+            i += d.len;
+            if (d.len == 1 and cs[0] >= 0x80) {
                 try out.appendSlice(gpa, cs);
                 continue;
-            };
+            }
+            const cp = d.cp;
             const m = switch (op) {
                 .lower => caseMap(cp, false),
                 .upper => caseMap(cp, true),

@@ -465,6 +465,32 @@
           (close! scr)
           (fs/delete-tree d))))))
 
+(defn latin1-check
+  "Text that is not UTF-8 (a Latin-1 file, a 0xFF byte, a sequence cut at a
+  line's end) never crashes Tern: drawn, yanked and
+  put on the command line with C-r, drawn there and in the buffer, its case
+  toggled with ~. Before T437 the command line's draw panicked on the
+  invalid byte (Utf8InvalidStartByte) and Tern exited."
+  [tern]
+  (let [d (tmpdir "tern-latin1.")]
+    (fs/write-bytes (path d "l.txt") (byte-array (map unchecked-byte [0x63 0x61 0x66 0xE9 0x20 0x80 0x78 0x0A 0xFF 0x79 0x0A 0x7A 0xE2 0x97 0x0A])))
+    (fs/create-dirs (path d "home"))
+    (let [scr (screen [(abs tern) "l.txt"] 40 8 {"HOME" (path d "home") "TERN_LEADER" "/dev/null"} d)]
+      (try
+        (pump scr 0.15 5)
+        (send! scr ["yy" ":" "\u0012\""])
+        (pump scr 0.3)
+        (check "C-r puts the Latin-1 line on the command line" (str/starts-with? (strip (text scr 7)) ":caf") scr)
+        (send! scr ["\u001b" "0" "g~~"])
+        (pump scr 0.3)
+        (check "~ toggles the ASCII around the invalid bytes" (str/starts-with? (strip (text scr 0)) "CAF") scr)
+        (send! scr ["A ok" "\u001b"])
+        (pump scr 0.3)
+        (check "Tern is still running and drawing" (str/includes? (text scr 0) " ok") scr)
+        (finally
+          (close! scr)
+          (fs/delete-tree d))))))
+
 (defn varv-glass-check
   "varv's Inbox, the selected thread over the thread list, with a fake
   controller: neither window shows a mode line, ~ or a text cursor, the
@@ -574,5 +600,5 @@
 (when (= *file* (System/getProperty "babashka.file"))
   (let [[what tern] *command-line-args*]
     ((get {"wrap" wrap-org-check "reload" reload-check "clipboard" clipboard-check "popup" popup-check
-           "glass" glass-check "varv-glass" varv-glass-check "varv-pages" varv-pages-check} what) tern)
+           "glass" glass-check "varv-glass" varv-glass-check "varv-pages" varv-pages-check "latin1" latin1-check} what) tern)
     (System/exit (if (seq @fails) 1 0))))

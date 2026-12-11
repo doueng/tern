@@ -194,8 +194,9 @@ pub fn parseVim(s: []const u8, out: *std.ArrayList(Key), a: std.mem.Allocator) !
                 }
             }
         }
-        const n = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
-        const v = std.unicode.utf8Decode(s[i..@min(s.len, i + n)]) catch s[i];
+        // A sequence cut by the end is its lead byte: utf8Decode asserts on a short one.
+        const n: usize = if (std.unicode.utf8ByteSequenceLength(s[i])) |m| (if (i + m <= s.len) m else 1) else |_| 1;
+        const v = if (n == 1) s[i] else std.unicode.utf8Decode(s[i .. i + n]) catch s[i];
         try out.append(a, v);
         i += n;
     }

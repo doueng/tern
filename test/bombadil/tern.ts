@@ -7,9 +7,9 @@ import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 const ESC = "\x1b";
 const MODES = ["NORMAL", "REC", "INSERT", "REPLACE", "VISUAL", "V-LINE", "V-BLOCK", "COMMAND"];
 
-type View = { drawn: boolean; mode: string | null; key: string | null; lines: string[]; line: number; col: number; dirty: boolean;
+type View = { drawn: boolean; mode: string | null; hasPos: boolean; varvView: boolean; key: string | null; lines: string[]; line: number; col: number; dirty: boolean;
   bottom: string; jumping: boolean; escEndsVisualJump: boolean; afterMacro: boolean; prompt: boolean; readonly: boolean;
-  jumpAsked: boolean; jumpOk: boolean; wordTyped: string | null; jkOk: boolean };
+  jumpAsked: boolean; jumpOk: boolean; jumpMoved: boolean; wordTyped: string | null; jkOk: boolean; single: boolean };
 
 const VISUALS = ["VISUAL", "V-LINE", "V-BLOCK"];
 
@@ -49,7 +49,17 @@ const view = extract((s): View => {
   const n = s.grid.size.rows;
   const lines: string[] = [];
   for (let i = 0; i < n; i++) lines.push(s.grid.rowText(i));
-  const status = lines[n - 2] ?? "";
+  // Only the focused window's mode line names a mode. Side-by-side windows
+  // (the file tree, SPC e) split a status row at │, and a window below (the
+  // varv popup) puts its own mode line on the bottom status row, so the
+  // focused one's may be higher up. Text rows start with the gutter's two
+  // spaces, which ^ ?MODE does not match.
+  const named = (p: string) => MODES.includes(p.match(/^ ?([A-Z-]+) /)?.[1] ?? "");
+  let status = (lines[n - 2] ?? "").split("│")[0];
+  for (let r = n - 2; r >= 0; r--) {
+    const p = lines[r].split("│").find(named);
+    if (p !== undefined) { status = p; break; }
+  }
   const m = status.match(/^ ?([A-Z-]+) /);
   const lc = status.match(/(\d+):(\d+)\s*$/);
   if (m) drawn = true;
@@ -69,6 +79,11 @@ const view = extract((s): View => {
     mode,
     key,
     lines,
+    // A view such as *jj* shows no line:col; positionSane holds where one shows.
+    hasPos: lc !== null,
+    // varv's Inbox (SPC i, easily typed after a jump's space) has no mode line by
+    // design (T426's nostatus glass panes); its thread list shows this legend.
+    varvView: mode === null && lines.some((l) => /● you\s+◐ working/.test(l)),
     line: lc ? parseInt(lc[1], 10) : 0,
     col: lc ? parseInt(lc[2], 10) : 0,
     dirty: / ●/.test(status),
@@ -83,26 +98,37 @@ const view = extract((s): View => {
     // row starts at column 1, where text rows have the gutter's 2 columns.
     prompt: lines.some((l) => /^\s*M-x /.test(l)) || /^ [A-Z][\w -]*: /.test(lines[n - 3] ?? ""),
     jumpAsked: false,
+    jumpMoved: false,
     jumpOk: true,
     wordTyped: null,
     jkOk: true,
+    single: false,
   };
   // Bombadil picks a key by the screen before it, so the key means what
   // that screen says only when Tern had drawn every key before it: when
   // that screen changed and no key since left the screen as it was.
-  const known = prev !== null && prev === settled && carried.length === 0;
+  // A changed screen need not show every key sent: Tern may draw the first of
+  // two before the second. So a screen counts as settled only when it changed
+  // after one key, with none carried (single).
+  const known = prev !== null && prev === settled && prev.single && carried.length === 0;
+  // Two jumping screens are one jump only when this key is the only one
+  // since the last drawn screen: a label then s, drawn as one, land one
+  // jump and start another elsewhere.
+  cur.jumpMoved = carried.length === 0 && prev !== null && prev.single && prev.jumping && jumping &&
+    (prev.line !== cur.line || prev.col !== cur.col);
   // s in normal mode with nothing pending, q's register included.
   cur.jumpAsked = known && key === "s" && prev!.mode === "NORMAL" && !prev!.jumping && prev!.key !== "q" && !prev!.afterMacro && !prev!.prompt;
   cur.wordTyped = known && prev!.mode === "INSERT" && !cur.readonly && key !== null && /^[a-z]{3,6}$/.test(key) ? key : null;
   // j and k from a settled normal-mode screen move one line for each key
   // Tern may have read since; any other key among those may move further.
   const changed = prev === null || prev.bottom !== bottom || prev.line !== cur.line || prev.col !== cur.col || prev.mode !== mode || prev.lines.join("\n") !== lines.join("\n");
+  const unseen = carried.length;
   if (key !== null && !changed) carried.push(key);
   else if (key !== null) {
     const ks = [...carried, key];
     const a = settled;
-    if (a && a.mode === "NORMAL" && !a.jumping && !a.afterMacro && !a.prompt && !folded(a) && ks.every((k) => k === "j" || k === "k"))
-      cur.jkOk = Math.abs(cur.line - a.line) <= ks.length;
+    if (a && a.single && a.mode === "NORMAL" && !a.jumping && !a.afterMacro && !a.prompt && !folded(a) && ks.every((k) => k === "j" || k === "k"))
+      cur.jkOk = !a.hasPos || !cur.hasPos || Math.abs(cur.line - a.line) <= ks.length;
     carried = [];
   }
   // The first screen Tern draws after an s shows its prompt: char 1:, or
@@ -119,6 +145,7 @@ const view = extract((s): View => {
         (ks.join("").length >= 2 && (cur.line !== asked.from.line || cur.col !== asked.from.col));
     asked = null;
   }
+  cur.single = changed && key !== null && unseen === 0;
   if (changed) settled = cur;
   prev = cur;
   return cur;
@@ -126,12 +153,15 @@ const view = extract((s): View => {
 const v = () => view.current;
 
 // Once Tern has drawn, the status line always names one mode.
-export const modeShown = always(() => !v().drawn || v().mode !== null);
+export const modeShown = always(() => !v().drawn || v().mode !== null || v().varvView);
 
 // Escape returns to normal mode from every mode (modal.qnt, escapeFromEveryModeTest),
 // except that in a visual-mode jump it ends only the jump (jumpEscapeKeepsVisualTest).
+// Only an Escape Tern read alone: term.zig takes ESC then a key in the same
+// read as Alt+key, so when Tern is slow to read, Escape and the next key
+// arrive as one Alt chord, and the screen after Escape shows it unread.
 export const escapeReachesNormal = always(
-  now(() => v().key === ESC && !v().escEndsVisualJump).implies(eventually(() => v().mode === "NORMAL" || v().mode === "REC").within(1, "seconds")));
+  now(() => v().key === ESC && v().single && !v().escEndsVisualJump).implies(eventually(() => v().mode === "NORMAL" || v().mode === "REC" || v().varvView).within(1, "seconds")));
 
 // ...and there Escape keeps the selection.
 export const escapeInVisualJumpKeepsVisual = always(
@@ -141,10 +171,7 @@ export const escapeInVisualJumpKeepsVisual = always(
 export const jumpOnlyInNormalOrVisual = always(() => !v().jumping || ["NORMAL", "REC", ...VISUALS].includes(v().mode ?? ""));
 
 // While a jump reads its characters and labels, the cursor stays put.
-export const jumpHoldsCursor = always(() => {
-  const was = v();
-  return next(() => !was.jumping || !v().jumping || (v().line === was.line && v().col === was.col));
-});
+export const jumpHoldsCursor = always(() => !v().jumpMoved);
 
 // s in normal mode, with nothing pending, prompts for the first character
 // on the next screen Tern draws.
@@ -153,7 +180,7 @@ export const jumpPrompts = always(() => v().jumpOk);
 export const jkMoveOneLine = always(() => v().jkOk);
 
 // Line and column are 1-based and stay on the screen's scale.
-export const positionSane = always(() => v().line >= 1 && v().col >= 1);
+export const positionSane = always(() => !v().hasPos || (v().line >= 1 && v().col >= 1));
 
 // Tern never shows a Zig panic or a Clojure stack trace.
 export const noCrash = always(() => !v().lines.some((l) => /panic|reached unreachable|Exception|integer overflow/.test(l)));
@@ -209,6 +236,12 @@ export const inVisual = weighted([
   [2, actions(() => [key("s"), key("S")])],
   [2, actions(() => [key(ESC)])],
 ]).when(() => VISUALS.includes(v().mode ?? "") && !v().jumping);
+
+// In varv's Inbox, q goes back to the file.
+export const inVarv = weighted([
+  [3, actions(() => [key("q")])],
+  [1, actions(() => [key(ESC)])],
+]).when(() => v().varvView);
 
 // The command line only substitutes, sorts or leaves: never :q or :w.
 export const inCommand = weighted([

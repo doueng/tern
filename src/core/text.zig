@@ -45,12 +45,26 @@ pub fn empty(b: *const Buffer, line: u64) bool {
     return lineLen(b, line) == 0;
 }
 
+/// The length of the UTF-8 sequence lead byte c starts: 1 for ASCII and for
+/// a byte that starts none (a continuation byte, 0xF8 to 0xFF), so a slice of
+/// this length never trips utf8Decode's assert on its lead byte.
 pub fn seqLen(c: u8) u3 {
     if (c < 0x80) return 1;
     if (c < 0xC0) return 1;
     if (c < 0xE0) return 2;
     if (c < 0xF0) return 3;
-    return 4;
+    if (c < 0xF8) return 4;
+    return 1;
+}
+
+/// The code point at byte i of s and its length; a byte that starts no valid
+/// sequence (Latin-1 text, a cut sequence) is one code point of its own, so
+/// text that is not UTF-8 never panics std's unchecked iterator.
+pub fn decodeAt(s: []const u8, i: usize) struct { cp: u21, len: usize } {
+    const n: usize = seqLen(s[i]);
+    if (n == 1 or i + n > s.len) return .{ .cp = s[i], .len = 1 };
+    const cp = std.unicode.utf8Decode(s[i .. i + n]) catch return .{ .cp = s[i], .len = 1 };
+    return .{ .cp = cp, .len = n };
 }
 
 /// The code point at pos, and its length in bytes.
@@ -60,6 +74,7 @@ pub fn charAt(b: *const Buffer, pos: u64) struct { cp: u21, len: u3 } {
     if (n == 1) return .{ .cp = c, .len = 1 };
     var buf: [4]u8 = undefined;
     const got = b.read(pos, buf[0..n]);
+    if (got.len < n) return .{ .cp = c, .len = 1 };
     const cp = std.unicode.utf8Decode(got) catch return .{ .cp = c, .len = 1 };
     return .{ .cp = cp, .len = n };
 }
@@ -237,6 +252,19 @@ pub fn dupe(a: std.mem.Allocator, b: *const Buffer, from: u64, to: u64) ![]u8 {
 }
 
 const piece = @import("piece.zig");
+test "decodeAt: a byte that starts no valid sequence is one code point" {
+    const s = "caf\xe9 \x80x\xe2\x97\x8f\xe2\x97";
+    var i: usize = 0;
+    var cps: [16]u21 = undefined;
+    var n: usize = 0;
+    while (i < s.len) : (n += 1) {
+        const d = decodeAt(s, i);
+        cps[n] = d.cp;
+        i += d.len;
+    }
+    try std.testing.expectEqualSlices(u21, &.{ 'c', 'a', 'f', 0xe9, ' ', 0x80, 'x', 0x25cf, 0xe2, 0x97 }, cps[0..n]);
+}
+
 test "vim lines and inc/dec" {
     var pool = piece.Pool{};
     var t = "ab\n\ncd\n".*;

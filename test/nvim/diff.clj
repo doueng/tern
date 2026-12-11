@@ -5,10 +5,14 @@
 
     bb test/nvim/diff.clj [N] [SEED]      N cases (2000), seed (1)
     TERN=build/tern                       the binary under test
+    NVIM_DIFF_MIN=0.95                    the share that must agree (0.99)
 
   Neovim runs each case fresh (--clean, the options below), so no
   register, search or dot state leaks between cases. Tern runs every case
-  in one --batch process. Mismatches go to test/nvim/out/mismatches.edn."
+  in one --batch process. Mismatches go to test/nvim/out/mismatches.edn.
+  With no nvim on PATH it exits 2 and writes nothing, so no caller reads
+  an earlier run's summary as this one's (check.sh brings nvim through
+  test/nvim/manifest.scm)."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -107,6 +111,9 @@ out:close()
   (and (= (:lines n) (:lines t)) (= (:line n) (:line t)) (= (:col n) (:col t))))
 
 (defn -main [& [n seed]]
+  (when-not (fs/which "nvim")
+    (binding [*out* *err*] (println "FAIL: no nvim on PATH (guix shell -m test/nvim/manifest.scm)"))
+    (System/exit 2))
   (let [n (parse-long (or n "2000"))
         seed (parse-long (or seed "1"))
         r (java.util.Random. seed)
@@ -130,6 +137,6 @@ out:close()
                      ok n (* 100.0 (/ ok n)) seed (/ (- t1 t0) 1e9) (/ (- t2 t1) 1e9)))
     (fs/delete-tree dir)
     (spit (str out-dir "/summary.edn") (pr-str {:agree ok :total n :seed seed}))
-    (System/exit (if (>= (/ ok n) 0.99) 0 1))))
+    (System/exit (if (>= (/ ok n) (parse-double (or (System/getenv "NVIM_DIFF_MIN") "0.99"))) 0 1))))
 
 (apply -main *command-line-args*)
