@@ -1,6 +1,6 @@
 ; tern.control: a window chooser lists this Tern's windows,
 ; buffers and views over its loopback port and shows the one it picks; a
-; wake! ends the loop's wait for a key at once.
+; wake! ends the loop's wait for a key at once, and a runaway hook is stopped.
 ;   sleep 30 | XDG_RUNTIME_DIR=$(mktemp -d) REX_BLOCK=block:test TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/control.clj")'
 (require '[clojure.edn :as edn] '[tern.api :as t] '[tern.reload :as reload] '[tern.control :as control])
 (def fails (atom []))
@@ -85,6 +85,15 @@
       ms (- (System/currentTimeMillis) t0)]
   (check "wake!: read-key returns no key" nil k)
   (check "wake!: well before its 5 s" true (< ms 2000)))
+
+;; A runaway hook is stopped by its 50 ms deadline, not the editor (the time
+;; it took is ./check.sh --perf's; here only that it stopped).
+(t/add-hook! :control-test ::runaway (fn [] (loop [i 0] (recur (inc i)))))
+(let [t0 (System/currentTimeMillis)
+      _ (t/run-hook :control-test)
+      ms (- (System/currentTimeMillis) t0)]
+  (check "a runaway hook is stopped" true (< ms 5000)))
+(t/remove-hook! :control-test ::runaway)
 
 (control/stop!)
 (check "stop!: the port refuses" true (try (ask {:op :list}) false (catch Throwable _ true)))

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Tern's checks, each a gate the design holds Tern to:
 #   1. unit, model and parinfer tests (zig build test), and the
-#      microbenchmarks' allocation check and perf gate (bench/main.zig)
+#      microbenchmarks' allocation check (bench/main.zig)
 #   2. the release build, the Guix build linking against deps/snabb
 #      (test/guix_link.sh), no libc names exported (snabb's
-#      test/libc_exports.bb), and the gates measured inside it (test/bench.clj)
+#      test/libc_exports.bb)
 #   3. the Neovim differential gate on 300 seeded cases (FULL=1: 2,000)
 #   4. the Quint specs for modes and undo: tests, a seeded run, TLC
 #   5. Bombadil's random keys against rel/tern for 60 s (test/bombadil)
@@ -12,9 +12,15 @@
 #   7. Org: the parser's round trip on your own Org files (read only,
 #      TERN_ORG_FILES, when local.env names them) in gate 1, tern.mod.org's commands through the keymaps, and
 #      Bombadil's Org keys over test/org/sample.org
-#   8. LSP: test/lsp.clj against a fake server, typing with it
-#      attached in the gates, and colours while typing in a large file
-# COMPARE=1 also times Tern against Neovim and Doom Emacs (test/compare.clj).
+#   8. LSP: test/lsp.clj against a fake server, and colours while
+#      typing in a large file
+# Timings are not gated here: a machine loaded by other work fails them
+# (T436). ./check.sh --perf runs them alone, by hand, on a quiet machine:
+#   zig build perf      the microbenchmarks against bench/baseline.json
+#   test/bench.clj      key latency, open, config load and RSS budgets
+#                       (best of three on a pty), after a release build
+#   COMPARE=1           also times Tern against Neovim and Doom Emacs
+#                       (test/compare.clj)
 # Gate 3 wants 99%; it stands at 96.9% on 2,000, so this holds it at 95%
 # until the residuals are fixed.
 #
@@ -56,6 +62,44 @@ elif command -v guix >/dev/null; then
   zig() { guix shell -e "(load \"$zig_scm\")" --preserve='^TERN_ORG' -- zig "$@"; }
 fi
 
+# The timed gates, run only by ./check.sh --perf.
+perf_gates() {
+  # bench/main.zig on a P-core: no case regresses against bench/baseline.json
+  # (~1 s). A deliberate change: zig build bench -- --save-baseline.
+  echo '== microbenchmarks (zig build perf)'
+  zig build perf
+  if [ -n "${TERN_BIN:-}" ]; then mkdir -p rel && ln -sfn "$(realpath "$TERN_BIN")" rel/tern
+  else echo '== release build'; zig build -p rel --release -Dstrip=true; fi
+  echo '== gates (test/bench.clj)'
+  # Timings are the best of three runs. They run on a pty (script) with
+  # TERN_BENCH_TTY=1, so each key is drawn; the fake server stands in for
+  # rust-analyzer in the LSP typing gate.
+  for i in 1 2 3; do
+    PATH="$PWD/test/lsp/bin:$PATH" script -qec "stty cols 100 rows 30; TERN_BENCH_TTY=1 TERN_LEADER=/dev/null TERN_BENCH_OUT=/tmp/tern-check-bench-$i.edn rel/tern --eval '(load-file \"test/bench.clj\")'" /dev/null >/dev/null
+  done
+  snabb -e '(let [rs (for [i [1 2 3]] (dissoc (clojure.edn/read-string (slurp (str "/tmp/tern-check-bench-" i ".edn"))) :tty))
+               r (apply merge-with min rs)
+               gates {:open-100mb-ms 20 :normal-key-p99-ms 1 :jump-key-p99-ms 1 :wrap-key-p99-ms 1 :config-load-ms 10 :rss-mb-with-21-buffers 50
+                      :scroll-key-p99-ms 1 :scroll-key-bytes-p99 1500
+                      :highlight-typed-p99-ms 1 :lsp-typed-p99-ms 4}]
+           (doseq [[k limit] gates]
+             (println (format "%-26s %10.3f  (limit %s)" (name k) (double (get r k)) limit))
+             (when (> (get r k) limit) (println "FAIL" k) (System/exit 1)))
+           (when-not (< 40 (:runaway-hook-stopped-after-ms r) 200) (println "FAIL runaway hook") (System/exit 1))
+           ; The jump keys timed must have landed: s a d, then label a on the first add.
+           (when-not (= 6 (:jump-landed r)) (println "FAIL jump did not land" (:jump-landed r)) (System/exit 1)))'
+  if [ "${COMPARE:-}" = 1 ]; then
+    echo '== against neovim and doom emacs'
+    f=$(mktemp /tmp/tern-compare.XXXXXX.clj)
+    { echo ';; MARKER-LINE'; for i in $(seq 40); do cat src/clj/tern/default.clj; done; } > "$f"
+    snabb test/compare.clj "$f" rel/tern
+    rm -f "$f"
+  fi
+  echo 'perf gates pass'
+}
+if [ "${1:-}" = --perf ]; then perf_gates; exit; fi
+if [ -n "${1:-}" ]; then echo "usage: ./check.sh [--perf]"; exit 2; fi
+
 echo "org round trip over $(echo "$TERN_ORG_FILES" | tr ':' '\n' | grep -c . || true) of your own Org files (TERN_ORG_FILES)"
 
 if [ -n "${TERN_BIN:-}" ]; then
@@ -64,12 +108,9 @@ if [ -n "${TERN_BIN:-}" ]; then
 else
   echo '== tests'
   zig build test
-  # bench/main.zig on a P-core: reads allocate no node pages, and no case
-  # regresses against bench/baseline.json (~1 s). A deliberate change:
-  # zig build bench -- --save-baseline.
-  echo '== microbenchmarks (zig build check-allocations, zig build perf)'
+  # bench/main.zig: reads allocate no node pages (counts, not times).
+  echo '== microbenchmarks allocate nothing (zig build check-allocations)'
   zig build check-allocations
-  zig build perf
   echo '== release build'
   zig build -p rel --release -Dstrip=true
   # Guix's build: aarch64-linux-musl, only the files guix.scm selects,
@@ -175,25 +216,6 @@ TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/readonly.clj")'
 echo '== lsp (test/lsp/fake_server.clj as rust-analyzer, through the keymaps)'
 PATH="$PWD/test/lsp/bin:$PATH" TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/lsp.clj")'
 
-echo '== gates'
-# Timings are the best of three runs, so a busy machine does not fail them.
-# They run on a pty (script) with TERN_BENCH_TTY=1, so each key is drawn;
-# the fake server stands in for rust-analyzer in the LSP typing gate.
-for i in 1 2 3; do
-  PATH="$PWD/test/lsp/bin:$PATH" script -qec "stty cols 100 rows 30; TERN_BENCH_TTY=1 TERN_LEADER=/dev/null TERN_BENCH_OUT=/tmp/tern-check-bench-$i.edn rel/tern --eval '(load-file \"test/bench.clj\")'" /dev/null >/dev/null
-done
-snabb -e '(let [rs (for [i [1 2 3]] (dissoc (clojure.edn/read-string (slurp (str "/tmp/tern-check-bench-" i ".edn"))) :tty))
-             r (apply merge-with min rs)
-             gates {:open-100mb-ms 20 :normal-key-p99-ms 1 :jump-key-p99-ms 1 :wrap-key-p99-ms 1 :config-load-ms 10 :rss-mb-with-21-buffers 50
-                    :scroll-key-p99-ms 1 :scroll-key-bytes-p99 1500
-                    :highlight-typed-p99-ms 1 :lsp-typed-p99-ms 4}]
-         (doseq [[k limit] gates]
-           (println (format "%-26s %10.3f  (limit %s)" (name k) (double (get r k)) limit))
-           (when (> (get r k) limit) (println "FAIL" k) (System/exit 1)))
-         (when-not (< 40 (:runaway-hook-stopped-after-ms r) 200) (println "FAIL runaway hook") (System/exit 1))
-         ; The jump keys timed must have landed: s a d, then label a on the first add.
-         (when-not (= 6 (:jump-landed r)) (println "FAIL jump did not land" (:jump-landed r)) (System/exit 1)))'
-
 echo '== neovim differential'
 n=300; seed=1
 if [ "${FULL:-}" = 1 ]; then n=2000; seed=7; fi
@@ -211,14 +233,6 @@ echo '== bombadil'
 test/bombadil/run.sh "${BOMBADIL_SECS:-60}"
 test/bombadil/run.sh "${BOMBADIL_SECS:-60}" org
 test/bombadil/run.sh "${BOMBADIL_SECS:-60}" lsp
-
-if [ "${COMPARE:-}" = 1 ]; then
-  echo '== against neovim and doom emacs'
-  f=$(mktemp /tmp/tern-compare.XXXXXX.clj)
-  { echo ';; MARKER-LINE'; for i in $(seq 40); do cat src/clj/tern/default.clj; done; } > "$f"
-  snabb test/compare.clj "$f" rel/tern
-  rm -f "$f"
-fi
 
 echo '== parinfer-stable'
 if [ -n "${PARINFER_BB:-}" ]; then snabb "$PARINFER_BB" --root .
