@@ -601,8 +601,44 @@
           (close! scr)
           (fs/delete-tree d))))))
 
+(defn anchor-check
+  "A view that shows its end (a varv transcript or detail pane, T442) keeps
+  its last line on the bottom row whatever its window does: narrowed by a
+  side split (oilfm in a Rex pane beside it, or :vsplit) its long lines wrap
+  onto more rows and the view scrolls down; widened again they take fewer,
+  and the view scrolls back up rather than leave blank rows under the end."
+  [tern]
+  (let [d (tmpdir "tern-anchor.")]
+    (fs/create-dirs (path d "home"))
+    (spit (path d "t.txt") (apply str (for [i (range 1 31)]
+                                          (str "line " i " " (str/join " " (repeat (if (odd? i) 14 2) "wrapped words")) "\n"))))
+    (let [h 20
+          scr (screen [(abs tern) "t.txt"] 100 h {"HOME" (path d "home") "TERN_LEADER" "/dev/null"} d)
+          ;; The text rows: all but the mode line and the command line.
+          body (fn [] (vec (for [y (range (- (rows scr) 2))] (strip (text scr y)))))
+          anchored? (fn [] (let [b (body)] (and (str/includes? (str/join " " b) "line 30")
+                                                (not (str/blank? (peek b))) (not= "~" (peek b)))))]
+      (try
+        (pump scr 0.15 5)
+        (send! scr [":setlocal wrap\r" "G"])
+        (check "anchor: G shows the last line on the bottom row" (anchored?) scr)
+        (resize! scr 50 h)
+        (check "anchor: narrowed, the last line stays on the bottom row" (anchored?) scr)
+        (resize! scr 100 h)
+        (check "anchor: widened again, the last line is back on the bottom row, no blank rows under it" (anchored?) scr)
+        (send! scr ["G"])
+        (resize! scr 100 (+ h 8))
+        (check "anchor: taller, still no blank rows under the end" (anchored?) scr)
+        (resize! scr 100 h)
+        (send! scr ["G" ":vsplit\r"])
+        (send! scr [":close\r"])
+        (check "anchor: a side split opened and closed leaves the end on the bottom row" (anchored?) scr)
+        (finally
+          (close! scr)
+          (fs/delete-tree d))))))
+
 (when (= *file* (System/getProperty "babashka.file"))
   (let [[what tern] *command-line-args*]
     ((get {"wrap" wrap-org-check "reload" reload-check "clipboard" clipboard-check "popup" popup-check
-           "glass" glass-check "varv-glass" varv-glass-check "varv-pages" varv-pages-check "latin1" latin1-check} what) tern)
+           "glass" glass-check "varv-glass" varv-glass-check "varv-pages" varv-pages-check "latin1" latin1-check "anchor" anchor-check} what) tern)
     (System/exit (if (seq @fails) 1 0))))

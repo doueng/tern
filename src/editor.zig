@@ -72,6 +72,8 @@ pub const BufSlot = struct {
     /// so a view swapped out and back (varv's Inbox, T426) has not moved.
     last_top: u64 = 0,
     last_skip: u64 = 0,
+    /// Whether that window was bottom-anchored (Window.anchored).
+    last_anchored: bool = false,
     /// Lines drawn as part of a picture: their Kitty placeholder cells
     /// (U+10EEEE) get the image id as colour and row diacritics.
     images: std.ArrayList(ImageMark) = .empty,
@@ -134,6 +136,16 @@ pub const Window = struct {
     jump_n: u8 = 0,
     jump_at: u8 = 0,
     alt_buf: ?Handle = null,
+    /// Bottom-anchored (T442): after the last draw the window showed its
+    /// buffer's end with no blank row it could fill (the end on its bottom
+    /// row, or all of the text from its first row). When its rows change
+    /// under it, by a resize, a split opened or closed, new text or folds,
+    /// drawing puts its end back on its bottom row (draw.layout).
+    anchored: bool = false,
+    /// What its rows depended on at that draw: its size, buffer and wrap
+    /// (draw.geometryKey), and its text (draw.textKey).
+    layout_key: u64 = 0,
+    text_key: u64 = 0,
 };
 
 pub const Jump = struct { buf: Handle, pos: u64 };
@@ -544,6 +556,7 @@ pub const Editor = struct {
             s.last_cursor = w.cursor;
             s.last_top = w.top;
             s.last_skip = if (w.skip_line == w.top) w.top_skip else 0;
+            s.last_anchored = w.anchored;
         }
         w.alt_buf = w.buf;
         w.buf = h;
@@ -554,6 +567,10 @@ pub const Editor = struct {
         w.top_skip = if (w.top == s.last_top and s.last_skip < text.lineLen(s.buf.?, w.top)) s.last_skip else 0;
         w.left = 0;
         w.curswant = 0;
+        // Shown again, a view that showed its end shows it again, whatever
+        // the window's size now (layout_key 0: the next draw lays it out).
+        w.anchored = s.last_anchored;
+        w.layout_key = 0;
     }
 
     fn freeLayout(ed: *Editor) !u16 {

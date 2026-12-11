@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Bombadil over Tern: random Vim keys in a 100x30 terminal, checking
-# test/bombadil/tern.ts on every screen. Args: [SECONDS] [org|lsp]; with org,
+# test/bombadil/tern.ts on every screen. Args: [SECONDS] [org|lsp|anchor]; with org,
 # Org's keys over a copy of test/org/sample.org, checking org.ts;
 # with lsp, LSP keys over a Rust file served by test/lsp/fake_server.clj,
-# checking lsp.ts. Bombadil picks
+# checking lsp.ts; with anchor, resizes, splits and the file tree around a
+# view at its end, checking anchor.ts (T442). Bombadil picks
 # its own keys; a failure leaves its trace for --reproduce.
 # Tern runs on a scratch copy of a Clojure file with no user config.
 set -euo pipefail
@@ -22,6 +23,19 @@ if [ "${2:-}" = org ]; then
   spec=$PWD/test/bombadil/org.ts
   sample="$root/sample.org"
   cp test/org/sample.org "$sample"
+elif [ "${2:-}" = anchor ]; then
+  # T442: long and short lines between BEGIN and END-OF-VIEW, with soft wrap
+  # on, as varv's views are (SPC t w turns it off and on again).
+  spec=$PWD/test/bombadil/anchor.ts
+  sample="$root/anchor.txt"
+  { echo BEGIN
+    for i in $(seq 40); do
+      if [ $((i % 3)) = 0 ]; then printf 'line %d %s\n' "$i" "$(printf 'wrapped words %.0s' $(seq 25))"
+      else printf 'line %d short\n' "$i"; fi
+    done
+    echo END-OF-VIEW; } > "$sample"
+  mkdir -p "$root/home/.config/tern"
+  printf '(ns user.config (:require [tern.api :as t]))\n(t/reload-on-save! false)\n(t/wrap! true)\n' > "$root/home/.config/tern/init.clj"
 elif [ "${2:-}" = lsp ]; then
   spec=$PWD/test/bombadil/lsp.ts
   mkdir -p "$root/proj/.git"

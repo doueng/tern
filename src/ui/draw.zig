@@ -289,6 +289,119 @@ fn scrollWrap(ed: *Editor, w: *ed_mod.Window, text_w: u16, jumping: bool) void {
     w.skip_line = r.line;
 }
 
+/// What a window's rows depend on besides its top and its text: the
+/// width and height of its text, its buffer and wrap. Any of them changes
+/// with a resize, a split opened or closed, a buffer shown or wrap turned
+/// on or off (T442).
+fn geometryKey(ed: *Editor, w: *const ed_mod.Window, text_w: u16, wrapped: bool) u64 {
+    var hs = std.hash.Wyhash.init(0x7442);
+    std.hash.autoHash(&hs, .{ text_w, ed.textRows(w), w.buf.int(), wrapped });
+    return hs.final();
+}
+
+/// The buffer's text and folds, as far as its rows go.
+fn textKey(b: *const Buffer) u64 {
+    var hs = std.hash.Wyhash.init(0x7442);
+    std.hash.autoHash(&hs, .{ b.edits, b.fold_gen });
+    return hs.final();
+}
+
+/// The buffer's last line as drawn: the heading of a fold that hides it.
+fn lastShown(ed: *Editor, w: *const ed_mod.Window, b: *const Buffer) u64 {
+    const last = text.lastLine(b);
+    return if (fold.at(ed.hidden(w.buf), last)) |r| r.a -| 1 else last;
+}
+
+/// The rows from w's first row to its buffer's last, counting at most
+/// limit: fewer than the window's rows leaves blank rows under the end.
+fn rowsToEnd(ed: *Editor, w: *ed_mod.Window, b: *const Buffer, text_w: u16, wrapped: bool, jumping: bool, limit: u64) u64 {
+    if (wrapped) {
+        const r = wrapRows(ed, w, b, text_w);
+        concealRows(r, ed, w, b, w == ed.win(), jumping);
+        r.at(topPos(ed, w, b)) catch return limit;
+        var n: u64 = 1;
+        while (n < limit and (r.next() catch false)) n += 1;
+        return n;
+    }
+    const hid = ed.hidden(w.buf);
+    const last = text.lastLine(b);
+    var l = @min(w.top, last);
+    if (fold.at(hid, l)) |r| l = r.a -| 1;
+    var n: u64 = 1;
+    while (n < limit) : (n += 1) {
+        const nl = fold.next(hid, l);
+        if (nl > last) break;
+        l = nl;
+    }
+    return n;
+}
+
+/// Whether w's first row is its buffer's first.
+fn atStart(ed: *Editor, w: *ed_mod.Window, b: *const Buffer, wrapped: bool) bool {
+    if (wrapped) return topPos(ed, w, b) == 0;
+    const top = @min(w.top, text.lastLine(b));
+    return top == 0 or (if (fold.at(ed.hidden(w.buf), top)) |r| r.a <= 1 else false);
+}
+
+/// Scrolls w so its buffer's last row is on its bottom row, or its first
+/// row is the buffer's first when the text is shorter than the window. With
+/// only_up it scrolls up and never down: it fills blank rows under the end.
+fn toEnd(ed: *Editor, w: *ed_mod.Window, b: *const Buffer, text_w: u16, wrapped: bool, jumping: bool, only_up: bool) void {
+    const h: u64 = ed.textRows(w);
+    if (h == 0) return;
+    const end = lastShown(ed, w, b);
+    if (wrapped) {
+        const top_pos = topPos(ed, w, b);
+        const r = wrapRows(ed, w, b, text_w);
+        concealRows(r, ed, w, b, w == ed.win(), jumping);
+        r.at(text.nul(b, end)) catch return;
+        var k: u64 = 0;
+        while (k + 1 < h and (r.prev() catch false)) k += 1;
+        if (r.start() < top_pos or (!only_up and r.start() != top_pos)) {
+            w.top = r.line;
+            w.top_skip = r.start() - r.ls;
+            w.skip_line = r.line;
+        }
+        return;
+    }
+    const t = fold.back(ed.hidden(w.buf), end, h - 1);
+    if (t < w.top or (!only_up and t != w.top)) {
+        w.top = t;
+        w.top_skip = 0;
+    }
+}
+
+/// Lays out window w for drawing, then keeps its cursor in view as Vim
+/// does. First, when its rows changed under it (T442):
+///   - its size, buffer or wrap changed (a resize, a split opened or
+///     closed, a buffer shown again): no blank rows are left under its end
+///     that lines above could fill, and a bottom-anchored window
+///     (Window.anchored) puts its end back on its bottom row;
+///   - its text or folds changed: a bottom-anchored window fills the blank
+///     rows under its end, while one that is not keeps its top, as in Vim.
+/// Afterwards w is anchored when it shows its end with no blank row it
+/// could fill. Bottom-anchored views (varv's transcripts and detail pane)
+/// stay so through resizes, splits and new or shorter text, while a view
+/// scrolled past its end on purpose (zt, C-e) stays put until one of those.
+pub fn layout(ed: *Editor, w: *ed_mod.Window, text_w: u16, jumping: bool) void {
+    const slot = ed.slot(w.buf) orelse return;
+    const b = slot.buf orelse return;
+    const wrapped = ed.wraps(slot);
+    const h: u64 = ed.textRows(w);
+    const geo = geometryKey(ed, w, text_w, wrapped);
+    const txt = textKey(b);
+    if (geo != w.layout_key) {
+        toEnd(ed, w, b, text_w, wrapped, jumping, !w.anchored);
+    } else if (w.anchored and txt != w.text_key) {
+        toEnd(ed, w, b, text_w, wrapped, jumping, true);
+    }
+    if (wrapped) scrollWrap(ed, w, text_w, jumping) else scroll(ed, w, text_w);
+    const n = rowsToEnd(ed, w, b, text_w, wrapped, jumping, h + 1);
+    w.anchored = h > 0 and n <= h and (n == h or atStart(ed, w, b, wrapped));
+    w.layout_key = geo;
+    w.text_key = txt;
+}
+
 var line_buf: std.ArrayList(u8) = .empty;
 var cls_buf: std.ArrayList(lex.Class) = .empty;
 var hl_buf: std.ArrayList(u8) = .empty;
@@ -364,7 +477,7 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
     // Every window keeps its cursor in view, as in Vim, so one that is not
     // current still follows its cursor: a varv transcript above its input box
     // follows what append! adds.
-    if (wrapped) scrollWrap(ed, w, text_w, v.pending == .jump) else scroll(ed, w, text_w);
+    layout(ed, w, text_w, v.pending == .jump);
     var re: ?search.Regex = null;
     defer if (re) |*r| r.deinit();
     if (ed.opts.hlsearch and !ed.hl_off and ed.search_len > 0) {
@@ -1137,4 +1250,223 @@ test "property: through random edits and draws, the lexer cache gives each line 
             }
         }
     }
+}
+
+/// Test oracle: the visual rows from w's first row to its buffer's end, at
+/// most limit, counted with a fresh wrap.Rows (no folds, no conceal) or by
+/// lines, apart from the rows drawing shares.
+fn oracleRows(ed: *Editor, w: *ed_mod.Window, text_w: u16, limit: u64) !u64 {
+    const s = ed.slot(w.buf).?;
+    const b = s.buf.?;
+    if (!ed.wraps(s)) return @min(text.lastLine(b) - @min(w.top, text.lastLine(b)) + 1, limit);
+    var r = wrap.Rows.init(std.testing.allocator, b, text_w, ed.opts.tabstop);
+    defer r.deinit();
+    try r.at(topPos(ed, w, b));
+    var n: u64 = 1;
+    while (n < limit and try r.next()) n += 1;
+    return n;
+}
+
+/// Test oracle: whether w's cursor is on one of its rows.
+fn oracleCursorShown(ed: *Editor, w: *ed_mod.Window, text_w: u16) !bool {
+    return try oracleCursorRow(ed, w, text_w) != null;
+}
+
+/// Test oracle: the row of w's cursor, or null when it is not on one.
+fn oracleCursorRow(ed: *Editor, w: *ed_mod.Window, text_w: u16) !?u64 {
+    const s = ed.slot(w.buf).?;
+    const b = s.buf.?;
+    const h: u64 = ed.textRows(w);
+    const cur = @min(w.cursor, b.len());
+    if (!ed.wraps(s)) {
+        const l = text.lineOf(b, cur);
+        return if (l >= w.top and l < w.top + h) l - w.top else null;
+    }
+    var r = wrap.Rows.init(std.testing.allocator, b, text_w, ed.opts.tabstop);
+    defer r.deinit();
+    try r.at(topPos(ed, w, b));
+    var n: u64 = 0;
+    while (n < h) : (n += 1) {
+        if (r.holds(cur)) return n;
+        if (!try r.next()) return null;
+    }
+    return null;
+}
+
+/// Test oracle: where w's first row starts.
+fn oracleStart(ed: *Editor, w: *ed_mod.Window, b: *const Buffer) u64 {
+    return if (ed.wraps(ed.slot(w.buf).?)) topPos(ed, w, b) else text.start(b, @min(w.top, text.lastLine(b)));
+}
+
+fn layoutAll(ed: *Editor) void {
+    ed.arrange();
+    for (&ed.wins) |*w| if (w.used) {
+        const s = ed.slot(w.buf) orelse continue;
+        layout(ed, w, w.w -| ed.gutter(s), false);
+    };
+}
+
+fn randomText(r: std.Random, out: *std.ArrayList(u8), lines: usize) !void {
+    const words = [_][]const u8{ "a", "word", "wrapped", "words", "T442", "transcript", "\t", "é" };
+    for (0..lines) |_| {
+        // Mostly short lines, some long enough to wrap several times.
+        const n = if (r.uintLessThan(u8, 4) == 0) r.uintLessThan(usize, 60) else r.uintLessThan(usize, 6);
+        for (0..n) |k| {
+            if (k > 0) try out.append(std.testing.allocator, ' ');
+            try out.appendSlice(std.testing.allocator, words[r.uintLessThan(usize, words.len)]);
+        }
+        try out.append(std.testing.allocator, '\n');
+    }
+}
+
+test "property: a bottom-anchored window keeps its end on its bottom row through resizes, splits opened and closed, buffers shown, new and shorter text (T442)" {
+    const t = std.testing;
+    var prng = std.Random.DefaultPrng.init(442);
+    const r = prng.random();
+    for (0..150) |_| {
+        const ed = try gpa.create(Editor);
+        defer gpa.destroy(ed);
+        ed.* = .{};
+        try ed.init();
+        var init: std.ArrayList(u8) = .empty;
+        defer init.deinit(t.allocator);
+        try randomText(r, &init, r.uintLessThan(usize, 80));
+        const h = try ed.scratch("*view*", init.items);
+        const other = try ed.scratch("*oilfm*", "a\nb\n");
+        ed.cols = 20 + r.uintLessThan(u16, 140);
+        ed.rows = 4 + r.uintLessThan(u16, 50);
+        ed.arrange();
+        ed.show(h);
+        const s = ed.slot(h).?;
+        s.wrap = r.boolean();
+        const b = s.buf.?;
+        const w = &ed.wins[ed.cur];
+        const w0 = ed.cur;
+        w.cursor = text.start(b, text.lastLine(b));
+        layoutAll(ed);
+        for (0..60) |_| {
+            const tw0 = w.w -| ed.gutter(s);
+            const rows0: u64 = ed.textRows(w);
+            const n0 = try oracleRows(ed, w, tw0, rows0 + 1);
+            // Shows its end with no blank row it could fill.
+            const anchored = n0 <= rows0 and (n0 == rows0 or oracleStart(ed, w, b) == 0);
+            const top0 = .{ w.top, oracleStart(ed, w, b) };
+            var on_purpose = false;
+            var noop = false;
+            var geometry = false;
+            const act = r.uintLessThan(u8, 10);
+            switch (act) {
+                0 => {
+                    ed.cols = 20 + r.uintLessThan(u16, 140);
+                    ed.rows = 4 + r.uintLessThan(u16, 50);
+                    geometry = true;
+                },
+                // A side or stacked split showing another buffer (oilfm), or
+                // closing it.
+                1 => {
+                    if (ed.windowCount() == 1) {
+                        try ed.split(if (r.boolean()) .cols else .rows);
+                        ed.show(other);
+                    } else {
+                        _ = ed.closeWindow();
+                    }
+                    geometry = true;
+                },
+                // Text added at the end, as append! adds it.
+                2 => {
+                    const follow = text.lineOf(b, @min(w.cursor, b.len())) >= text.lastLine(b);
+                    var more: std.ArrayList(u8) = .empty;
+                    defer more.deinit(t.allocator);
+                    try randomText(r, &more, 1 + r.uintLessThan(usize, 8));
+                    try b.insert(b.len(), more.items);
+                    if (follow) w.cursor = text.start(b, text.lastLine(b));
+                },
+                // Shorter text, as a view redrawn wider (varv's rewrap!).
+                3 => if (b.len() > 0) {
+                    const at = r.uintAtMost(u64, b.len());
+                    try b.delete(at, b.len() - at);
+                    // The cursor stays on a line, as the engine keeps it.
+                    w.cursor = @min(w.cursor, text.nul(b, text.lastLine(b)));
+                },
+                4 => w.cursor = text.start(b, text.lastLine(b)),
+                5 => w.cursor = text.start(b, r.uintAtMost(u64, text.lastLine(b))),
+                6 => {
+                    s.wrap = !(s.wrap orelse false);
+                    geometry = true;
+                },
+                // zt: past the end on purpose.
+                7 => {
+                    w.top = text.lineOf(b, @min(w.cursor, b.len()));
+                    w.top_skip = 0;
+                    on_purpose = true;
+                },
+                // Another buffer in this window, then this one again.
+                8 => if (ed.cur == w0) {
+                    ed.show(other);
+                    layoutAll(ed);
+                    ed.cols = 20 + r.uintLessThan(u16, 140);
+                    ed.arrange();
+                    layoutAll(ed);
+                    ed.show(h);
+                    geometry = true;
+                },
+                else => noop = true,
+            }
+            layoutAll(ed);
+            const tw = w.w -| ed.gutter(s);
+            const nrows: u64 = ed.textRows(w);
+            const crow = try oracleCursorRow(ed, w, tw);
+            try t.expect(crow != null);
+            const n = try oracleRows(ed, w, tw, nrows + 1);
+            const at_start = oracleStart(ed, w, b) == 0;
+            // No blank row under the end that lines above could fill: after
+            // any change to the window, and in an anchored one after any
+            // change but zt.
+            if (geometry or (anchored and !on_purpose)) try t.expect(n >= nrows or at_start);
+            // An anchored window keeps its end on its bottom row through a
+            // change to the window, unless its cursor holds the view.
+            const so = @min(ed.opts.scrolloff, (nrows -| 1) / 2);
+            if (geometry and anchored) try t.expect(n == nrows or (n < nrows and at_start) or crow.? <= so);
+            // Nothing changed: the view stays put, past the end or not.
+            if (noop) try t.expect(top0[0] == w.top and top0[1] == oracleStart(ed, w, b));
+        }
+    }
+}
+
+test "a window scrolled past its end on purpose (zt) stays put through keys and new text, until its window changes" {
+    const t = std.testing;
+    const ed = try gpa.create(Editor);
+    defer gpa.destroy(ed);
+    ed.* = .{};
+    try ed.init();
+    ed.cols = 40;
+    ed.rows = 12;
+    var init: std.ArrayList(u8) = .empty;
+    defer init.deinit(t.allocator);
+    for (0..30) |i| try init.print(t.allocator, "line {d}\n", .{i});
+    const h = try ed.scratch("*view*", init.items);
+    ed.arrange();
+    ed.show(h);
+    const b = ed.buffer(h).?;
+    const w = ed.win();
+    w.cursor = text.start(b, text.lastLine(b));
+    layoutAll(ed);
+    try t.expect(w.anchored);
+    // zt on the last line (scrolloff keeps a few lines above the cursor).
+    w.top = text.lastLine(b);
+    layoutAll(ed);
+    const z = w.top;
+    try t.expect(z + ed.textRows(w) > text.lines(b));
+    layoutAll(ed);
+    try t.expectEqual(z, w.top);
+    try t.expect(!w.anchored);
+    // Typing past it keeps it there, as in Vim.
+    try b.insert(b.len(), "x");
+    layoutAll(ed);
+    try t.expectEqual(z, w.top);
+    // A resize fills the blank rows: anchored again.
+    ed.rows = 16;
+    layoutAll(ed);
+    try t.expect(w.anchored and w.top < z);
+    try t.expectEqual(@as(u64, ed.textRows(w)), text.lastLine(b) - w.top + 1);
 }

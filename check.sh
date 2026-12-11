@@ -7,7 +7,8 @@
 #      test/libc_exports.bb)
 #   3. the Neovim differential gate on 300 seeded cases (FULL=1: 2,000)
 #   4. the Quint specs for modes and undo: tests, a seeded run, TLC
-#   5. Bombadil's random keys against rel/tern for 60 s (test/bombadil)
+#   5. Bombadil's random keys against rel/tern for 60 s (test/bombadil),
+#      and resizes, splits and the file tree around a view at its end (T442)
 #   6. Lisp files stay parinfer-stable
 #   7. Org: the parser's round trip on your own Org files (read only,
 #      TERN_ORG_FILES, when local.env names them) in gate 1, tern.mod.org's commands through the keymaps, and
@@ -195,6 +196,8 @@ echo '== varv pages (T426: RET from the Inbox shows the Worker'\''s page and its
 snabb test/screen.clj varv-pages rel/tern
 echo '== not UTF-8 (T437: a Latin-1 line on the command line by C-r, a 0xFF byte, a sequence cut at a line'\''s end: drawn, ~ toggled, no panic)'
 snabb test/screen.clj latin1 rel/tern
+echo '== bottom anchor (T442: a view at its end keeps it on the bottom row when narrowed, widened, made taller, and after a side split opened and closed)'
+snabb test/screen.clj anchor rel/tern
 
 echo '== Rex pane: the wrap walk (goldens in test/rex/golden), Ctrl+j and Ctrl+k move focus, not Enter, the file tree (SPC e, rename, delete to the Trash, open), and k and j typed fast, scrolled by the Rex emulator (DECSTBM, SD/SU) to the right screen'
 # Tern in panes of a throwaway Rex server, as rexdrive scenarios (guix's
@@ -237,6 +240,7 @@ echo '== bombadil'
 test/bombadil/run.sh "${BOMBADIL_SECS:-60}"
 test/bombadil/run.sh "${BOMBADIL_SECS:-60}" org
 test/bombadil/run.sh "${BOMBADIL_SECS:-60}" lsp
+test/bombadil/run.sh "${BOMBADIL_SECS:-60}" anchor
 
 echo '== parinfer-stable'
 if [ -n "${PARINFER_BB:-}" ]; then snabb "$PARINFER_BB" --root .
