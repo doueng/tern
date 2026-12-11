@@ -68,7 +68,7 @@
   (varv/redraw!)
   (varv/refresh!)
   (settle)
-  (varv/goto-line! varv/list-buf 1)
+  (varv/goto-line! varv/list-buf 0)
   (varv/follow-list!)
   (settle))
 

@@ -256,11 +256,12 @@
                   (str "   " (if-let [w (:latest rows)] (str w "'s transcript") "its Worker's transcript"))]))))
 
 (defn header-status
-  "varv's Inbox header without its list of keys, which g? shows: what needs
-  you, a paused Router, the processes on older code. The header is that
-  status, three spaces, then the keys (varv.super.pane/header)."
+  "varv's Inbox header as a quiet status for g?, the Inbox showing no header
+  line: what needs you, a paused Router, the processes on older code (a
+  restart is due). The header is \"varv inbox · \", that status, three spaces,
+  then the keys (varv.super.pane/header)."
   [header]
-  (str/trimr (first (str/split (str header) #"   " 2))))
+  (-> (first (str/split (str header) #"   " 2)) (str/replace #"^varv inbox( · )?" "") str/trim))
 
 (defn- place
   "Where the cursor is in a view drawn from SRC: the heading key above it
@@ -285,31 +286,31 @@
   (let [{:keys [selected lines folds] :as st} @inbox
         tl (if selected (thread-lines st selected) [])
         {vl :lines src :src} (v/fold-view tl folds)
-        before (when (= selected (:thread-shown st)) (place (:thread-lines st) (:thread-src st) (dec (cursor-line thread-buf))))]
+        before (when (= selected (:thread-shown st)) (place (:thread-lines st) (:thread-src st) (cursor-line thread-buf)))]
     (swap! inbox assoc :thread-lines tl :thread-src src :thread-view vl :thread-shown selected)
     (when (or (window-of thread-buf) (current? thread-buf))
-      (show! thread-buf (str/join "\n" (cons (str (or selected "")) vl)) "org" :wrap true :glass true)
-      (goto-line! thread-buf (inc (if before
-                                    (land tl src before)
-                                    (or (some (fn [[i l]] (when (re-find #"^\*\* a\d+" l) i)) (map-indexed vector vl)) 0)))))))
+      (show! thread-buf (str/join "\n" vl) "org" :wrap true :glass true)
+      (goto-line! thread-buf (if before
+                               (land tl src before)
+                               (or (some (fn [[i l]] (when (re-find #"^\*\* a\d+" l) i)) (map-indexed vector vl)) 0))))))
 
 (defn draw-list! []
-  (let [{:keys [sections header selected show-archived]} @inbox
+  (let [{:keys [sections selected show-archived]} @inbox
         w (or (some-> (window-of list-buf) :w) 60)
         {:keys [lines ids]} (v/list-lines (map #(assoc % :age (or (age (:updated-at %)) "")) (rows sections)) (max 30 (- w 2)) show-archived)]
-    (swap! inbox assoc :list-ids (vec (cons nil ids)))
-    (show! list-buf (str/join "\n" (cons (header-status header) lines)) "org" :glass true)
+    (swap! inbox assoc :list-ids (vec ids))
+    (show! list-buf (str/join "\n" lines) "org" :glass true)
     (when selected
-      (when-let [i (some (fn [[i id]] (when (= id selected) i)) (map-indexed vector (cons nil ids)))]
+      (when-let [i (some (fn [[i id]] (when (= id selected) i)) (map-indexed vector ids))]
         (when (not= i (cursor-line list-buf)) (goto-line! list-buf i))))))
 
 (defn draw-outline! []
-  (let [{:keys [lines folds header] :as st} @inbox
+  (let [{:keys [lines folds] :as st} @inbox
         {vl :lines src :src} (v/fold-view lines folds)
-        before (when (:outline-src st) (place (:outline-lines st) (:outline-src st) (dec (cursor-line outline-buf))))]
+        before (when (:outline-src st) (place (:outline-lines st) (:outline-src st) (cursor-line outline-buf)))]
     (swap! inbox assoc :outline-lines lines :outline-src src :outline-view vl)
-    (show! outline-buf (str/join "\n" (cons (header-status header) vl)) "org" :wrap true :glass true)
-    (when before (goto-line! outline-buf (inc (land lines src before))))))
+    (show! outline-buf (str/join "\n" vl) "org" :wrap true :glass true)
+    (when before (goto-line! outline-buf (land lines src before)))))
 
 (defn badge! []
   (let [n (get-in @inbox [:sections :badge] 0)]
@@ -465,10 +466,10 @@
         st @inbox]
     (cond
       (= n list-buf) {:thread (let [id (get (:list-ids st) l)] (when (string? id) id)) :row (get (:list-ids st) l)}
-      (= n thread-buf) (let [i (get (:thread-src st) (dec l))
+      (= n thread-buf) (let [i (get (:thread-src st) l)
                              tl (:thread-lines st)]
                          {:thread (:selected st) :ask (when i (v/ask-at tl i)) :line (when i (get tl i)) :key (when i (v/key-at tl i))})
-      (= n outline-buf) (let [i (get (:outline-src st) (dec l))
+      (= n outline-buf) (let [i (get (:outline-src st) l)
                               ls (:lines st)]
                           {:thread (when i (v/thread-at ls i)) :ask (when i (v/ask-at ls i)) :line (when i (get ls i)) :key (when i (v/key-at ls i))})
       :else {:thread (some->> n (re-find #"T\d+"))})))
@@ -610,7 +611,7 @@
           (when (= :outline (:view @inbox))
             (let [st @inbox, src (:outline-src st)
                   h (some #(when (= target (:key %)) %) (v/outline (:lines st)))]
-              (goto-line! outline-buf (inc (or (some (fn [[vl s]] (when (= s (:line h)) vl)) (map-indexed vector src)) 0))))))
+              (goto-line! outline-buf (or (some (fn [[vl s]] (when (= s (:line h)) vl)) (map-indexed vector src)) 0)))))
       (t/message "no thread waits on you"))))
 
 (defcommand varv-inbox-next-waiting "Next thread waiting on you." [] (step-waiting! 1))
@@ -1368,7 +1369,7 @@
         (swap! inbox dissoc :jump)
         (when (seq vl)
           (when-let [w (window-of buf)] (tern.core/select-window! (:index w)))
-          (when i (goto-line! buf (inc i)))
+          (when i (goto-line! buf i))
           (tell-selection!))))))
 
 (defn goto!
@@ -1427,7 +1428,7 @@
    ["S-TAB" "varv-inbox-fold-all"] ["n" "varv-inbox-note"] ["q" "varv-inbox-quit"]])
 
 (def list-keys
-  ;; The list's header names 1-9, . and s, so they act on the selected thread's newest ask here too.
+  ;; g? names 1-9, . and s in the list, so they act on the selected thread's newest ask here too.
   [["." "varv-inbox-pick-recommended"] ["s" "varv-inbox-send"]
    ["j" "varv-threads-next"] ["k" "varv-threads-previous"] ["n" "varv-threads-next"] ["p" "varv-threads-previous"]
    ["<down>" "varv-threads-next"] ["<up>" "varv-threads-previous"]
@@ -1481,7 +1482,7 @@
   (let [n (:name (t/buffer))
         ks (cond (= n list-buf) list-keys (#{"*varv docs*" "*varv images*"} n) (get page-list-keys n)
                  (str/starts-with? n "*varv ") (if (contains? @transcripts n) transcript-keys inbox-keys) :else inbox-keys)]
-    (t/show-text! "*varv help*" (str/join "\n" (cons "varv keys   q closes"
+    (t/show-text! "*varv help*" (str/join "\n" (list* "varv keys   q closes" (str "status     " (header-status (:header @inbox)))
                                                     (for [[k c] (concat ks page-keys)] (format "%-10s %-28s %s" k c (first (str/split-lines (:doc (get @t/commands c) ""))))))))
     (glass!)))
 

@@ -38,7 +38,7 @@
           (recur (inc quiet) (inc n)))))))
 
 (defn buffer-lines [name]
-  (varv/in-window (varv/window-of name) #(vec (rest (str/split-lines (tern.core/text 0 (tern.core/buf-len)))))))
+  (varv/in-window (varv/window-of name) #(vec (str/split-lines (tern.core/text 0 (tern.core/buf-len))))))
 
 (defn shows-markdown-as-org [what ls cols]
   (let [body (remove #(re-find #"^\*" %) ls)]
@@ -83,7 +83,7 @@
 (let [w (varv/window-of varv/thread-buf)]
   (tern.core/select-window! (:index w))
   (let [i (first (keep-indexed #(when (str/starts-with? %2 "*** Speed") %1) thread))]
-    (varv/goto-line! varv/thread-buf (inc i)) ; line 0 is the header
+    (varv/goto-line! varv/thread-buf i)
     (t/run-command "varv-inbox-fold")
     (settle)
     (let [after (buffer-lines varv/thread-buf)]
@@ -99,7 +99,7 @@
 (let [ls (buffer-lines varv/thread-buf)
       i (first (keep-indexed #(when (str/includes? %2 "[[https://example.com/bench]") %1) ls))
       col (+ 4 (str/index-of (nth ls i) "][the bench]]"))]
-  (tern.core/set-cursor! (tern.core/pos (inc i) col))
+  (tern.core/set-cursor! (tern.core/pos i col))
   (check "the link under the cursor is its URL" (= {:url "https://example.com/bench"} (varv/thing-here)) (varv/thing-here)))
 
 ;; A narrower window wraps it again. (At 40 the table cannot fit: a

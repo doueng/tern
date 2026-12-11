@@ -494,9 +494,9 @@
 (defn varv-glass-check
   "varv's Inbox, the selected thread over the thread list, with a fake
   controller: neither window shows a mode line, ~ or a text cursor, the
-  empty cells are the terminal's background, and the list's first line
-  still says how many threads need you, as the mode line's badge did, but
-  not the keys."
+  empty cells are the terminal's background, and no header line shows:
+  neither a status nor the keys in the list, nor a line of only the
+  thread's id over the details (o7562, o7564). g? says the status."
   [tern]
   (let [d (tmpdir "tern-varv-glass.")
         [cfg home state] (map #(path d %) ["cfg" "home" "state"])]
@@ -513,19 +513,23 @@
       (try
         (wait-for #(str/includes? (shown scr) "T2") 8.0 [scr])
         (pump scr 0.3 2)
-        (check "varv: the Inbox shows the list" (str/includes? (shown scr) "2 need you") scr)
+        (check "varv: the Inbox shows the list" (str/includes? (shown scr) "second") scr)
         (check "varv: no mode line in either window" (not (re-find #"\*varv thread|\[RO\]" (shown scr))) scr)
         (check "varv: no ~ after the end" (zero? (tildes scr)) scr)
         (check "varv: no text cursor in the list; its line's colour marks the thread"
                (and (not (cursor-visible? scr)) (= "2c323c" (bg scr (first (cursor scr)) 30))) scr)
-        (check "varv: the headers say only the status, not the keys (g? lists them)"
-               (and (not (str/includes? (shown scr) "1-9 pick")) (not (str/includes? (shown scr) "RET open"))
-                    (str/includes? (shown scr) "varv inbox · 2 need you")) scr)
+        (check "varv: no header line, neither status nor keys (g? lists them)"
+               (not (re-find #"varv inbox|need you|1-9 pick|RET open" (shown scr))) scr)
+        (check "varv: no line of only the thread's id over its details"
+               (not-any? #(re-matches #"\s*T\d+\s*" %) (str/split-lines (shown scr))) scr)
         (check "varv: a heading's hidden stars are blanks, not stars that show on glass"
                (not (str/includes? (shown scr) "** Progress")) scr)
         (let [opaque (vec (remove #(nil? (bg scr % 59)) (range (rows scr))))]
           (check (str "varv: the empty cells show the terminal's background, but for the cursor's line (opaque rows: " opaque ")")
                  (= opaque [(first (cursor scr))]) scr))
+        (send! scr "g?")
+        (wait-for #(str/includes? (shown scr) "varv keys") 5.0 [scr])
+        (check "varv: g? says the status the header said" (str/includes? (shown scr) "status     2 need you") scr)
         (finally
           (close! scr)
           (fs/delete-tree d))))))
@@ -567,7 +571,7 @@
     (let [h 20
           scr (screen [(abs tern)] 60 h {"HOME" home "TERN_LEADER" "/dev/null" "XDG_RUNTIME_DIR" d "XDG_CONFIG_HOME" cfg
                                          "XDG_STATE_HOME" state "TERN_VARV" "inbox" "TERN_VARV_PANES" "0"} d)
-          split (fn [g] (some (fn [y] (when (str/includes? (apply str (get-in g [:cells y])) "1 needs you") y)) (range h)))
+          split (fn [g] (last (filter #(str/includes? (apply str (get-in g [:cells %])) "first") (range h)))) ; the list's top row, T1's
           blank? (fn [g] (every? (fn [row] (str/blank? (apply str row))) (:cells g)))]
       (try
         (wait-for #(str/includes? (shown scr) "T2") 8.0 [scr])
