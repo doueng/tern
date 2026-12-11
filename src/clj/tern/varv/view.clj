@@ -366,5 +366,4 @@
   (str "Workers  "
        (str/join " · " (for [{wid :id :keys [state started-at]} (workers-in-order workers)]
                           (str/join " " (remove nil? [(if (= id wid) (str "[" wid "]") wid)
-                                                      (some-> state name) (day started-at)]))))
-       "   [w ]w previous, next Worker"))
+                                                      (some-> state name) (day started-at)]))))))

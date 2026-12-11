@@ -186,11 +186,13 @@ snabb test/scroll_frames.clj rel/tern
 
 echo '== clipboard (y and d copy, p reads it, a bracketed paste (Cmd+V) is p; a fake wl-copy and wl-paste)'
 snabb test/screen.clj clipboard rel/tern
-echo '== popup wrap (Cmd+I: a long message wraps within the window, again on resize, j by visual row, and sends unchanged)'
+echo '== popup wrap (Cmd+I: glass like the Inbox, keeping its cursor; a long message wraps within the window, again on resize, j by visual row, and sends unchanged)'
 snabb test/screen.clj popup rel/tern
 echo '== glass (T426: :setlocal nostatus noeob glass takes the mode line and ~ away and writes plain cells with the terminal'\''s background; varv'\''s Inbox panes use them)'
 snabb test/screen.clj glass rel/tern
 snabb test/screen.clj varv-glass rel/tern
+echo '== varv pages (T426: RET from the Inbox shows the Worker'\''s page and its box in the same two panes, one frame, the split kept; q back the same; glass, no echo line, errors still shown)'
+snabb test/screen.clj varv-pages rel/tern
 
 echo '== Rex pane: the wrap walk (goldens in test/rex/golden), Ctrl+j and Ctrl+k move focus, not Enter, the file tree (SPC e, rename, delete to the Trash, open), and k and j typed fast, scrolled by the Rex emulator (DECSTBM, SD/SU) to the right screen'
 # Tern in panes of a throwaway Rex server, as rexdrive scenarios (guix's

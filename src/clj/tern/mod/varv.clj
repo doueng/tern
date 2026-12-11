@@ -13,7 +13,7 @@
             [tern.control :as control]
             [tern.pair :as pair]))
 
-(declare transcript-keys! open-worker! draw-list! refresh! compose! goto! select! jump! tell-selection! redraw! other-pane!)
+(declare transcript-keys! open-worker! draw-list! refresh! compose! composer! compose-buf goto! select! jump! tell-selection! redraw! other-pane!)
 
 ;;; varv's code, loaded from its checkout the first time it is needed.
 
@@ -97,14 +97,26 @@
     (tern.core/select-window! (:index w))
     (try (f) (finally (tern.core/select-window! back)))))
 
+(def glass-style
+  "varv's look, on every surface (T426): no mode line and no ~ after the end
+  (a page's first line says what the mode line did), see-through where
+  nothing is drawn, and no echo line, the command line showing only errors
+  and the : line. One setting, so the Inbox, its pages, their input box and
+  the Cmd+I popup look alike."
+  "nostatus noeob glass noecho")
+
+(defn glass!
+  "This buffer in glass-style. A pane you read has no cursor, the cursor line
+  marking the place; a box you type in, :cursor true, keeps it."
+  [& {:keys [cursor]}]
+  (t/ex! (str "setlocal " glass-style (if cursor " cursor" " nocursor"))))
+
 (defn show!
   "Buffer NAME with TEXT, read-only, in language LANG: redrawn in place when
   a window shows it, else shown in this window. With :wrap, a new buffer
   soft-wraps its lines at the window's edge on word boundaries, so
   long text fits the window and wraps again when it resizes. With :glass,
-  it is a pane of the Inbox: no mode line and no ~ after its end (its first
-  line says what the mode line did), see-through where nothing is drawn,
-  and no cursor, the cursor line marking the place (T426)."
+  a new buffer is in varv's glass-style, with no cursor."
   [name text lang & {:keys [wrap glass]}]
   (if-let [h (handle-of name)]
     (tern.core/set-text! h text)
@@ -112,7 +124,7 @@
         (tern.core/readonly! true)
         (tern.core/set-lang! lang)
         (when wrap (t/wrap! true :local))
-        (when glass (t/ex! "setlocal nostatus noeob glass nocursor"))))
+        (when glass (glass!))))
   (handle-of name))
 
 (defn display!
@@ -496,18 +508,41 @@
 
 ;;; Views.
 
+(defn- stacked
+  "The view's two windows, [top bottom], one over the other: nil when the
+  layout is another."
+  []
+  (let [ws (tern.core/windows)]
+    (when (= 2 (count ws))
+      (let [[a b] (sort-by :y ws)]
+        (when (and (= (:x a) (:x b)) (= (:w a) (:w b))) [a b])))))
+
+(defn two-panes!
+  "The view as two panes, buffer TOP over buffer BOTTOM (both exist). The
+  Inbox and the pages under it share the two windows: when they are there,
+  each only changes what it shows, so going from the Inbox to a page and
+  back moves no split and redraws in one frame (o7507). Else the layout is
+  made, the bottom list-rows high whatever the screen's size (with a pair,
+  the bottom pane's). The bottom pane is current after."
+  [top bottom]
+  (if-let [[a b] (stacked)]
+    (do (tern.core/select-window! (:index a))
+        (display! top)
+        (tern.core/select-window! (:index b))
+        (display! bottom))
+    (do (t/ex! "only")
+        (display! top)
+        ;; split-below! puts the new window under, and it is current.
+        (tern.core/split-below! (:list-rows @config))
+        (display! bottom))))
+
 (defn layout-split!
-  "The selected thread on top, and the thread list under it, list-rows high
-  whatever the screen's size (with a pair, the bottom pane's); the list is
+  "The selected thread on top, and the thread list under it, which is
   current."
   []
-  (t/ex! "only")
-  (show! thread-buf "" "org" :wrap true :glass true)
-  (display! thread-buf)
-  ;; split-below! puts the new window under, and it is current: the list.
-  (tern.core/split-below! (:list-rows @config))
-  (show! list-buf "" "org" :glass true)
-  (display! list-buf))
+  (when-not (handle-of thread-buf) (show! thread-buf "" "org" :wrap true :glass true))
+  (when-not (handle-of list-buf) (show! list-buf "" "org" :glass true))
+  (two-panes! thread-buf list-buf))
 
 (defcommand varv-inbox "varv's Inbox: the selected thread over the thread list (gv: one outline)." []
   (listen!)
@@ -527,6 +562,8 @@
   (swap! config assoc :list-rows n)
   (when (and (= :split (:view @inbox)) (window-of list-buf))
     (let [in-list (current? list-buf)]
+      ;; A new height: the panes are made again.
+      (t/ex! "only")
       (layout-split!)
       (redraw!)
       (when-not in-list (other-pane!)))))
@@ -804,10 +841,10 @@
   a result."
   [name]
   (let [{:keys [msgs open title workers worker]} (get @transcripts name)
-        head (cond-> [(str title "   i or C-n write  TAB result  RET open path  gr reload  q close")]
+        head (cond-> [(str title)]
                (seq workers) (conj (v/workers-line workers worker)))
         {:keys [lines images commands]} (render-messages name msgs open (count head))
-        h (show! name (str/join "\n" (concat head lines)) "org")]
+        h (show! name (str/join "\n" (concat head lines)) "org" :glass true)]
     (swap! transcripts update name assoc :line-count (+ (count head) (count lines)) :images images)
     (tern.core/set-images! h (vec images))
     (send-images! commands)
@@ -856,15 +893,27 @@
                                    :open #{} :target target :title label :workers workers :worker worker})
     (transcript-keys! name)
     (draw-transcript! name)
-    (t/ex! "only")
-    (tern.core/show-buffer! (handle-of name))
+    ;; The page over its input box, as a chat's (i, a or C-n go there), in
+    ;; the Inbox's two panes: the thread becomes the page and the list the
+    ;; box, in one frame, the split where it was.
+    (composer! {:kind :say :to target})
+    (two-panes! name compose-buf)
+    (tern.core/select-window! (:index (window-of name)))
     ;; At the end, so it follows what comes (append! keeps a window there
     ;; at the end, and leaves one scrolled up where it is).
     (tern.core/set-cursor! (tern.core/buf-len))
-    ;; The input box under it, as a chat's; i, a or C-n go there.
-    (compose! {:kind :say :to target} {:focus false})
     (t/every! ::tail 500 tail-all!)
     name))
+
+(defcommand varv-transcript-quit "Back from this page (q): to the Inbox in the same two panes, as it was; else close the page." []
+  (let [name (:name (t/buffer))
+        h (handle-of name)
+        split? (and (= :split (:view @inbox)) (handle-of thread-buf) (handle-of list-buf))]
+    (cond split? (two-panes! thread-buf list-buf)
+          (handle-of outline-buf) (do (t/ex! "only") (display! outline-buf)))
+    (when (or split? (handle-of outline-buf)) (redraw!))
+    (swap! transcripts dissoc name)
+    (tern.core/kill-buffer! h)))
 
 (defcommand varv-router "The Router's conversation; what you write goes to the Router." []
   (open-transcript! "router" "Router" :router))
@@ -942,11 +991,24 @@
 ;;;; C-n sends.
 
 (def compose-buf "*varv write*")
-(def compose-rows "The composer's height, its mode line included." 6)
+(def compose-rows "The composer's height under the Inbox's thread, in rows." 6)
 (defonce composing (atom nil))
 
 (defn- same-target? [a b]
   (= (select-keys a [:kind :to :thread :ask]) (select-keys b [:kind :to :thread :ask])))
+
+(defn composer!
+  "The box for TARGET in this window, in glass-style with its cursor: what it
+  holds stays while the target does, unless TARGET has :text."
+  [{:keys [text] :as target}]
+  (let [keep? (and (nil? text) (handle-of compose-buf) (same-target? target @composing))]
+    (reset! composing target)
+    (if keep?
+      (tern.core/show-buffer! (handle-of compose-buf))
+      (tern.core/scratch! compose-buf (or text "")))
+    (tern.core/readonly! false)
+    (tern.core/set-lang! "markdown")
+    (glass! :cursor true)))
 
 (defn compose!
   "Write to TARGET: {:kind :say} to the Router or a thread's Worker,
@@ -958,17 +1020,11 @@
   ;; From the list, the box opens under the selected thread, so the list keeps its rows.
   (when-let [w (and (current? list-buf) (not (window-of compose-buf)) (window-of thread-buf))]
     (tern.core/select-window! (:index w)))
-  (let [keep? (and (nil? text) (handle-of compose-buf) (same-target? target @composing))
-        back (tern.core/window)]
-    (reset! composing target)
+  (let [back (tern.core/window)]
     (if-let [w (window-of compose-buf)]
       (tern.core/select-window! (:index w))
       (tern.core/split-below! compose-rows))
-    (if keep?
-      (tern.core/show-buffer! (handle-of compose-buf))
-      (tern.core/scratch! compose-buf (or text "")))
-    (tern.core/readonly! false)
-    (tern.core/set-lang! "markdown")
+    (composer! target)
     (if focus
       (do (tern.core/set-cursor! (tern.core/buf-len))
           (when-not (= :insert (tern.core/mode)) (t/keys! "A")))
@@ -1088,7 +1144,7 @@
   "The screenshot to send with the popup's words: TERN_VARV_POPUP_IMAGE, when the file is there."
   []
   (some-> (System/getenv "TERN_VARV_POPUP_IMAGE") not-empty (#(when (.exists (java.io.File. %)) %))))
-(def popup-box-rows "The box's height under a screenshot, its mode line included." 6)
+(def popup-box-rows "The box's height under a screenshot, in rows." 6)
 
 (defn- drop-shot!
   "Delete the popup's screenshot unless it was sent: it stays only where a
@@ -1111,13 +1167,13 @@
   [image [rows cols] send?]
   (let [[pw ph] (or (png-size image) [16 10])
         {:keys [ratio]} (image-config)
-        ;; The window: its rows less the heading and its mode line.
-        room (max 2 (- rows popup-box-rows 1 2))
+        ;; The window: its rows less the heading (it has no mode line).
+        room (max 2 (- rows popup-box-rows 1 1))
         width (max 4 (min (- cols 2) (long (/ room (* ratio (/ (double ph) (max 1 pw))))) 128))
         [icols irows] (v/image-size [pw ph] width ratio)
         id (v/image-id (str image " " (.lastModified (java.io.File. image)) " " icols "x" irows))
-        heading (fit (format "Screenshot %dx%d, sent with your words; ESC deletes it" pw ph) (max 1 (dec cols)))
-        h (show! popup-shot-buf (str/join "\n" (cons heading (v/image-lines icols irows))) "markdown")]
+        heading (fit (format "Screenshot %dx%d, sent with your words" pw ph) (max 1 (dec cols)))
+        h (show! popup-shot-buf (str/join "\n" (cons heading (v/image-lines icols irows))) "markdown" :glass true)]
     (tern.core/set-images! h (vec (for [r (range irows)] [(inc r) id r])))
     (when send? (send-images! [[id (v/image-command image id icols irows)]]))))
 
@@ -1232,6 +1288,8 @@
     (tern.core/scratch! popup-buf draft)
     (tern.core/readonly! false)
     (tern.core/set-lang! "markdown")
+    ;; The Inbox's glass, with a cursor, as it is for typing.
+    (glass! :cursor true)
     ;; Long lines wrap at the window's edge, on screen only: the text sent
     ;; keeps its own line breaks, and j and k move by visual row.
     (t/wrap! true :local)
@@ -1256,10 +1314,10 @@
   (async! #(do (load-varv!) (require 'varv.docs) ((requiring-resolve 'varv.docs/listing) ((requiring-resolve 'varv.docs/roots))))
           (fn [ds]
             (reset! docs (vec ds))
-            (show! "*varv docs*" (str/join "\n" (cons "varv docs   RET opens in Chrome  y copies the path  gr reload  q close"
+            (show! "*varv docs*" (str/join "\n" (cons "varv docs"
                                                      (for [{:keys [title description path thread]} ds]
                                                        (str "* " (when thread (str thread " ")) title "\n  " description "\n  " path))))
-                   "org"))))
+                   "org" :glass true))))
 
 (defn image-dirs [] [(expand-home (or (System/getenv "VARV_IMAGE_DIR") "~/Pictures/varv-images"))])
 
@@ -1282,7 +1340,7 @@
                                        [""])))
                            (batches)))
         {:keys [lines images commands]} (with-images lines 1)
-        h (show! "*varv images*" (str/join "\n" (cons "varv images   RET opens the path  gr reload  q close" lines)) "org")]
+        h (show! "*varv images*" (str/join "\n" (cons "varv images" lines)) "org" :glass true)]
     (tern.core/set-images! h (vec images))
     (send-images! commands)))
 
@@ -1385,7 +1443,7 @@
   [["i" "varv-write"] ["a" "varv-write"] ["C-n" "varv-write"] ["TAB" "varv-transcript-fold"]
    ["RET" "varv-open-at-point"] ["g r" "varv-transcript-reload"] ["g x" "varv-open-at-point"]
    ["[ w" "varv-transcript-previous-worker"] ["] w" "varv-transcript-next-worker"]
-   ["<paste>" "varv-write-paste"]])
+   ["<paste>" "varv-write-paste"] ["q" "varv-transcript-quit"] ["g ?" "varv-inbox-help"]])
 
 (defn- page-window
   "The window M-j and M-k page: from the composer, the view above it; from
@@ -1410,15 +1468,22 @@
 (defcommand varv-page-up "Page the view up (M-k), from the composer or the thread list too, as the Emacs composer's M-k." []
   (page! -1))
 
+(def page-list-keys
+  "Docs' and images' keys, which g? lists (q closes, as any *special* buffer)."
+  {"*varv docs*" [["RET" "varv-open-at-point"] ["g r" "varv-docs"] ["g ?" "varv-inbox-help"]]
+   "*varv images*" [["RET" "varv-open-at-point"] ["g r" "varv-images"] ["g ?" "varv-inbox-help"]]})
+
 (def page-keys
   "In every varv buffer, normal state and insert, as in the Emacs composer."
   [["M-j" "varv-page-down"] ["M-k" "varv-page-up"]])
 
 (defcommand varv-inbox-help "The varv keys of this buffer." []
   (let [n (:name (t/buffer))
-        ks (cond (= n list-buf) list-keys (str/starts-with? n "*varv ") (if (contains? @transcripts n) transcript-keys inbox-keys) :else inbox-keys)]
+        ks (cond (= n list-buf) list-keys (#{"*varv docs*" "*varv images*"} n) (get page-list-keys n)
+                 (str/starts-with? n "*varv ") (if (contains? @transcripts n) transcript-keys inbox-keys) :else inbox-keys)]
     (t/show-text! "*varv help*" (str/join "\n" (cons "varv keys   q closes"
-                                                    (for [[k c] (concat ks page-keys)] (format "%-10s %-28s %s" k c (first (str/split-lines (:doc (get @t/commands c) "")))))))))) 
+                                                    (for [[k c] (concat ks page-keys)] (format "%-10s %-28s %s" k c (first (str/split-lines (:doc (get @t/commands c) ""))))))))
+    (glass!)))
 
 (defcommand varv-inbox-quit "Close the Inbox's views." []
   (doseq [n [list-buf thread-buf outline-buf]] (when-let [h (handle-of n)] (tern.core/kill-buffer! h)))
@@ -1437,10 +1502,7 @@
   (doseq [[k c] list-keys] (t/bind! [:buffer list-buf] k c))
   (doseq [[k c] [["C-n" "varv-compose-send"] ["C-c C-c" "varv-compose-keep"] ["C-c C-k" "varv-compose-discard"]]]
     (t/bind! [:buffer compose-buf] k c))
-  (t/bind! [:buffer "*varv docs*"] "RET" "varv-open-at-point")
-  (t/bind! [:buffer "*varv docs*"] "g r" "varv-docs")
-  (t/bind! [:buffer "*varv images*"] "RET" "varv-open-at-point")
-  (t/bind! [:buffer "*varv images*"] "g r" "varv-images")
+  (doseq [[b ks] page-list-keys, [k c] ks] (t/bind! [:buffer b] k c))
   (t/bind! [:normal] "SPC i" "varv-inbox" "varv inbox")
   (t/group! "SPC o b" "varv")
   (doseq [[k c l] [["SPC o b i" "varv-inbox" "Inbox"] ["SPC o b r" "varv-router" "Router"] ["SPC o b s" "varv-say" "Say to the Router"]
@@ -1455,19 +1517,14 @@
 ;;; the input box, shows in a Rex pane of its own under this one
 ;;; (tern.pair), which segel stacks with a gap, each pane its own glass.
 
-(def ^:private input-max-lines "The input box grows to this many lines as you type." 10)
-
 (defn pane-rows
-  "The rows the bottom pane wants for what shows now, its mode line and
-  the command line included: the input box under a transcript, one more
-  than its lines (at least 3, at most input-max-lines more), the thread
-  list list-rows and the command line; nil for a view of one window."
+  "The rows the bottom pane wants for what shows now, the command line
+  included: list-rows and the command line under both the Inbox's thread
+  list and a page's input box, so going between them moves no split
+  (o7507); nil for a view of one window."
   []
-  (cond (and (window-of compose-buf) (chat?))
-        (let [n (in-window (window-of compose-buf) #(count (str/split-lines (str (tern.core/text 0 (tern.core/buf-len)) " "))))]
-          (+ 2 (max 1 (min input-max-lines n))))
-        (and (window-of list-buf) (window-of thread-buf)) (inc (:list-rows @config))
-        :else nil))
+  (when (or (and (window-of compose-buf) (chat?)) (and (window-of list-buf) (window-of thread-buf)))
+    (inc (:list-rows @config))))
 
 (defn sync-pane!
   "The bottom pane as the view wants it: made, sized, or closed. Only in

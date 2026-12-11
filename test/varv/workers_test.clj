@@ -79,7 +79,7 @@
 (settle)
 (check "Enter opens the latest Worker, W12" (shows "W12") [(buf) (clip (text) 300)])
 (check "the header lists the Workers in order, W12 marked"
-       (re-find #"Workers  W3 done \w+ \d+ · W5 cancelled · W9 done \w+ \d+ · \[W12\] done \w+ \d+   \[w \]w" (second (str/split-lines (text))))
+       (re-find #"Workers  W3 done \w+ \d+ · W5 cancelled · W9 done \w+ \d+ · \[W12\] done \w+ \d+$" (second (str/split-lines (text))))
        (second (str/split-lines (text))))
 
 ;; [w walks back to the first, ]w forward to the latest; each replaces the last.

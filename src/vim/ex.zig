@@ -930,7 +930,7 @@ fn set(v: *Vim, arg: []const u8) !void {
     }
 }
 
-/// :setlocal: number, relativenumber, wrap, status, eob, glass and cursor for this buffer only (name<
+/// :setlocal: number, relativenumber, wrap, status, eob, glass, cursor and echo for this buffer only (name<
 /// returns it to the global value); other options are global, as :set.
 fn setlocal(v: *Vim, arg: []const u8) !void {
     const s = v.ed.curSlot();
@@ -955,11 +955,11 @@ fn setlocal(v: *Vim, arg: []const u8) !void {
             mode = .toggle;
             name = name[3..];
         }
-        const ptr: *?bool = if (eqAny(name, &.{ "number", "nu" })) &s.number else if (eqAny(name, &.{ "relativenumber", "rnu" })) &s.relativenumber else if (eqAny(name, &.{"wrap"})) &s.wrap else if (eqAny(name, &.{"status"})) &s.status else if (eqAny(name, &.{"eob"})) &s.eob else if (eqAny(name, &.{"glass"})) &s.glass else if (eqAny(name, &.{"cursor"})) &s.cursor else {
+        const ptr: *?bool = if (eqAny(name, &.{ "number", "nu" })) &s.number else if (eqAny(name, &.{ "relativenumber", "rnu" })) &s.relativenumber else if (eqAny(name, &.{"wrap"})) &s.wrap else if (eqAny(name, &.{"status"})) &s.status else if (eqAny(name, &.{"eob"})) &s.eob else if (eqAny(name, &.{"glass"})) &s.glass else if (eqAny(name, &.{"cursor"})) &s.cursor else if (eqAny(name, &.{"echo"})) &s.echo else {
             try set(v, tok);
             continue;
         };
-        const now = if (ptr == &s.number) v.ed.numbers(s).number else if (ptr == &s.wrap) v.ed.wraps(s) else if (ptr == &s.status) v.ed.local(s, "status") else if (ptr == &s.eob) v.ed.local(s, "eob") else if (ptr == &s.glass) v.ed.local(s, "glass") else if (ptr == &s.cursor) v.ed.local(s, "cursor") else v.ed.numbers(s).relative;
+        const now = if (ptr == &s.number) v.ed.numbers(s).number else if (ptr == &s.wrap) v.ed.wraps(s) else if (ptr == &s.status) v.ed.local(s, "status") else if (ptr == &s.eob) v.ed.local(s, "eob") else if (ptr == &s.glass) v.ed.local(s, "glass") else if (ptr == &s.cursor) v.ed.local(s, "cursor") else if (ptr == &s.echo) v.ed.local(s, "echo") else v.ed.numbers(s).relative;
         switch (mode) {
             .on => ptr.* = true,
             .off => ptr.* = false,
@@ -983,7 +983,7 @@ fn boolOpt(o: *ed_mod.Options, name: []const u8) ?*bool {
         .{ "list", "list", "list" },          .{ "parinfer", "pi", "parinfer" },              .{ "clipboard", "cb", "clipboard" },
         .{ "wrapscan", "ws", "wrapscan" },    .{ "signcolumn", "scl", "signcolumn" },         .{ "wrap", "wrap", "wrap" },
         .{ "status", "status", "status" },      .{ "eob", "eob", "eob" },                         .{ "glass", "glass", "glass" },
-        .{ "cursor", "cursor", "cursor" },
+        .{ "cursor", "cursor", "cursor" },  .{ "echo", "echo", "echo" },
     };
     inline for (map) |m| {
         if (std.mem.eql(u8, name, m[0]) or std.mem.eql(u8, name, m[1])) return &@field(o, m[2]);

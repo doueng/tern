@@ -67,6 +67,11 @@ pub const BufSlot = struct {
     lex_valid: u64 = 0,
     lex_edits: u64 = std.math.maxInt(u64),
     last_cursor: u64 = 0,
+    /// The first line, and with wrap the byte offset in it, of the window
+    /// that last showed this buffer: shown again, it scrolls back to them,
+    /// so a view swapped out and back (varv's Inbox, T426) has not moved.
+    last_top: u64 = 0,
+    last_skip: u64 = 0,
     /// Lines drawn as part of a picture: their Kitty placeholder cells
     /// (U+10EEEE) get the image id as colour and row diacritics.
     images: std.ArrayList(ImageMark) = .empty,
@@ -81,12 +86,13 @@ pub const BufSlot = struct {
     /// This buffer's own soft wrap (:setlocal wrap, SPC t w); null follows
     /// the global option.
     wrap: ?bool = null,
-    /// This buffer's own status, eob, glass and cursor (Options); null
+    /// This buffer's own status, eob, glass, cursor and echo (Options); null
     /// follows the global option.
     status: ?bool = null,
     eob: ?bool = null,
     glass: ?bool = null,
     cursor: ?bool = null,
+    echo: ?bool = null,
 };
 
 /// The line numbers a buffer shows: its own setting, else the global one.
@@ -199,6 +205,10 @@ pub const Options = struct {
     /// list read with j and k (varv's Inbox), the cursor line alone marks
     /// the place.
     cursor: bool = true,
+    /// The command line shows messages. Off, while this buffer is current
+    /// it shows only errors and the : line being typed, so a varv surface
+    /// has no echo line, yet a failure still shows (T426).
+    echo: bool = true,
 };
 
 pub const Popup = struct {
@@ -301,6 +311,8 @@ pub const Editor = struct {
         s.diags.clearRetainingCapacity();
         s.gutter.clearRetainingCapacity();
         s.last_cursor = 0;
+        s.last_top = 0;
+        s.last_skip = 0;
         s.number = null;
         s.relativenumber = null;
         s.wrap = null;
@@ -308,6 +320,7 @@ pub const Editor = struct {
         s.eob = null;
         s.glass = null;
         s.cursor = null;
+        s.echo = null;
         return .{ .slot = i, .gen = s.gen };
     }
 
@@ -411,7 +424,7 @@ pub const Editor = struct {
         return s.wrap orelse ed.opts.wrap;
     }
 
-    /// A buffer-local option (status, eob, glass, cursor): the buffer's own value,
+    /// A buffer-local option (status, eob, glass, cursor, echo): the buffer's own value,
     /// else the global one.
     pub fn local(ed: *const Editor, s: *const BufSlot, comptime name: []const u8) bool {
         return @field(s, name) orelse @field(ed.opts, name);
@@ -527,12 +540,18 @@ pub const Editor = struct {
     pub fn show(ed: *Editor, h: Handle) void {
         const w = ed.win();
         if (w.buf.int() == h.int()) return;
-        if (ed.slot(w.buf)) |s| s.last_cursor = w.cursor;
+        if (ed.slot(w.buf)) |s| {
+            s.last_cursor = w.cursor;
+            s.last_top = w.top;
+            s.last_skip = if (w.skip_line == w.top) w.top_skip else 0;
+        }
         w.alt_buf = w.buf;
         w.buf = h;
         const s = ed.slot(h).?;
         w.cursor = @min(s.last_cursor, s.buf.?.len());
-        w.top = 0;
+        w.top = @min(s.last_top, text.lastLine(s.buf.?));
+        w.skip_line = w.top;
+        w.top_skip = if (w.top == s.last_top and s.last_skip < text.lineLen(s.buf.?, w.top)) s.last_skip else 0;
         w.left = 0;
         w.curswant = 0;
     }

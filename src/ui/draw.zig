@@ -751,6 +751,8 @@ fn drawBottom(ed: *Editor, v: *Vim) ?u16 {
         c += @intCast(@min(std.unicode.utf8CountCodepoints(before) catch before.len, cols));
         return c;
     }
+    // noecho (a varv surface): errors only, no echo line of routine messages.
+    if (!ed.msg_error and !ed.local(ed.curSlot(), "echo")) return null;
     const m = ed.msg[0..ed.msg_len];
     _ = str(y, 0, cols, m, face(if (ed.msg_error) .err else .message), face(.bg), false);
     return null;

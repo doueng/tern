@@ -56,7 +56,11 @@
                     (= 49 (args k)) (recur (assoc st :cur-bg nil) (inc k))
                     :else (recur st (inc k)))))
       ;; DECTCEM: whether the cursor shows.
-      ("h" "l") (if (= p "?25") (assoc st :cursor-visible (= f "h")) st)
+      ;; With :frames (a vector), each completed synchronized frame (DEC
+      ;; 2026's end) is kept, so a test can see every frame of a change.
+      ("h" "l") (cond (= p "?25") (assoc st :cursor-visible (= f "h"))
+                      (and (= p "?2026") (= f "l") (:frames st)) (update st :frames conj (select-keys st [:cells :fg :bg]))
+                      :else st)
       "J" (if (= 2 (first args)) (assoc st :cells (blank (:cols st) (:rows st) " ")) st)
       ;; DECSTBM: the band SU and SD scroll (Tern's one-line scrolls).
       "r" (assoc st
@@ -370,6 +374,8 @@
 (defn- words-of [rows]
   (vec (remove str/blank? (str/split (str/join " " (map #(str/join " " (remove str/blank? (str/split % #"\s+"))) rows)) #"\s+"))))
 
+(declare tildes)
+
 (defn popup-check
   "Cmd+I's popup (TERN_VARV=popup): a message longer than the window wraps
   on word boundaries within its width, wraps again when the window resizes,
@@ -392,12 +398,16 @@
           msg-words (vec (remove str/blank? (str/split msg #"\s+")))]
       (try
         (pump scr 0.15 5)
+        (check "popup: glass like the Inbox (T426): no ~, no mode line, no echo line, the terminal's background"
+               (and (zero? (tildes scr)) (every? #(str/blank? (text scr %)) (range 1 (rows scr)))
+                    (nil? (bg scr 5 20)) (nil? (bg scr (dec (rows scr)) 20))) scr)
         (send! scr (for [c (re-seq #"[\s\S]" msg)] (if (= c "\n") "\r" c)) 0.005)
         (let [rs (body)]
           (check "popup: the long line wraps onto rows within 40 columns" (and (>= (count rs) 5) (every? #(<= (count (str/trimr %)) 40) rs)) scr)
           (check "popup: wrapped rows break between words, losing none" (= (words-of rs) msg-words) scr))
         (send! scr ["\u001b" "gg" "jjj"])
         (pump scr 0.3)
+        (check "popup: it keeps its cursor, for typing" (cursor-visible? scr) scr)
         ;; Line 1 fills rows 0 to 3: three j stay in it, one visual row each.
         (check "popup: j moves by visual row within line 1" (= (cursor scr) [3 2]) scr)
         (send! scr ["kkk"])
@@ -494,8 +504,75 @@
           (close! scr)
           (fs/delete-tree d))))))
 
+(defn- grid [scr] (select-keys @scr [:cells :fg :bg]))
+
+(defn- frames-of
+  "Type KEYS and wait for WANT on the screen: every synchronized frame
+  Tern drew meanwhile."
+  [scr keys want]
+  (swap! scr assoc :frames [])
+  (send! scr keys)
+  (wait-for #(str/includes? (shown scr) want) 5.0 [scr])
+  (pump scr 0.3 1.5)
+  (let [fs (:frames @scr)] (swap! scr dissoc :frames) fs))
+
+(defn varv-pages-check
+  "varv's pages under the Inbox (T426, o7507): RET on a thread shows its
+  Worker's transcript where the thread was and the input box where the
+  list was, the split where it was, in one frame with no blank one between;
+  q goes back the same way. The page and the box are glass like the Inbox:
+  no mode line, no ~, no echo line, the box keeps its cursor, and an error
+  still shows on the bottom row."
+  [tern]
+  (let [d (tmpdir "tern-varv-pages.")
+        [cfg home state conv] (map #(path d %) ["cfg" "home" "state" "conv"])]
+    (doseq [x [(path cfg "tern") home state (path conv "super-W1")]] (fs/create-dirs x))
+    (spit (path conv "super-W1" "messages.jsonl")
+          "{\"role\":\"user\",\"content\":\"the brief\"}\n{\"role\":\"assistant\",\"content\":\"I am W1\"}\n")
+    (spit (path cfg "tern" "init.clj")
+          (str "(ns user.config (:require [tern.api :as t] [tern.mod.varv :as varv]))\n(t/reload-on-save! false)\n"
+               "(load-file \"" (abs "src/clj/tern/mod/varv.clj") "\")\n(t/modules! :varv)\n"
+               "(alter-var-root #'varv/listen! (constantly (fn [])))\n"
+               "(alter-var-root #'varv/conversations-dir (constantly (fn [] \"" conv "\")))\n"
+               "(alter-var-root #'varv/pane (let [real varv/pane] (constantly (fn [s] (if (= 'read! s) (fn [& _]) (real s))))))\n"
+               "(alter-var-root #'varv/fetch-progress (constantly (fn [_] [])))\n"
+               "(alter-var-root #'varv/fetch (constantly (fn [] {:sections {:badge 1 :sections [{:section :you :threads [{:id \"T1\" :title \"first\"} {:id \"T2\" :title \"second\"}]}]} :header \"varv inbox · 1 needs you\" :lines []})))\n"
+               "(alter-var-root #'varv/call! (constantly (fn [{:keys [command]}] (case command :thread {:id \"T1\" :workers [{:id \"W1\" :state :working :conversation \"super-W1\" :started-at 1}]} nil))))\n"))
+    (let [h 20
+          scr (screen [(abs tern)] 60 h {"HOME" home "TERN_LEADER" "/dev/null" "XDG_RUNTIME_DIR" d "XDG_CONFIG_HOME" cfg
+                                         "XDG_STATE_HOME" state "TERN_VARV" "inbox" "TERN_VARV_PANES" "0"} d)
+          split (fn [g] (some (fn [y] (when (str/includes? (apply str (get-in g [:cells y])) "1 needs you") y)) (range h)))
+          blank? (fn [g] (every? (fn [row] (str/blank? (apply str row))) (:cells g)))]
+      (try
+        (wait-for #(str/includes? (shown scr) "T2") 8.0 [scr])
+        (pump scr 0.3 2)
+        (let [inbox (grid scr)
+              list-top (split inbox)
+              open (frames-of scr "\r" "I am W1")
+              page (grid scr)]
+          (check "pages: RET draws the page in one frame, none blank, the page where the thread was"
+                 (and (= 1 (count open)) (not-any? blank? open) (= (:cells (last open)) (:cells page))
+                      (str/includes? (text scr 0) "T1 W1")) scr)
+          (check "pages: no mode line, no ~ and no key hints on the page or its box"
+                 (and (zero? (tildes scr)) (not (re-find #"\*varv|\[RO\]|NORMAL|i or C-n|\[w \]w" (shown scr)))) scr)
+          (check "pages: the page and the box are glass" (and (nil? (bg scr 5 50)) (nil? (bg scr (+ list-top 3) 50)) (nil? (bg scr (dec h) 50))) scr)
+          (send! scr ["i" "\u001b"])
+          (check "pages: i goes to the box, where the list was, which keeps its cursor (a page has none); no echo line"
+                 (and (cursor-visible? scr) (>= (first (cursor scr)) list-top) (str/blank? (text scr (dec h)))) scr)
+          (send! scr "\u000b")
+          (check "pages: back on the page, no cursor" (not (cursor-visible? scr)) scr)
+          (send! scr ":nosuchcommand\r")
+          (check "pages: an error still shows on the bottom row" (str/includes? (text scr (dec h)) "nosuchcommand") scr)
+          (let [back (frames-of scr "q" "T2")]
+            (check "pages: q goes back to the Inbox in one frame, none blank, the split where it was"
+                   (and (= 1 (count back)) (not-any? blank? back) (= list-top (split (grid scr)))
+                        (= (take list-top (:cells inbox)) (take list-top (:cells (grid scr))))) scr)))
+        (finally
+          (close! scr)
+          (fs/delete-tree d))))))
+
 (when (= *file* (System/getProperty "babashka.file"))
   (let [[what tern] *command-line-args*]
     ((get {"wrap" wrap-org-check "reload" reload-check "clipboard" clipboard-check "popup" popup-check
-           "glass" glass-check "varv-glass" varv-glass-check} what) tern)
+           "glass" glass-check "varv-glass" varv-glass-check "varv-pages" varv-pages-check} what) tern)
     (System/exit (if (seq @fails) 1 0))))

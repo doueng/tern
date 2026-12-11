@@ -221,7 +221,7 @@
     (let [ws (conj ws {:id "W11" :state :queued} {:id "W8" :state :cancelled} {:id "W7" :state :done :conversation "c7"})]
       (is (= "W10" (:id (v/latest-worker {:workers ws}))) "a queued Worker has no transcript to open")
       (is (= "W7" (:id (v/worker-beside ws "W9" -1))) "[w passes over one cancelled before it ran"))
-    (is (re-find #"^Workers  W9 done · \[W10\] working \w+ \d+   \[w \]w" (v/workers-line ws "W10"))))
+    (is (re-find #"^Workers  W9 done · \[W10\] working \w+ \d+$" (v/workers-line ws "W10"))))
   (is (:pass? (tc/quick-check 200 workers-walk-property {:seed 409}))))
 
 (let [{:keys [fail error]} (run-tests 'view-test)]
