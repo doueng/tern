@@ -37,6 +37,17 @@ echo '== snabb only (snabb-only: no Python, no bb)'
 if command -v snabb-only >/dev/null; then snabb-only; else echo 'SKIPPED: no snabb-only on PATH'; fi
 # Tern's unnamed register is the Wayland clipboard: no test may touch yours.
 unset WAYLAND_DISPLAY
+# Nor your desktop (T382): the session bus is a dead end, so a notification a
+# test raises reaches no daemon, and window keys at Tern's edge do not fall
+# through to your keyleader. The guard fails the run if a daemon is reachable.
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$(mktemp -u -t tern-check-no-bus.XXXXXX)" TERN_KEYLEADER=
+unset SEGEL_SOCKET
+echo '== no desktop: no notification daemon on the session bus, no keyleader'
+if ! command -v dbus-send >/dev/null; then echo 'SKIPPED: no dbus-send on PATH'
+elif dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+     org.freedesktop.DBus.GetNameOwner string:org.freedesktop.Notifications >/dev/null 2>&1; then
+  echo 'FAIL: a notification daemon is reachable from the tests'; exit 1
+fi
 export TERN_ORG_FILES=${TERN_ORG_FILES:-} TERN_ORG_ALIGNED=${TERN_ORG_ALIGNED:-}
 snabb_dir=$(if [ -e deps/snabb ]; then echo deps/snabb; else echo "${SNABB_DIR:-../snabb}"; fi)
 if [ -n "${ZIG:-}" ]; then zig() { "$ZIG" "$@"; }

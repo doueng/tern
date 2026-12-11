@@ -181,6 +181,15 @@
         (tern.core/feed-keys (if (= mode :replace) "R" "i"))
         (tern.core/set-cursor! (min cursor (tern.core/buf-len)))))))
 
+(defn keyleader
+  "The desktop's keyleader, which Tern's window keys fall through to at its
+  edge: TERN_KEYLEADER, where empty turns it off (check.sh, so no test moves
+  your windows or raises a notification), else ~/.local/bin/keyleader; nil when
+  there is none."
+  []
+  (let [p (or (System/getenv "TERN_KEYLEADER") (str (System/getenv "HOME") "/.local/bin/keyleader"))]
+    (when (and (seq p) (.exists (java.io.File. ^String p))) p)))
+
 (defn navigate [dir]
   (let [before (tern.core/window)
         cmd ({"left" "h" "down" "j" "up" "k" "right" "l"} dir)
@@ -196,9 +205,8 @@
     (tern.core/feed-keys (str "<C-w>" cmd))
     (resume-insert!)
     (when (= before (tern.core/window))
-      (let [kl (str (System/getenv "HOME") "/.local/bin/keyleader")]
-        (when (.exists (java.io.File. kl))
-          (future (try (t/sh "/" kl "nav" dir "from Tern edge") (catch Throwable _ nil))))))
+      (when-let [kl (keyleader)]
+        (future (try (t/sh "/" kl "nav" dir "from Tern edge") (catch Throwable _ nil)))))
     n-before))
 
 (doseq [d ["left" "down" "up" "right"]]
@@ -338,7 +346,7 @@
         (t/bind! [:normal :visual] (str "SPC " (str/join " " keys))
                  (if (str/starts-with? cmd "keyleader-run:")
                    (let [ks (subs cmd 14)]
-                     #(future (t/sh "/" (str (System/getenv "HOME") "/.local/bin/keyleader") "run" ks)))
+                     #(when-let [kl (keyleader)] (future (t/sh "/" kl "run" ks))))
                    cmd)
                  label))
       (swap! t/watched assoc p (.lastModified (java.io.File. p))))))
