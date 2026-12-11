@@ -101,14 +101,18 @@
   "Buffer NAME with TEXT, read-only, in language LANG: redrawn in place when
   a window shows it, else shown in this window. With :wrap, a new buffer
   soft-wraps its lines at the window's edge on word boundaries, so
-  long text fits the window and wraps again when it resizes."
-  [name text lang & {:keys [wrap]}]
+  long text fits the window and wraps again when it resizes. With :glass,
+  it is a pane of the Inbox: no mode line and no ~ after its end (its first
+  line says what the mode line did), see-through where nothing is drawn,
+  and no cursor, the cursor line marking the place (T426)."
+  [name text lang & {:keys [wrap glass]}]
   (if-let [h (handle-of name)]
     (tern.core/set-text! h text)
     (do (tern.core/scratch! name text)
         (tern.core/readonly! true)
         (tern.core/set-lang! lang)
-        (when wrap (t/wrap! true :local))))
+        (when wrap (t/wrap! true :local))
+        (when glass (t/ex! "setlocal nostatus noeob glass nocursor"))))
   (handle-of name))
 
 (defn display!
@@ -138,8 +142,8 @@
 (def outline-buf "*varv inbox*")
 
 (defonce config
-  ;; :list-rows, the thread list's height under the selected thread, its mode
-  ;; line included; list-rows! sets it from init.clj. :panes, whether the
+  ;; :list-rows, the thread list's height under the selected thread (it has
+  ;; no mode line); list-rows! sets it from init.clj. :panes, whether the
   ;; views' bottom part (the list, the input box) shows in a pane of its own
   ;; under Rex (tern.pair, T415): TERN_VARV_PANES=0 or (panes! false) turns
   ;; that off.
@@ -237,10 +241,14 @@
                  ["** Progress"]
                  (let [p (get progress id)] (cond (nil? p) ["   …"] (empty? p) ["   nothing yet"] :else p))
                  ["** Worker"
-                  (str "   " (if-let [w (:latest rows)] (str w "'s transcript") "its Worker's transcript")
-                       "   RET opens it   J jjui")]))))
+                  (str "   " (if-let [w (:latest rows)] (str w "'s transcript") "its Worker's transcript"))]))))
 
-(def thread-header "1-9 pick  . recommended  i answer  n note  s/C-n send  r read  TAB fold  RET open  o list  ]t next waiting  J jjui  gv one buffer  g? help")
+(defn header-status
+  "varv's Inbox header without its list of keys, which g? shows: what needs
+  you, a paused Router, the processes on older code. The header is that
+  status, three spaces, then the keys (varv.super.pane/header)."
+  [header]
+  (str/trimr (first (str/split (str header) #"   " 2))))
 
 (defn- place
   "Where the cursor is in a view drawn from SRC: the heading key above it
@@ -268,7 +276,7 @@
         before (when (= selected (:thread-shown st)) (place (:thread-lines st) (:thread-src st) (dec (cursor-line thread-buf))))]
     (swap! inbox assoc :thread-lines tl :thread-src src :thread-view vl :thread-shown selected)
     (when (or (window-of thread-buf) (current? thread-buf))
-      (show! thread-buf (str/join "\n" (cons (str (or selected "") "   " thread-header) vl)) "org" :wrap true)
+      (show! thread-buf (str/join "\n" (cons (str (or selected "")) vl)) "org" :wrap true :glass true)
       (goto-line! thread-buf (inc (if before
                                     (land tl src before)
                                     (or (some (fn [[i l]] (when (re-find #"^\*\* a\d+" l) i)) (map-indexed vector vl)) 0)))))))
@@ -278,7 +286,7 @@
         w (or (some-> (window-of list-buf) :w) 60)
         {:keys [lines ids]} (v/list-lines (map #(assoc % :age (or (age (:updated-at %)) "")) (rows sections)) (max 30 (- w 2)) show-archived)]
     (swap! inbox assoc :list-ids (vec (cons nil ids)))
-    (show! list-buf (str/join "\n" (cons header lines)) "org")
+    (show! list-buf (str/join "\n" (cons (header-status header) lines)) "org" :glass true)
     (when selected
       (when-let [i (some (fn [[i id]] (when (= id selected) i)) (map-indexed vector (cons nil ids)))]
         (when (not= i (cursor-line list-buf)) (goto-line! list-buf i))))))
@@ -288,7 +296,7 @@
         {vl :lines src :src} (v/fold-view lines folds)
         before (when (:outline-src st) (place (:outline-lines st) (:outline-src st) (dec (cursor-line outline-buf))))]
     (swap! inbox assoc :outline-lines lines :outline-src src :outline-view vl)
-    (show! outline-buf (str/join "\n" (cons header vl)) "org" :wrap true)
+    (show! outline-buf (str/join "\n" (cons (header-status header) vl)) "org" :wrap true :glass true)
     (when before (goto-line! outline-buf (inc (land lines src before))))))
 
 (defn badge! []
@@ -494,23 +502,23 @@
   current."
   []
   (t/ex! "only")
-  (show! thread-buf "" "org" :wrap true)
+  (show! thread-buf "" "org" :wrap true :glass true)
   (display! thread-buf)
   ;; split-below! puts the new window under, and it is current: the list.
   (tern.core/split-below! (:list-rows @config))
-  (show! list-buf "" "org")
+  (show! list-buf "" "org" :glass true)
   (display! list-buf))
 
 (defcommand varv-inbox "varv's Inbox: the selected thread over the thread list (gv: one outline)." []
   (listen!)
   (if (= :split (:view @inbox))
     (layout-split!)
-    (do (t/ex! "only") (show! outline-buf "" "org" :wrap true) (display! outline-buf)))
+    (do (t/ex! "only") (show! outline-buf "" "org" :wrap true :glass true) (display! outline-buf)))
   (redraw!)
   (refresh!))
 
 (defn list-rows!
-  "The thread list's height in the Inbox, its mode line included: 10 by
+  "The thread list's height in the Inbox, in rows (it has no mode line): 10 by
   default, so about nine threads show and the selected one gets the rest.
   In init.clj, (tern.mod.varv/list-rows! 14). A shown Inbox lays out again."
   [n]

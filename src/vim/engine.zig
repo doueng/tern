@@ -620,7 +620,7 @@ pub const Vim = struct {
     fn jumpView(v: *Vim) jump.View {
         const w = v.ed.win();
         const skip = if (w.skip_line == w.top) w.top_skip else 0;
-        return .{ .top = w.top, .rows = w.h -| 1, .left = w.left, .cols = w.w -| v.ed.gutter(v.ed.curSlot()), .tabstop = v.ts(), .hidden = v.ed.hidden(w.buf), .wrap = v.ed.wraps(v.ed.curSlot()), .skip = skip };
+        return .{ .top = w.top, .rows = v.ed.textRows(w), .left = w.left, .cols = w.w -| v.ed.gutter(v.ed.curSlot()), .tabstop = v.ts(), .hidden = v.ed.hidden(w.buf), .wrap = v.ed.wraps(v.ed.curSlot()), .skip = skip };
     }
 
     fn jumpKey(v: *Vim, k: Key) !void {
@@ -765,7 +765,7 @@ pub const Vim = struct {
     fn zCommand(v: *Vim, k: Key) !void {
         const w = v.ed.win();
         const line = text.lineOf(v.buf(), v.cur());
-        const h: u64 = w.h -| 1;
+        const h: u64 = v.ed.textRows(w);
         switch (k) {
             'z', '.' => w.top = line -| (h / 2),
             't', keys.enter => w.top = line,
@@ -1003,7 +1003,7 @@ pub const Vim = struct {
             },
             'H', 'L', 'M' => {
                 const top = w.top;
-                const h: u64 = w.h -| 1;
+                const h: u64 = v.ed.textRows(w);
                 const bottom = @min(top + h -| 1, last);
                 const l = switch (k) {
                     'H' => @min(top + n - 1, bottom),
@@ -1972,7 +1972,7 @@ pub const Vim = struct {
     fn scroll(v: *Vim, k: Key, n: u64, has_count: bool) void {
         const w = v.ed.win();
         const b = v.buf();
-        const h: u64 = w.h -| 1;
+        const h: u64 = v.ed.textRows(w);
         const last = text.lastLine(b);
         var line = text.lineOf(b, v.cur());
         const half = if (has_count) n else @max(h / 2, 1);

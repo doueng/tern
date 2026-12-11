@@ -33,8 +33,8 @@
    (let [env (merge (into {} (System/getenv)) env)
          p (pty/spawn (into [(which (first cmd) env)] (rest cmd)) {:rows rows :cols cols :env env :dir cwd})]
      (atom {:p p :pid (:pid p) :cols cols :rows rows
-            :cells (blank cols rows " ") :fg (blank cols rows nil)
-            :y 0 :x 0 :cur-fg nil :pend ""}))))
+            :cells (blank cols rows " ") :fg (blank cols rows nil) :bg (blank cols rows nil)
+            :y 0 :x 0 :cur-fg nil :cur-bg nil :pend ""}))))
 
 (def ^:private csi-rx #"^\[([0-9;:?<=>]*)([ -/]*)([@-~])")
 
@@ -46,13 +46,17 @@
       "H" (assoc st
                  :y (dec (max (if (seq args) (args 0) 1) 1))
                  :x (dec (max (if (> (count args) 1) (args 1) 1) 1)))
-      "m" (let [st (if (or (empty? args) (and (= 0 (args 0)) (= 1 (count args)))) (assoc st :cur-fg nil) st)]
+      ;; A cell's colours: hex RGB, or nil for the terminal's default.
+      "m" (let [st (if (empty? args) (assoc st :cur-fg nil :cur-bg nil) st)]
             (loop [st st k 0]
               (cond (>= k (count args)) st
-                    (and (= 38 (args k)) (< (+ k 4) (count args)) (= 2 (args (inc k))))
-                    (recur (assoc st :cur-fg (apply format "%02x%02x%02x" (subvec args (+ k 2) (+ k 5)))) (+ k 5))
-                    (and (= 48 (args k)) (< (+ k 4) (count args))) (recur st (+ k 5))
+                    (= 0 (args k)) (recur (assoc st :cur-fg nil :cur-bg nil) (inc k))
+                    (and (#{38 48} (args k)) (< (+ k 4) (count args)) (= 2 (args (inc k))))
+                    (recur (assoc st (if (= 38 (args k)) :cur-fg :cur-bg) (apply format "%02x%02x%02x" (subvec args (+ k 2) (+ k 5)))) (+ k 5))
+                    (= 49 (args k)) (recur (assoc st :cur-bg nil) (inc k))
                     :else (recur st (inc k)))))
+      ;; DECTCEM: whether the cursor shows.
+      ("h" "l") (if (= p "?25") (assoc st :cursor-visible (= f "h")) st)
       "J" (if (= 2 (first args)) (assoc st :cells (blank (:cols st) (:rows st) " ")) st)
       ;; DECSTBM: the band SU and SD scroll (Tern's one-line scrolls).
       "r" (assoc st
@@ -68,7 +72,7 @@
                                             (conj (subvec band 1) row)
                                             (into [row] (pop band)))]
                                  (into (into (subvec grid 0 top) band) (subvec grid (inc bot)))))]
-                   (nth (iterate #(-> % (update :cells shift " ") (update :fg shift nil)) st) n))
+                   (nth (iterate #(-> % (update :cells shift " ") (update :fg shift nil) (update :bg shift nil)) st) n))
       st)))
 
 (defn- index-of [^String s ^String sub from] (let [i (.indexOf s sub (int from))] (if (neg? i) -1 i)))
@@ -116,7 +120,8 @@
                     (recur st (+ i w))
                     (recur (cond-> (update st :x inc)
                              (and (< y rows) (< x cols)) (-> (assoc-in [:cells y x] ch)
-                                                             (assoc-in [:fg y x] cur-fg)))
+                                                             (assoc-in [:fg y x] cur-fg)
+                                                             (assoc-in [:bg y x] (:cur-bg st))))
                            (+ i w))))))))))))
 
 (defn pump
@@ -144,9 +149,14 @@
    (pump scr)))
 
 (defn text [scr y] (apply str (get-in @scr [:cells y])))
+(defn bg
+  "Cell (y, x)'s background: hex RGB, or nil for the terminal's default."
+  [scr y x]
+  (get-in @scr [:bg y x]))
 (defn rows [scr] (:rows @scr))
 (defn pid [scr] (:pid @scr))
 (defn cursor [scr] [(:y @scr) (:x @scr)])
+(defn cursor-visible? [scr] (:cursor-visible @scr true))
 
 (defn dump [scr]
   (str/join "\n" (for [y (range (rows scr))] (format "%2d|%s|" y (text scr y)))))
@@ -159,7 +169,7 @@
 (defn resize!
   "TIOCSWINSZ on the pty sends Tern SIGWINCH, as a window resize does."
   [scr cols rows]
-  (swap! scr assoc :cols cols :rows rows :cells (blank cols rows " ") :fg (blank cols rows nil) :y 0 :x 0)
+  (swap! scr assoc :cols cols :rows rows :cells (blank cols rows " ") :fg (blank cols rows nil) :bg (blank cols rows nil) :y 0 :x 0)
   (pty/resize (:p @scr) rows cols)
   (pump scr 0.3 3.0))
 
@@ -405,7 +415,87 @@
           (close! scr)
           (fs/delete-tree d))))))
 
+(defn- shown [scr] (str/join "\n" (for [y (range (rows scr))] (text scr y))))
+
+(defn- tildes [scr] (count (filter #(= "~" (strip (text scr %))) (range (rows scr)))))
+
+(defn glass-check
+  "Buffer-local status, eob and glass (T426): :setlocal nostatus noeob glass
+  takes a window's mode line and its ~ rows away and writes its plain
+  cells with the terminal's default background (SGR 49), which a
+  translucent terminal shows the desktop through; the cursor line keeps
+  its colour, another buffer keeps the defaults, and name< restores them."
+  [tern]
+  (let [d (tmpdir "tern-glass.")]
+    (spit (path d "a.txt") "one\ntwo\nthree\n")
+    (spit (path d "b.txt") "bee\n")
+    (spit (path d "c.txt") (str/join (for [i (range 1 31)] (str "L" i "\n"))))
+    (fs/create-dirs (path d "home"))
+    (let [scr (screen [(abs tern) "a.txt"] 40 12 {"HOME" (path d "home") "TERN_LEADER" "/dev/null"} d)
+          last-row (- 12 2)]
+      (try
+        (pump scr 0.15 5)
+        (check "by default: ~ after the end, a mode line, an opaque background, the cursor"
+               (and (pos? (tildes scr)) (cursor-visible? scr) (str/includes? (text scr last-row) "a.txt") (= "282c34" (bg scr 5 10))) scr)
+        (send! scr ":setlocal nostatus noeob glass\r")
+        (check "nostatus noeob: no ~ and no mode line"
+               (and (zero? (tildes scr)) (not (str/includes? (shown scr) "a.txt"))) scr)
+        (check "glass: empty rows, the space after text and the command line take the terminal's background"
+               (and (nil? (bg scr 5 10)) (nil? (bg scr 1 20)) (nil? (bg scr last-row 10)) (nil? (bg scr 11 30))) scr)
+        (check "glass: the cursor line keeps its colour" (= "2c323c" (bg scr 0 20)) scr)
+        (send! scr [":e c.txt\r" ":setlocal nostatus\r"])
+        (check "nostatus: the window's last row shows text" (= "L11" (strip (text scr last-row))) scr)
+        (send! scr ":e b.txt\r")
+        (check "another buffer keeps the mode line, ~ and its background"
+               (and (pos? (tildes scr)) (str/includes? (text scr last-row) "b.txt") (= "282c34" (bg scr 5 10))) scr)
+        (send! scr [":e a.txt\r" ":setlocal status< eob< glass<\r"])
+        (check "name< brings them back"
+               (and (pos? (tildes scr)) (str/includes? (text scr last-row) "a.txt") (= "282c34" (bg scr 5 10))) scr)
+        (finally
+          (close! scr)
+          (fs/delete-tree d))))))
+
+(defn varv-glass-check
+  "varv's Inbox, the selected thread over the thread list, with a fake
+  controller: neither window shows a mode line, ~ or a text cursor, the
+  empty cells are the terminal's background, and the list's first line
+  still says how many threads need you, as the mode line's badge did, but
+  not the keys."
+  [tern]
+  (let [d (tmpdir "tern-varv-glass.")
+        [cfg home state] (map #(path d %) ["cfg" "home" "state"])]
+    (doseq [x [(path cfg "tern") home state]] (fs/create-dirs x))
+    (spit (path cfg "tern" "init.clj")
+          (str "(ns user.config (:require [tern.api :as t] [tern.mod.varv :as varv]))\n(t/reload-on-save! false)\n"
+               "(load-file \"" (abs "src/clj/tern/mod/varv.clj") "\")\n(t/modules! :varv)\n"
+               "(alter-var-root #'varv/listen! (constantly (fn [])))\n"
+               "(alter-var-root #'varv/fetch-progress (constantly (fn [_] [])))\n"
+               "(alter-var-root #'varv/fetch (constantly (fn [] {:sections {:badge 2 :sections [{:section :new :threads [{:id \"T1\" :title \"first\"} {:id \"T2\" :title \"second\"}]}]} "
+               ":header \"varv inbox · 2 need you   1-9 pick  . recommended  RET open  g? help\" :lines []})))\n"))
+    (let [scr (screen [(abs tern)] 60 20 {"HOME" home "TERN_LEADER" "/dev/null" "XDG_RUNTIME_DIR" d "XDG_CONFIG_HOME" cfg
+                                          "XDG_STATE_HOME" state "TERN_VARV" "inbox" "TERN_VARV_PANES" "0"} d)]
+      (try
+        (wait-for #(str/includes? (shown scr) "T2") 8.0 [scr])
+        (pump scr 0.3 2)
+        (check "varv: the Inbox shows the list" (str/includes? (shown scr) "2 need you") scr)
+        (check "varv: no mode line in either window" (not (re-find #"\*varv thread|\[RO\]" (shown scr))) scr)
+        (check "varv: no ~ after the end" (zero? (tildes scr)) scr)
+        (check "varv: no text cursor in the list; its line's colour marks the thread"
+               (and (not (cursor-visible? scr)) (= "2c323c" (bg scr (first (cursor scr)) 30))) scr)
+        (check "varv: the headers say only the status, not the keys (g? lists them)"
+               (and (not (str/includes? (shown scr) "1-9 pick")) (not (str/includes? (shown scr) "RET open"))
+                    (str/includes? (shown scr) "varv inbox · 2 need you")) scr)
+        (check "varv: a heading's hidden stars are blanks, not stars that show on glass"
+               (not (str/includes? (shown scr) "** Progress")) scr)
+        (let [opaque (vec (remove #(nil? (bg scr % 59)) (range (rows scr))))]
+          (check (str "varv: the empty cells show the terminal's background, but for the cursor's line (opaque rows: " opaque ")")
+                 (= opaque [(first (cursor scr))]) scr))
+        (finally
+          (close! scr)
+          (fs/delete-tree d))))))
+
 (when (= *file* (System/getProperty "babashka.file"))
   (let [[what tern] *command-line-args*]
-    ((get {"wrap" wrap-org-check "reload" reload-check "clipboard" clipboard-check "popup" popup-check} what) tern)
+    ((get {"wrap" wrap-org-check "reload" reload-check "clipboard" clipboard-check "popup" popup-check
+           "glass" glass-check "varv-glass" varv-glass-check} what) tern)
     (System/exit (if (seq @fails) 1 0))))

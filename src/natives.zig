@@ -813,7 +813,7 @@ fn scrollWindow(args: []Value) E!Value {
     if (i >= ed_mod.wins_max or !ed.wins[@intCast(i)].used) return fail("scroll-window!: no window {d}", .{i});
     const w = &ed.wins[@intCast(i)];
     const b = ed.buffer(w.buf) orelse return fail("scroll-window!: window {d} has no buffer", .{i});
-    const rows: u64 = w.h -| 1;
+    const rows: u64 = ed.textRows(w);
     const page: u64 = @max(rows -| 2, 1);
     const last = text.lastLine(b);
     const max_top = (last + 1) -| @max(rows, 1);

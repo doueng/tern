@@ -81,6 +81,12 @@ pub const BufSlot = struct {
     /// This buffer's own soft wrap (:setlocal wrap, SPC t w); null follows
     /// the global option.
     wrap: ?bool = null,
+    /// This buffer's own status, eob, glass and cursor (Options); null
+    /// follows the global option.
+    status: ?bool = null,
+    eob: ?bool = null,
+    glass: ?bool = null,
+    cursor: ?bool = null,
 };
 
 /// The line numbers a buffer shows: its own setting, else the global one.
@@ -180,6 +186,19 @@ pub const Options = struct {
     /// Soft wrap at the window's edge on word boundaries, display only
     /// (core/wrap.zig). Off by default.
     wrap: bool = false,
+    /// A window's last row is its status line (mode line). Off, the window
+    /// shows text there instead, as varv's Inbox does (T426).
+    status: bool = true,
+    /// Rows past the buffer's end show `~`, as Vim's fillchars eob.
+    eob: bool = true,
+    /// Cells on the plain background (face bg) are written with the
+    /// terminal's default background, so a translucent terminal (Rex under
+    /// segel, background-opacity) shows the desktop through them.
+    glass: bool = false,
+    /// The terminal's cursor shows in the current window. Off, as in a
+    /// list read with j and k (varv's Inbox), the cursor line alone marks
+    /// the place.
+    cursor: bool = true,
 };
 
 pub const Popup = struct {
@@ -285,6 +304,10 @@ pub const Editor = struct {
         s.number = null;
         s.relativenumber = null;
         s.wrap = null;
+        s.status = null;
+        s.eob = null;
+        s.glass = null;
+        s.cursor = null;
         return .{ .slot = i, .gen = s.gen };
     }
 
@@ -386,6 +409,19 @@ pub const Editor = struct {
     /// Whether a buffer's lines wrap: its own setting, else the global one.
     pub fn wraps(ed: *const Editor, s: *const BufSlot) bool {
         return s.wrap orelse ed.opts.wrap;
+    }
+
+    /// A buffer-local option (status, eob, glass, cursor): the buffer's own value,
+    /// else the global one.
+    pub fn local(ed: *const Editor, s: *const BufSlot, comptime name: []const u8) bool {
+        return @field(s, name) orelse @field(ed.opts, name);
+    }
+
+    /// The rows of window w that show text: all of them but its status
+    /// line, when its buffer has one.
+    pub fn textRows(ed: *Editor, w: *const Window) u16 {
+        const s = ed.slot(w.buf) orelse return w.h -| 1;
+        return if (ed.local(s, "status")) w.h -| 1 else w.h;
     }
 
     pub fn numberWidth(ed: *const Editor, s: *const BufSlot) u16 {

@@ -38,11 +38,15 @@ pub const Cell = packed struct(u128) {
     strike: bool = false,
     /// The right half of a wide character: not drawn.
     cont: bool = false,
+    /// Written with the terminal's default background rather than bg: a
+    /// glass buffer's plain cells, which a translucent terminal shows
+    /// the desktop through.
+    clear: bool = false,
     /// A Kitty image placeholder: row + 1 (0: not one) and column of the
     /// picture this cell shows, written out as diacritics.
     img_row: u16 = 0,
     img_col: u16 = 0,
-    _pad: u22 = 0,
+    _pad: u21 = 0,
 };
 
 /// The Kitty protocol's row and column marks: the Nth names row or column N.
@@ -186,7 +190,7 @@ fn classStyle(c: lex.Class) Style {
 /// Keeps the cursor on screen, scrolloff lines from the edges.
 fn scroll(ed: *Editor, w: *ed_mod.Window, text_w: u16) void {
     const b = ed.buffer(w.buf) orelse return;
-    const h: u64 = w.h -| 1;
+    const h: u64 = ed.textRows(w);
     if (h == 0) return;
     const line = text.lineOf(b, @min(w.cursor, b.len()));
     // A cursor moved into a fold opens it, as org-reveal.
@@ -247,7 +251,7 @@ fn topPos(ed: *Editor, w: *ed_mod.Window, b: *const Buffer) u64 {
 /// each (core/wrap.zig).
 fn scrollWrap(ed: *Editor, w: *ed_mod.Window, text_w: u16, jumping: bool) void {
     const b = ed.buffer(w.buf) orelse return;
-    const h: u64 = w.h -| 1;
+    const h: u64 = ed.textRows(w);
     if (h == 0) return;
     const cur = @min(w.cursor, b.len());
     // A cursor moved into a fold opens it, as org-reveal.
@@ -383,7 +387,23 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
     };
     if (wrapped) drawRows(&c) else drawLines(&c);
     if (active and v.pending == .jump and v.jmp.phase == .label) drawLabels(v, w, gut, text_w);
-    drawStatus(ed, v, wi, active);
+    if (ed.local(slot, "status")) drawStatus(ed, v, wi, active);
+    if (ed.local(slot, "glass")) clearBg(w.y, w.y + w.h, w.x, w.x + w.w);
+}
+
+/// Cells in rows y0..y1, columns x0..x1 on the plain background take the
+/// terminal's default one instead (glass). Text drawn in the background's
+/// own colour, as Org hides a heading's leading stars, is a blank there,
+/// or it would show against the desktop.
+fn clearBg(y0: u16, y1: u16, x0: u16, x1: u16) void {
+    var y = y0;
+    while (y < y1 and y < rows) : (y += 1) {
+        for (grid[y][x0..@min(x1, cols)]) |*cell| {
+            if (cell.bg != face(.bg)) continue;
+            cell.clear = true;
+            if (cell.fg == cell.bg and cell.img_row == 0) cell.cp = ' ';
+        }
+    }
 }
 
 /// Without wrap: a row per visible line, from column w.left.
@@ -391,7 +411,7 @@ fn drawLines(c: *Ctx) void {
     const w = c.w;
     const b = c.b;
     const nlines = text.lines(b);
-    const h = w.h -| 1;
+    const h = c.ed.textRows(w);
     var row: u16 = 0;
     var l: u64 = w.top;
     while (row < h) : ({
@@ -428,7 +448,7 @@ fn drawLines(c: *Ctx) void {
 fn drawRows(c: *Ctx) void {
     const w = c.w;
     const b = c.b;
-    const h = w.h -| 1;
+    const h = c.ed.textRows(w);
     const r = wrapRows(c.ed, w, b, c.text_w);
     concealRows(r, c.ed, w, b, c.active, c.jumping);
     r.at(topPos(c.ed, w, b)) catch return;
@@ -478,6 +498,7 @@ fn drawRows(c: *Ctx) void {
 
 fn tilde(c: *const Ctx, y: u16) void {
     fill(y, c.w.x, c.w.x + c.w.w, face(.bg));
+    if (!c.ed.local(c.slot, "eob")) return;
     put(y, c.w.x + c.gut, .{ .cp = '~', .fg = face(.nontext), .bg = face(.bg) });
 }
 
@@ -706,6 +727,19 @@ fn drawStatus(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
     if (w.x + w.w > rw and w.x + w.w - rw > c) _ = str(y, w.x + w.w - rw, w.x + w.w, right, face(.text), bg, false);
 }
 
+/// Whether the windows over the command line are all glass: it is then
+/// glass too, so a varv pane is see-through to its last row.
+fn glassAbove(ed: *Editor) bool {
+    var any = false;
+    for (&ed.wins) |*w| {
+        if (!w.used or w.y + w.h != rows - 1) continue;
+        const s = ed.slot(w.buf) orelse return false;
+        if (!ed.local(s, "glass")) return false;
+        any = true;
+    }
+    return any;
+}
+
 fn drawBottom(ed: *Editor, v: *Vim) ?u16 {
     const y = rows - 1;
     fill(y, 0, cols, face(.bg));
@@ -833,9 +867,10 @@ pub fn frame(ed: *Editor, v: *Vim) void {
     const long = text.lineLen(b, line) > text.long_line_bytes;
     const col = if (long) w.cursor - text.start(b, line) else text.column(b, @min(w.cursor, b.len()), ts);
     const wrapped = ed.wraps(ed.curSlot());
-    var cy: u16 = if (wrapped) w.cell_y else w.y + @as(u16, @intCast(@min(fold.count(ed.hidden(w.buf), w.top, line), w.h -| 1)));
+    var cy: u16 = if (wrapped) w.cell_y else w.y + @as(u16, @intCast(@min(fold.count(ed.hidden(w.buf), w.top, line), ed.textRows(w) -| 1)));
     var cx: u16 = if (wrapped) w.cell_x else w.x + gut + @as(u16, @intCast(@min(col -| w.left, w.w)));
     const bottom = drawBottom(ed, v);
+    if (glassAbove(ed)) clearBg(rows - 1, rows, 0, cols);
     drawPopup(ed, cy, cx);
     if (bottom) |x| {
         cy = rows - 1;
@@ -850,7 +885,8 @@ pub fn frame(ed: *Editor, v: *Vim) void {
     const mode: []const u8 = switch (v.mode) {
         .insert, .replace => "\x1b[4 q\x1b[?25l",
         .cmdline => "\x1b[6 q\x1b[?25h",
-        else => "\x1b[4 q\x1b[?25h",
+        // nocursor: hidden; the cursor line marks the place.
+        else => if (ed.local(ed.curSlot(), "cursor")) "\x1b[4 q\x1b[?25h" else "\x1b[4 q\x1b[?25l",
     };
     const same_cursor = if (shown_cursor) |s| s.y == cy and s.x == cx and s.mode.ptr == mode.ptr else false;
     if (began or !same_cursor) {
@@ -875,12 +911,18 @@ pub fn frame(ed: *Editor, v: *Vim) void {
 }
 
 fn sgr(cell: Cell) void {
-    term.print("\x1b[0;38;2;{d};{d};{d};48;2;{d};{d};{d}{s}{s}{s}{s}m", .{
-        cell.fg >> 16,                 (cell.fg >> 8) & 0xff,          cell.fg & 0xff,
-        cell.bg >> 16,                 (cell.bg >> 8) & 0xff,          cell.bg & 0xff,
-        if (cell.bold) ";1" else "",   if (cell.under) ";4:3" else "", if (cell.italic) ";3" else "",
+    term.print("\x1b[0;38;2;{d};{d};{d};", .{ cell.fg >> 16, (cell.fg >> 8) & 0xff, cell.fg & 0xff });
+    sgrBg(cell);
+    term.print("{s}{s}{s}{s}m", .{
+        if (cell.bold) ";1" else "",  if (cell.under) ";4:3" else "", if (cell.italic) ";3" else "",
         if (cell.strike) ";9" else "",
     });
+}
+
+/// The background's SGR parameters: the terminal's default (49) for a
+/// clear cell, else bg as 24-bit colour.
+fn sgrBg(cell: Cell) void {
+    if (cell.clear) term.write("49") else term.print("48;2;{d};{d};{d}", .{ cell.bg >> 16, (cell.bg >> 8) & 0xff, cell.bg & 0xff });
 }
 
 fn same(a: Cell, b: Cell) bool {
@@ -894,7 +936,7 @@ const unknown = Cell{ .cp = std.math.maxInt(u21), .cont = true };
 fn rowHash(row: []const Cell) u64 {
     var h = std.hash.Wyhash.init(0);
     for (row) |c| {
-        const flags: u8 = @as(u8, @intFromBool(c.bold)) | @as(u8, @intFromBool(c.under)) << 1 | @as(u8, @intFromBool(c.italic)) << 2 | @as(u8, @intFromBool(c.strike)) << 3 | @as(u8, @intFromBool(c.cont)) << 4;
+        const flags: u8 = @as(u8, @intFromBool(c.bold)) | @as(u8, @intFromBool(c.under)) << 1 | @as(u8, @intFromBool(c.italic)) << 2 | @as(u8, @intFromBool(c.strike)) << 3 | @as(u8, @intFromBool(c.cont)) << 4 | @as(u8, @intFromBool(c.clear)) << 5;
         const v = [_]u64{ c.cp, c.fg, c.bg, flags, c.img_row, c.img_col };
         h.update(std.mem.asBytes(&v));
     }
@@ -913,7 +955,7 @@ fn scrollBands(ed: *Editor) void {
     for (&ed.wins) |*w| {
         if (!w.used or w.x != 0 or w.w != cols or w.h < 4) continue;
         const top: u16 = w.y;
-        const n: u16 = @min(w.h - 1, rows -| top);
+        const n: u16 = @min(ed.textRows(w), rows -| top);
         // A band scrolls on one terminal: none across a pair's cut.
         if (top < split and top + n > split) continue;
         if (n < 3) continue;
@@ -991,12 +1033,16 @@ fn flushGrid() void {
             if (last) |l| {
                 if (l.bold != cell.bold or l.under != cell.under or l.italic != cell.italic or l.strike != cell.strike) {
                     sgr(cell);
-                } else if (l.fg != cell.fg and l.bg != cell.bg) {
-                    term.print("\x1b[38;2;{d};{d};{d};48;2;{d};{d};{d}m", .{ cell.fg >> 16, (cell.fg >> 8) & 0xff, cell.fg & 0xff, cell.bg >> 16, (cell.bg >> 8) & 0xff, cell.bg & 0xff });
+                } else if (l.fg != cell.fg and (l.bg != cell.bg or l.clear != cell.clear)) {
+                    term.print("\x1b[38;2;{d};{d};{d};", .{ cell.fg >> 16, (cell.fg >> 8) & 0xff, cell.fg & 0xff });
+                    sgrBg(cell);
+                    term.write("m");
                 } else if (l.fg != cell.fg) {
                     term.print("\x1b[38;2;{d};{d};{d}m", .{ cell.fg >> 16, (cell.fg >> 8) & 0xff, cell.fg & 0xff });
-                } else if (l.bg != cell.bg) {
-                    term.print("\x1b[48;2;{d};{d};{d}m", .{ cell.bg >> 16, (cell.bg >> 8) & 0xff, cell.bg & 0xff });
+                } else if (l.bg != cell.bg or l.clear != cell.clear) {
+                    term.write("\x1b[");
+                    sgrBg(cell);
+                    term.write("m");
                 }
             } else sgr(cell);
             last = cell;

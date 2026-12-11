@@ -103,6 +103,36 @@ test "wrap: j and k by visual rows, dj by lines" {
     try std.testing.expect(!ed.wraps(ed.curSlot()));
 }
 
+// status, eob, glass and cursor (T426): on, on, off and on by default; :setlocal sets
+// one buffer's, and without a status line the window's last row shows
+// text, so L lands one line lower.
+test "status, eob, glass, cursor: :setlocal per buffer, nostatus gives the window its last row" {
+    const ed = try gpa.create(Editor);
+    defer gpa.destroy(ed);
+    ed.* = .{};
+    try ed.init();
+    ed.arrange();
+    var v = engine.Vim{ .ed = ed };
+    try headless.run(ed, &v, "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n", "");
+    const a = ed.curSlot();
+    try std.testing.expect(ed.local(a, "status") and ed.local(a, "eob") and !ed.local(a, "glass") and ed.local(a, "cursor"));
+    ed.win().h = 6;
+    try std.testing.expectEqual(@as(u16, 5), ed.textRows(ed.win()));
+    try feed(&v, "L");
+    try std.testing.expectEqual(@as(u64, 8), ed.win().cursor); // line 5
+    try ex.run(&v, "setlocal nostatus noeob glass nocursor");
+    try std.testing.expect(!ed.local(a, "status") and !ed.local(a, "eob") and ed.local(a, "glass") and !ed.local(a, "cursor"));
+    try std.testing.expect(ed.opts.status and ed.opts.eob and !ed.opts.glass and ed.opts.cursor);
+    try std.testing.expectEqual(@as(u16, 6), ed.textRows(ed.win()));
+    try feed(&v, "ggL");
+    try std.testing.expectEqual(@as(u64, 10), ed.win().cursor); // line 6
+    const h2 = try ed.scratch("*other*", "x\n");
+    const o = ed.slot(h2).?;
+    try std.testing.expect(ed.local(o, "status") and ed.local(o, "eob") and !ed.local(o, "glass"));
+    try ex.run(&v, "setlocal status< eob< glass< cursor<");
+    try std.testing.expect(ed.local(a, "status") and ed.local(a, "eob") and !ed.local(a, "glass") and ed.local(a, "cursor"));
+}
+
 test "dw, cw, dd, p" {
     try check("one two three\n", "dw", "{\"lines\":[\"two three\"],\"line\":1,\"col\":0,\"mode\":\"normal\"}");
     try check("one two three\n", "wcwX<Esc>", "{\"lines\":[\"one X three\"],\"line\":1,\"col\":4,\"mode\":\"normal\"}");
