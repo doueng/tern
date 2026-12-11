@@ -23,9 +23,7 @@
           (str/starts-with? title "Last message") "Last message"
           :else title)))
 
-(defn outline
-  "Each heading of LINES as {:line :level :key :end}: KEY is the path of
-  names from the top (\"T12/a3/Details\"), END the line after its subtree."
+(defn- outline*
   [lines]
   (let [lines (vec lines)
         hs (loop [i 0 stack [] out []]
@@ -39,6 +37,22 @@
     (vec (for [[k h] (map-indexed vector hs)]
            (assoc h :end (or (some #(when (<= (:level %) (:level h)) (:line %)) (subvec hs (inc k)))
                              (count lines)))))))
+
+(def ^:private outlines
+  ;; The last few outlines used, by the identity of their lines: the Inbox's
+  ;; 10,000 lines take tens of ms to outline, and subtree, key-at,
+  ;; fold-view and default-folds ask for the same ones on each key and tick.
+  (atom []))
+
+(defn outline
+  "Each heading of LINES as {:line :level :key :end}: KEY is the path of
+  names from the top (\"T12/a3/Details\"), END the line after its subtree."
+  [lines]
+  (let [o (or (some (fn [[ls o]] (when (identical? ls lines) o)) @outlines) (outline* lines))]
+    ;; Most recently used first, so the Inbox's own stays while each
+    ;; thread drawn brings a small one.
+    (swap! outlines (fn [os] (into [[lines o]] (take 7) (remove #(identical? lines (first %)) os))))
+    o))
 
 (defn fold-view
   "LINES with the subtrees of the headings whose keys are in FOLDED hidden:

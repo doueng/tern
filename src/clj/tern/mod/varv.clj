@@ -212,9 +212,11 @@
 
 (defn- with-markdown
   "Inbox state ST with its outline's Workers' Markdown drawn as Org for COLS
-  columns (md/render): :raw-lines keeps varv's text, :lines is what shows."
-  [st cols]
-  (assoc st :lines (md/render (:raw-lines st) cols) :cols cols))
+  columns: RENDERED is (md/render (:raw-lines st) COLS), made on a fiber,
+  since thousands of lines take longer than a timer may run. :raw-lines
+  keeps varv's text, :lines is what shows."
+  [st cols rendered]
+  (assoc st :lines rendered :cols cols))
 
 (defn- with-default-folds
   "FOLDS with the default fold of each heading not seen before."
@@ -301,13 +303,25 @@
 
 (defn rewrap!
   "Once the Inbox's window changes width, its Workers' text wraps again
-  (to COLS, else the window's)."
+  (to COLS, else the window's). The follow timer calls it: the wrap runs on
+  a fiber (a large Inbox takes longer than the timer's 200 ms) and lands on
+  the main loop, unless a fetch brought other text meanwhile. One at a time;
+  a wrap stopped midway is tried again on the next tick, quietly."
   ([] (when (or (window-of thread-buf) (window-of outline-buf)) (rewrap! (text-cols))))
   ([cols]
-   (let [st @inbox]
-     (when (and (:raw-lines st) (not= cols (:cols st)))
-       (swap! inbox #(with-default-folds (with-markdown % cols)))
-       (redraw!)))))
+   (let [{raw :raw-lines :as st} @inbox]
+     (when (and raw (not= cols (:cols st)) (not (:wrapping st)))
+       (swap! inbox assoc :wrapping cols)
+       (future
+         (let [r (try (md/render raw cols) (catch Throwable e e))]
+           (t/post! (fn []
+                      (swap! inbox dissoc :wrapping)
+                      (cond (instance? InterruptedException r) nil
+                            (instance? Throwable r) (do (swap! inbox assoc :cols cols)
+                                                        (t/error-message (str "varv: wrap: " (or (ex-message r) r))))
+                            (identical? raw (:raw-lines @inbox))
+                            (do (swap! inbox #(with-default-folds (with-markdown % cols r)))
+                                (redraw!)))))))))))
 
 (defn- shown-ids
   "The threads Inbox state ST lists, in order: the archived only when shown."
@@ -347,16 +361,19 @@
   (if (not= :idle @refreshing)
     (reset! refreshing :again)
     (do (reset! refreshing :running)
-        (async! (let [gen (swap! fetches inc)]
-                  (fn [] (try (let [r (fetch)] (assoc r :progress (fetch-progress (:selected @inbox)) ::gen gen))
+        (async! (let [gen (swap! fetches inc)
+                      cols (text-cols)]
+                  (fn [] (try (let [r (fetch)]
+                                (assoc r :progress (fetch-progress (:selected @inbox)) ::gen gen
+                                       ::cols cols ::rendered (md/render (:lines r) cols)))
                               (catch Throwable e {::failed e}))))
-                (fn [{:keys [progress] ::keys [failed gen] :as r}]
+                (fn [{:keys [progress] ::keys [failed gen cols rendered] :as r}]
                   (let [again (= :again @refreshing)]
                     (reset! refreshing :idle)
                     (if failed
                       (t/error-message (str "varv: " (or (ex-message failed) failed)))
                       (let [was (:selected @inbox)]
-                        (swap! inbox (fn [st] (let [st' (with-default-folds (cond-> (with-markdown (merge st (-> r (dissoc :progress ::gen :lines) (assoc :raw-lines (:lines r)))) (text-cols))
+                        (swap! inbox (fn [st] (let [st' (with-default-folds (cond-> (with-markdown (merge st (-> r (dissoc :progress ::gen ::cols ::rendered :lines) (assoc :raw-lines (:lines r)))) cols rendered)
                                                                                (:selected st) (assoc-in [:progress (:selected st)] progress)))]
                                                 (cond-> (assoc st' :selected (selection st st'))
                                                   (some-> (:anchor st) :gen (< gen)) (dissoc :anchor)))))

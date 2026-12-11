@@ -89,6 +89,9 @@ TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/markdown_e2e.clj")'
 echo '== varv inbox cursor (r, M and the other verbs that re-sort the list keep the cursor on its row; a push keeps the thread)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/inbox_cursor_test.clj")'
 
+echo '== varv follow deadline (a large Inbox rewraps on a fiber; slow or stopped varv: the follow timer never reaches its deadline)'
+TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/follow_deadline_test.clj")'
+
 echo '== varv workers (Enter opens the thread'\''s running Worker, else its latest; [w and ]w walk its Workers in order)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/workers_test.clj")'
 
