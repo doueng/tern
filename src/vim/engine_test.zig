@@ -135,6 +135,12 @@ test "status, eob, glass, cursor: :setlocal per buffer, nostatus gives the windo
     try std.testing.expect(ed.local(a, "echo") and ed.local(o, "echo"));
     try ex.run(&v, "setlocal noecho");
     try std.testing.expect(!ed.local(a, "echo") and ed.local(o, "echo") and ed.opts.echo);
+    // cursorline: on by default; nocursorline is this buffer's only (an input box, o7635).
+    try std.testing.expect(ed.local(a, "cursorline") and ed.local(o, "cursorline"));
+    try ex.run(&v, "setlocal nocul");
+    try std.testing.expect(!ed.local(a, "cursorline") and ed.local(o, "cursorline") and ed.opts.cursorline);
+    try ex.run(&v, "setlocal cursorline<");
+    try std.testing.expect(ed.local(a, "cursorline"));
 }
 
 test "dw, cw, dd, p" {

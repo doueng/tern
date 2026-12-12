@@ -619,7 +619,7 @@ fn tilde(c: *const Ctx, y: u16) void {
 }
 
 fn lineBg(c: *const Ctx, l: u64) Rgb {
-    return if (l == c.cur_line and c.active and c.ed.opts.cursorline) face(.cursorline) else face(.bg);
+    return if (l == c.cur_line and c.active and c.ed.local(c.slot, "cursorline")) face(.cursorline) else face(.bg);
 }
 
 fn imageOf(c: *const Ctx, l: u64) ?ed_mod.ImageMark {

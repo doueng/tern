@@ -202,6 +202,10 @@
       (reload/restore! (second files))
       (doseq [f files] (tern.core/open! f)))
     (t/run-hook :startup)
+    ;; What startup posted (TERN_VARV's view, T426) runs before the first
+    ;; frame, so that frame is already the view in its own style: no
+    ;; flash of the empty buffer's ~ rows, mode line and cursor line.
+    (run-posted!)
     (loop []
       (try (step!)
            (catch Throwable e

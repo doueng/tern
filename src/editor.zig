@@ -88,13 +88,14 @@ pub const BufSlot = struct {
     /// This buffer's own soft wrap (:setlocal wrap, SPC t w); null follows
     /// the global option.
     wrap: ?bool = null,
-    /// This buffer's own status, eob, glass, cursor and echo (Options); null
-    /// follows the global option.
+    /// This buffer's own status, eob, glass, cursor, echo and cursorline
+    /// (Options); null follows the global option.
     status: ?bool = null,
     eob: ?bool = null,
     glass: ?bool = null,
     cursor: ?bool = null,
     echo: ?bool = null,
+    cursorline: ?bool = null,
 };
 
 /// The line numbers a buffer shows: its own setting, else the global one.
@@ -333,6 +334,7 @@ pub const Editor = struct {
         s.glass = null;
         s.cursor = null;
         s.echo = null;
+        s.cursorline = null;
         return .{ .slot = i, .gen = s.gen };
     }
 
@@ -436,7 +438,7 @@ pub const Editor = struct {
         return s.wrap orelse ed.opts.wrap;
     }
 
-    /// A buffer-local option (status, eob, glass, cursor, echo): the buffer's own value,
+    /// A buffer-local option (status, eob, glass, cursor, echo, cursorline): the buffer's own value,
     /// else the global one.
     pub fn local(ed: *const Editor, s: *const BufSlot, comptime name: []const u8) bool {
         return @field(s, name) orelse @field(ed.opts, name);

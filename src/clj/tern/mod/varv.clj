@@ -107,9 +107,10 @@
 
 (defn glass!
   "This buffer in glass-style. A pane you read has no cursor, the cursor line
-  marking the place; a box you type in, :cursor true, keeps it."
+  marking the place; a box you type in, :cursor true, keeps the cursor and
+  has no cursor line, as an input field."
   [& {:keys [cursor]}]
-  (t/ex! (str "setlocal " glass-style (if cursor " cursor" " nocursor"))))
+  (t/ex! (str "setlocal " glass-style (if cursor " cursor nocursorline" " nocursor cursorline"))))
 
 (defn show!
   "Buffer NAME with TEXT, read-only, in language LANG: redrawn in place when

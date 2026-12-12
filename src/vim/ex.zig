@@ -955,11 +955,11 @@ fn setlocal(v: *Vim, arg: []const u8) !void {
             mode = .toggle;
             name = name[3..];
         }
-        const ptr: *?bool = if (eqAny(name, &.{ "number", "nu" })) &s.number else if (eqAny(name, &.{ "relativenumber", "rnu" })) &s.relativenumber else if (eqAny(name, &.{"wrap"})) &s.wrap else if (eqAny(name, &.{"status"})) &s.status else if (eqAny(name, &.{"eob"})) &s.eob else if (eqAny(name, &.{"glass"})) &s.glass else if (eqAny(name, &.{"cursor"})) &s.cursor else if (eqAny(name, &.{"echo"})) &s.echo else {
+        const ptr: *?bool = if (eqAny(name, &.{ "number", "nu" })) &s.number else if (eqAny(name, &.{ "relativenumber", "rnu" })) &s.relativenumber else if (eqAny(name, &.{"wrap"})) &s.wrap else if (eqAny(name, &.{"status"})) &s.status else if (eqAny(name, &.{"eob"})) &s.eob else if (eqAny(name, &.{"glass"})) &s.glass else if (eqAny(name, &.{"cursor"})) &s.cursor else if (eqAny(name, &.{"echo"})) &s.echo else if (eqAny(name, &.{ "cursorline", "cul" })) &s.cursorline else {
             try set(v, tok);
             continue;
         };
-        const now = if (ptr == &s.number) v.ed.numbers(s).number else if (ptr == &s.wrap) v.ed.wraps(s) else if (ptr == &s.status) v.ed.local(s, "status") else if (ptr == &s.eob) v.ed.local(s, "eob") else if (ptr == &s.glass) v.ed.local(s, "glass") else if (ptr == &s.cursor) v.ed.local(s, "cursor") else if (ptr == &s.echo) v.ed.local(s, "echo") else v.ed.numbers(s).relative;
+        const now = if (ptr == &s.number) v.ed.numbers(s).number else if (ptr == &s.wrap) v.ed.wraps(s) else if (ptr == &s.status) v.ed.local(s, "status") else if (ptr == &s.eob) v.ed.local(s, "eob") else if (ptr == &s.glass) v.ed.local(s, "glass") else if (ptr == &s.cursor) v.ed.local(s, "cursor") else if (ptr == &s.echo) v.ed.local(s, "echo") else if (ptr == &s.cursorline) v.ed.local(s, "cursorline") else v.ed.numbers(s).relative;
         switch (mode) {
             .on => ptr.* = true,
             .off => ptr.* = false,

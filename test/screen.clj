@@ -393,11 +393,19 @@
           msg (str first-line "\nand a second line")
           env {"HOME" home "TERN_LEADER" "/dev/null" "XDG_RUNTIME_DIR" d "XDG_CONFIG_HOME" cfg
                "XDG_STATE_HOME" state "TERN_VARV" "popup" "TERN_VARV_SRC" src}
-          scr (screen [(abs tern)] 40 16 env d)
+          scr (doto (screen [(abs tern)] 40 16 env d) (swap! assoc :frames []))
           body (fn [] (vec (take-while #(not (#{"" "~"} (strip %))) (for [y (range (- (rows scr) 2))] (text scr y)))))
           msg-words (vec (remove str/blank? (str/split msg #"\s+")))]
       (try
         (pump scr 0.15 5)
+        (let [fs (:frames @scr)]
+          (swap! scr dissoc :frames)
+          ;; Every cell plain: a ~ row, a mode line or a cursor line would
+          ;; have a colour of its own, or the empty buffer's unglassed rows.
+          (check "popup: from its first frame (o7635), no ~, no mode line, no cursor line: every cell the terminal's background"
+                 (and (seq fs) (every? (fn [f] (and (every? #(every? nil? %) (:bg f))
+                                                    (not-any? #(= "~" (str/trim (apply str %))) (:cells f)))) fs))
+                 scr))
         (check "popup: glass like the Inbox (T426): no ~, no mode line, no echo line, the terminal's background"
                (and (zero? (tildes scr)) (every? #(str/blank? (text scr %)) (range 1 (rows scr)))
                     (nil? (bg scr 5 20)) (nil? (bg scr (dec (rows scr)) 20))) scr)
@@ -408,6 +416,7 @@
         (send! scr ["\u001b" "gg" "jjj"])
         (pump scr 0.3)
         (check "popup: it keeps its cursor, for typing" (cursor-visible? scr) scr)
+        (check "popup: no cursor line in Normal state either, as an input field" (every? nil? (get-in @scr [:bg (first (cursor scr))])) scr)
         ;; Line 1 fills rows 0 to 3: three j stay in it, one visual row each.
         (check "popup: j moves by visual row within line 1" (= (cursor scr) [3 2]) scr)
         (send! scr ["kkk"])
@@ -571,11 +580,18 @@
     (let [h 20
           scr (screen [(abs tern)] 60 h {"HOME" home "TERN_LEADER" "/dev/null" "XDG_RUNTIME_DIR" d "XDG_CONFIG_HOME" cfg
                                          "XDG_STATE_HOME" state "TERN_VARV" "inbox" "TERN_VARV_PANES" "0"} d)
+          _ (swap! scr assoc :frames [])
           split (fn [g] (last (filter #(str/includes? (apply str (get-in g [:cells %])) "first") (range h)))) ; the list's top row, T1's
           blank? (fn [g] (every? (fn [row] (str/blank? (apply str row))) (:cells g)))]
       (try
         (wait-for #(str/includes? (shown scr) "T2") 8.0 [scr])
         (pump scr 0.3 2)
+        (let [fs (:frames @scr)]
+          (swap! scr dissoc :frames)
+          (check "pages: the Inbox is glass from its first frame (o7635): no ~, no mode line, plain bottom rows"
+                 (and (seq fs) (every? (fn [f] (and (not-any? #(= "~" (str/trim (apply str %))) (:cells f))
+                                                    (every? nil? (peek (:bg f))) (every? nil? (peek (pop (:bg f)))))) fs))
+                 scr))
         (let [inbox (grid scr)
               list-top (split inbox)
               open (frames-of scr "\r" "I am W1")
