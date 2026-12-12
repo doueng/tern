@@ -1396,11 +1396,44 @@
       "popup" (open-popup!)
       (t/error-message "varv: no view" s))))
 
+;;; The desktop's colours (T447): varv's panes sit on the terminal's glass
+;;; beside skal and jjui, so they take the design tokens' colour roles
+;;; (~/.config/design/tokens.edn) over Tern's Doom One.
+
+(def token-faces
+  "Each Tern face a design token colour role draws."
+  {"text" :text "message" :text "linenr_cur" :text
+   "comment" :text-faint "nontext" :text-faint "linenr" :text-faint
+   "keyword" :current "heading" :current "link" :current
+   "def" :accent "which_key" :accent
+   "string" :ok "added" :ok
+   "err" :danger "removed" :danger
+   "warn" :warn "changed" :warn
+   "bg" :bg "cursorline" :raised "visual" :raised})
+
+(defn token-face-values
+  "The faces COLORS (the tokens' :color map) sets, as [face rgb]."
+  [colors]
+  (for [[face role] (sort token-faces)
+        :let [hex (get colors role)]
+        :when (and (string? hex) (re-matches #"#[0-9a-fA-F]{6}" hex))]
+    [face (Long/parseLong (subs hex 1) 16)]))
+
+(defn design-faces!
+  "Tern's faces in the design tokens' colours, from FILE (default
+  ~/.config/design/tokens.edn); without the file, Doom One stays."
+  ([] (design-faces! (str (System/getenv "HOME") "/.config/design/tokens.edn")))
+  ([file]
+   (when (.exists (java.io.File. ^String file))
+     (doseq [[face rgb] (token-face-values (:color (edn/read-string (slurp file))))]
+       (tern.core/set-face! face rgb)))))
+
 (defn start-from-env!
   "TERN_VARV, a view as open-view! takes it: what `varv inbox` and a click on
-  a notification open Tern on."
+  a notification open Tern on, in the desktop's colours."
   []
   (when-let [s (or (System/getenv "TERN_VARV") (System/getenv "TERN_BBH"))]
+    (try (design-faces!) (catch Exception e (t/error-message "varv: design tokens:" (ex-message e))))
     (t/post! #(open-view! s))))
 
 (defn frontend?

@@ -148,6 +148,9 @@ TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/follow_deadline_tes
 echo '== varv workers (Enter opens the thread'\''s running Worker, else its latest; [w and ]w walk its Workers in order)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/workers_test.clj")'
 
+echo '== varv design faces (the Inbox and popup draw in the design tokens'\'' colours, T447)'
+TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/design_faces_test.clj")'
+
 echo '== varv popup (Cmd+I: RET breaks a line in insert and sends in normal, C-n sends, ESC keeps the draft, C-c C-k discards, a refusal keeps the text)'
 cfg=$(mktemp -d)
 XDG_STATE_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/popup_test.clj")'
