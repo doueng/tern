@@ -1,11 +1,13 @@
 //! The terminal: raw mode, the alternate screen, size, and input bytes
 //! decoded into keys (CSI and SS3 sequences, Alt as an ESC prefix,
-//! bracketed paste). Output goes through one buffer written once a frame.
+//! bracketed paste). Output goes through a buffer per terminal, each
+//! written once a frame.
 //!
 //! A pair (T415): a second terminal, handed over by `tern --attach` in
 //! another pane, shows the bottom of the screen. Terminal 0 is Tern's own,
-//! 1 the pair's; each has its own input bytes, and the output buffer goes
-//! to the one `to` chose.
+//! 1 the pair's; each has its own input bytes and output buffer, and
+//! writes go to the one `to` chose. Choosing flushes nothing, so a frame
+//! reaches each terminal as one write() (T470).
 const std = @import("std");
 const sys = @import("sys");
 const posix = std.posix;
@@ -13,10 +15,20 @@ const keys = @import("../keys.zig");
 const Key = keys.Key;
 
 pub const out_max = 1 << 20;
-pub var out: [out_max]u8 = undefined;
-pub var out_len: usize = 0;
+/// Each terminal's bytes since its last flush.
+var out_bufs: [2][out_max]u8 = undefined;
+var out_lens = [2]usize{ 0, 0 };
+/// The alternate screen and bracketed paste, which each terminal gets
+/// inside its first frame's synchronized output (writeSetup), so it never
+/// shows the alternate screen empty before the frame (T470). The first
+/// frame paints every cell, so no clear goes with it.
+const setup = "\x1b[?1049h\x1b[?2004h";
+var setup_due = [2]bool{ false, false };
 /// Bytes written to the terminal since start, for the perf gates.
 pub var written: u64 = 0;
+/// write() calls to each terminal since start: a frame is one per
+/// terminal it changes (draw.zig's tests).
+pub var writes = [2]u64{ 0, 0 };
 
 var orig: ?posix.termios = null;
 var orig_pair: ?posix.termios = null;
@@ -26,7 +38,7 @@ pub var resized = std.atomic.Value(bool).init(false);
 /// none is attached.
 pub var fd_in = [2]posix.fd_t{ posix.STDIN_FILENO, -1 };
 pub var fd_out = [2]posix.fd_t{ posix.STDOUT_FILENO, -1 };
-/// The terminal the output buffer goes to.
+/// The terminal writes go to.
 pub var out_to: u1 = 0;
 /// The terminal the key next() returned last came from.
 pub var src: u1 = 0;
@@ -70,22 +82,23 @@ pub fn enter() !void {
     try posix.tcsetattr(posix.STDIN_FILENO, .FLUSH, rawOf(t));
     const act = posix.Sigaction{ .handler = .{ .handler = onWinch }, .mask = posix.sigemptyset(), .flags = 0 };
     posix.sigaction(posix.SIG.WINCH, &act, null);
-    // Alternate screen, bracketed paste, keypad off, clear.
-    write("\x1b[?1049h\x1b[?2004h\x1b[H\x1b[2J");
-    flush();
+    // The alternate screen and bracketed paste come with the first frame.
+    setup_due[0] = true;
 }
 
 pub fn leave() void {
     detach();
     to(0);
+    setup_due[0] = false;
     write("\x1b[0m\x1b[?2004l\x1b[?25h\x1b[2 q\x1b[?1049l");
-    flush();
+    flushTo(0);
     if (orig) |t| posix.tcsetattr(posix.STDIN_FILENO, .FLUSH, t) catch {};
     orig = null;
 }
 
 /// The pair's terminal, at descriptors IN and OUT (from `tern --attach`):
-/// raw, on the alternate screen, cleared. Its descriptors are Tern's now.
+/// raw, and on the alternate screen from the next frame, which paints it
+/// whole. Its descriptors are Tern's now.
 pub fn attach(in: posix.fd_t, out_fd: posix.fd_t) !void {
     detach();
     const t = try posix.tcgetattr(in);
@@ -94,9 +107,8 @@ pub fn attach(in: posix.fd_t, out_fd: posix.fd_t) !void {
     fd_in[1] = in;
     fd_out[1] = out_fd;
     in_lens[1] = 0;
-    to(1);
-    write("\x1b[?1049h\x1b[?2004h\x1b[H\x1b[2J\x1b[?25l");
-    to(0);
+    out_lens[1] = 0;
+    setup_due[1] = true;
 }
 
 pub fn attached() bool {
@@ -107,7 +119,9 @@ pub fn attached() bool {
 pub fn detach() void {
     if (fd_out[1] < 0) return;
     to(1);
+    setup_due[1] = false;
     write("\x1b[0m\x1b[?2004l\x1b[?25h\x1b[2 q\x1b[?1049l");
+    flushTo(1);
     to(0);
     if (orig_pair) |t| posix.tcsetattr(fd_in[1], .FLUSH, t) catch {};
     orig_pair = null;
@@ -134,19 +148,26 @@ pub fn sizeOf(t: u1) ?Size {
     return .{ .rows = ws.row, .cols = ws.col };
 }
 
-/// The output buffer goes to terminal T from here: what it holds for the
-/// other goes out first.
+/// Writes go to terminal T from here. Nothing is flushed: each terminal's
+/// bytes wait in its own buffer for flush.
 pub fn to(t: u1) void {
-    if (t == out_to) return;
-    flush();
     out_to = t;
 }
 
 pub fn write(s: []const u8) void {
-    if (out_len + s.len > out.len) flush();
+    const out = &out_bufs[out_to];
+    if (out_lens[out_to] + s.len > out.len) flushTo(out_to);
     const n = @min(s.len, out.len);
-    @memcpy(out[out_len..][0..n], s[0..n]);
-    out_len += n;
+    @memcpy(out[out_lens[out_to]..][0..n], s[0..n]);
+    out_lens[out_to] += n;
+}
+
+/// The setup the terminal writes go to still needs, once: for the frame
+/// to write inside its synchronized output.
+pub fn writeSetup() void {
+    if (!setup_due[out_to]) return;
+    setup_due[out_to] = false;
+    write(setup);
 }
 
 pub fn print(comptime fmt: []const u8, args: anytype) void {
@@ -154,15 +175,24 @@ pub fn print(comptime fmt: []const u8, args: anytype) void {
     write(std.fmt.bufPrint(&b, fmt, args) catch return);
 }
 
+/// Every terminal's buffer out.
 pub fn flush() void {
-    const fd = fd_out[out_to];
+    flushTo(0);
+    flushTo(1);
+}
+
+/// Terminal T's buffer out, in one write() unless the terminal takes less.
+pub fn flushTo(t: u1) void {
+    const fd = fd_out[t];
+    const out = &out_bufs[t];
     var at: usize = 0;
-    while (fd >= 0 and at < out_len) {
-        const n = sys.write(fd, out[at..out_len]) catch break;
+    while (fd >= 0 and at < out_lens[t]) {
+        const n = sys.write(fd, out[at..out_lens[t]]) catch break;
+        writes[t] += 1;
         at += n;
     }
     written += at;
-    out_len = 0;
+    out_lens[t] = 0;
 }
 
 /// Reads what terminal T has without waiting; true when bytes came.

@@ -131,6 +131,7 @@ fn begin() void {
     if (began_on[term.out_to]) return;
     began_on[term.out_to] = true;
     if (syncOutput()) term.write("\x1b[?2026h");
+    term.writeSetup();
     term.write("\x1b[?25l");
 }
 
@@ -1017,15 +1018,16 @@ pub fn frame(ed: *Editor, v: *Vim) void {
         term.write(mode);
         shown_cursor = .{ .y = cy, .x = cx, .mode = mode };
     }
-    // Each frame opened closes, the cursor's terminal last.
-    if (syncOutput()) {
-        const cur_t = ttyOf(cy);
-        for ([_]u1{ cur_t ^ 1, cur_t }) |t| if (began_on[t]) {
+    // Each frame opened closes and goes out in one write, the cursor's
+    // terminal last.
+    const cur_t = ttyOf(cy);
+    for ([_]u1{ cur_t ^ 1, cur_t }) |t| {
+        if (syncOutput() and began_on[t]) {
             term.to(t);
             term.write("\x1b[?2026l");
-        };
+        }
+        term.flushTo(t);
     }
-    term.flush();
     term.to(0);
 }
 
@@ -1469,4 +1471,122 @@ test "a window scrolled past its end on purpose (zt) stays put through keys and 
     layoutAll(ed);
     try t.expect(w.anchored and w.top < z);
     try t.expectEqual(@as(u64, ed.textRows(w)), text.lastLine(b) - w.top + 1);
+}
+
+/// A pseudo-terminal of ROWS by COLS for the tests: the slave is the
+/// terminal Tern writes to, the master (non-blocking) reads what it got.
+fn testPty(rows_: u16, cols_: u16) !struct { master: std.posix.fd_t, slave: std.posix.fd_t } {
+    const linux = std.os.linux;
+    const m = try sys.openZ("/dev/ptmx", .{ .ACCMODE = .RDWR, .NOCTTY = true, .NONBLOCK = true }, 0);
+    var unlock: c_int = 0;
+    _ = linux.ioctl(m, linux.T.IOCSPTLCK, @intFromPtr(&unlock));
+    var n: c_uint = 0;
+    _ = linux.ioctl(m, linux.T.IOCGPTN, @intFromPtr(&n));
+    var name: [32]u8 = undefined;
+    const path = try std.fmt.bufPrintSentinel(&name, "/dev/pts/{d}", .{n}, 0);
+    const s = try sys.openZ(path, .{ .ACCMODE = .RDWR, .NOCTTY = true }, 0);
+    var ws = std.posix.winsize{ .row = rows_, .col = cols_, .xpixel = 0, .ypixel = 0 };
+    _ = linux.ioctl(s, linux.T.IOCSWINSZ, @intFromPtr(&ws));
+    return .{ .master = m, .slave = s };
+}
+
+/// What the terminal at master m got since last read.
+fn drain(m: std.posix.fd_t, out: *std.ArrayList(u8)) !void {
+    out.clearRetainingCapacity();
+    var buf: [16 * 1024]u8 = undefined;
+    while (true) {
+        const n = std.posix.read(m, &buf) catch break;
+        if (n == 0) break;
+        try out.appendSlice(std.testing.allocator, buf[0..n]);
+    }
+}
+
+fn countOf(hay: []const u8, needle: []const u8) usize {
+    return std.mem.count(u8, hay, needle);
+}
+
+test "a pair's frame goes to each terminal as one write, whole inside synchronized output (T470)" {
+    const t = std.testing;
+    const ed = try gpa.create(Editor);
+    defer gpa.destroy(ed);
+    ed.* = .{};
+    try ed.init();
+    var init: std.ArrayList(u8) = .empty;
+    defer init.deinit(t.allocator);
+    for (0..40) |i| try init.print(t.allocator, "line {d} of the buffer\n", .{i});
+    const h = try ed.scratch("*view*", init.items);
+    ed.show(h);
+    var v = engine.Vim{ .ed = ed };
+    const top = try testPty(8, 40);
+    const bot = try testPty(6, 40);
+    defer for ([_]std.posix.fd_t{ top.master, top.slave, bot.master, bot.slave }) |fd| sys.close(fd);
+    const saved = term.fd_out;
+    defer term.fd_out = saved;
+    term.fd_out = .{ top.slave, bot.slave };
+    defer invalidate();
+    invalidate();
+    var got: [2]std.ArrayList(u8) = .{ .empty, .empty };
+    defer for (&got) |*g| g.deinit(t.allocator);
+    // The first frame paints both; then a key that changes rows on both.
+    for (0..3) |k| {
+        if (k == 1) ed.win().cursor = text.start(ed.curBuf(), 9);
+        if (k == 2) try ed.curBuf().insert(0, "changed ");
+        const before = term.writes;
+        frame(ed, &v);
+        try drain(top.master, &got[0]);
+        try drain(bot.master, &got[1]);
+        for (0..2) |i| {
+            const s = got[i].items;
+            try t.expect(s.len > 0);
+            try t.expectEqual(@as(u64, 1), term.writes[i] - before[i]);
+            try t.expectEqual(@as(usize, 1), countOf(s, "\x1b[?2026h"));
+            try t.expectEqual(@as(usize, 1), countOf(s, "\x1b[?2026l"));
+            try t.expect(std.mem.startsWith(u8, s, "\x1b[?2026h"));
+            try t.expect(std.mem.endsWith(u8, s, "\x1b[?2026l"));
+        }
+    }
+    try t.expectEqual(@as(u1, 0), term.out_to);
+    // A frame that changes nothing writes nothing.
+    const idle = term.writes;
+    frame(ed, &v);
+    try t.expect(std.mem.eql(u64, &idle, &term.writes));
+    // Without a pair, one write to Tern's own terminal.
+    term.fd_out[1] = -1;
+    invalidate();
+    const alone = term.writes;
+    frame(ed, &v);
+    try drain(top.master, &got[0]);
+    try t.expectEqual(@as(u64, 1), term.writes[0] - alone[0]);
+    try t.expect(std.mem.startsWith(u8, got[0].items, "\x1b[?2026h") and std.mem.endsWith(u8, got[0].items, "\x1b[?2026l"));
+}
+
+test "a pair attached shows no blank screen before its first frame, and its first frame is whole (T470)" {
+    const t = std.testing;
+    const ed = try gpa.create(Editor);
+    defer gpa.destroy(ed);
+    ed.* = .{};
+    try ed.init();
+    var v = engine.Vim{ .ed = ed };
+    const top = try testPty(8, 40);
+    const bot = try testPty(6, 40);
+    defer for ([_]std.posix.fd_t{ top.master, top.slave, bot.master }) |fd| sys.close(fd);
+    const saved = term.fd_out;
+    defer term.fd_out = saved;
+    term.fd_out[0] = top.slave;
+    defer invalidate();
+    try term.attach(bot.slave, bot.slave);
+    defer term.detach();
+    var got: std.ArrayList(u8) = .empty;
+    defer got.deinit(t.allocator);
+    try drain(bot.master, &got);
+    // Nothing yet: no alternate screen shown empty, no clear.
+    try t.expectEqualStrings("", got.items);
+    invalidate();
+    frame(ed, &v);
+    try drain(bot.master, &got);
+    const s = got.items;
+    try t.expect(std.mem.startsWith(u8, s, "\x1b[?2026h"));
+    try t.expect(std.mem.endsWith(u8, s, "\x1b[?2026l"));
+    try t.expect(countOf(s, "\x1b[?1049h") == 1);
+    try t.expect(countOf(s, "\x1b[2J") == 0);
 }
