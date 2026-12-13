@@ -363,7 +363,7 @@ pub const Vim = struct {
                 v.rec_reg = i;
                 v.rec_bytes.clearRetainingCapacity();
                 if (c >= 'A' and c <= 'Z') try v.rec_bytes.appendSlice(gpa, v.ed.reg(i).text);
-                v.ed.message("recording @{u}", .{std.ascii.toLower(@intCast(c))});
+                v.ed.prompt("recording @{u}", .{std.ascii.toLower(@intCast(c))});
                 v.reset();
             },
             .play => {
@@ -613,7 +613,7 @@ pub const Vim = struct {
         v.jmp.back = back;
         v.jmp.typed = .{};
         v.pending = .jump;
-        v.ed.message("char 1: ", .{});
+        v.ed.prompt("char 1: ", .{});
     }
 
     /// What the current window shows, as draw.zig lays it out.
@@ -643,7 +643,7 @@ pub const Vim = struct {
                     j.c1 = ch;
                     j.phase = .char2;
                     v.pending = .jump;
-                    v.ed.message("char 2: ", .{});
+                    v.ed.prompt("char 2: ", .{});
                     return;
                 }
                 try jump.candidates(v.buf(), v.jumpView(), v.cur(), j.c1, ch, j.back, &j.cands, &v.scratch, gpa);
@@ -662,7 +662,7 @@ pub const Vim = struct {
                 j.typed = .{};
                 j.phase = .label;
                 v.pending = .jump;
-                v.ed.message("jump: ", .{});
+                v.ed.prompt("jump: ", .{});
             },
             .label => {
                 v.pending = .jump;
@@ -672,7 +672,7 @@ pub const Vim = struct {
                     .miss => {
                         var nb: [32]u8 = undefined;
                         // Prefixed with jump: so the prompt stays while labels show.
-                        v.ed.message("jump: No such candidate: {s}, hit `C-g' to quit.", .{keys.name(k, &nb)});
+                        v.ed.prompt("jump: No such candidate: {s}, hit `C-g' to quit.", .{keys.name(k, &nb)});
                     },
                 }
             },

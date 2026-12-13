@@ -543,6 +543,66 @@
           (close! scr)
           (fs/delete-tree d))))))
 
+(defn messages-check
+  "No message stays stuck on the bottom row (T455, o7759). In varv's Inbox,
+  . on a thread with no open ask is no error: nothing red shows. In a file,
+  an error (E492) shows, stays through a key typed at once, and is gone
+  after the next key once it had time to be read; a routine message goes
+  on the next key; either goes by itself after its time. :messages lists
+  them all afterwards."
+  [tern]
+  (let [d (tmpdir "tern-messages.")
+        [cfg home state] (map #(path d %) ["cfg" "home" "state"])]
+    (doseq [x [(path cfg "tern") home state]] (fs/create-dirs x))
+    (spit (path d "f.txt") "one\ntwo\nthree\nfour\nfive\n")
+    (spit (path cfg "tern" "init.clj")
+          (str "(ns user.config (:require [tern.api :as t] [tern.mod.varv :as varv]))\n(t/reload-on-save! false)\n"
+               "(load-file \"" (abs "src/clj/tern/mod/varv.clj") "\")\n(t/modules! :varv)\n"
+               "(alter-var-root #'varv/listen! (constantly (fn [])))\n"
+               "(alter-var-root #'varv/fetch-progress (constantly (fn [_] [])))\n"
+               "(alter-var-root #'tern.main/message-ms (constantly 2000))\n(alter-var-root #'tern.main/error-ms (constantly 4000))\n"
+               "(alter-var-root #'varv/call! (constantly (fn [{:keys [command]}] (case command :thread {:id \"T1\" :asks []} nil))))\n"
+               "(alter-var-root #'varv/fetch (constantly (fn [] {:sections {:badge 0 :sections [{:section :new :threads [{:id \"T1\" :title \"first\"} {:id \"T2\" :title \"second\"}]}]} :lines []})))\n"))
+    (let [env {"HOME" home "TERN_LEADER" "/dev/null" "XDG_RUNTIME_DIR" d "XDG_CONFIG_HOME" cfg "XDG_STATE_HOME" state}
+          bottom (fn [scr] (strip (text scr (dec (rows scr)))))]
+      (let [scr (screen [(abs tern)] 60 20 (assoc env "TERN_VARV" "inbox" "TERN_VARV_PANES" "0") d)]
+        (try
+          (wait-for #(str/includes? (shown scr) "T2") 8.0 [scr])
+          (pump scr 0.3 2)
+          (send! scr ".")
+          (pump scr 0.5 2)
+          (check "messages: . on a thread with no open ask shows no error" (not (str/includes? (bottom scr) "recommended")) scr)
+          (send! scr "jk")
+          (check "messages: nothing stays on the Inbox's bottom row" (= "" (bottom scr)) scr)
+          (finally (close! scr))))
+      (let [scr (screen [(abs tern) "f.txt"] 60 12 env d)]
+        (try
+          (pump scr 0.15 5)
+          (send! scr ":nope\r")
+          (check "messages: an error shows" (str/includes? (bottom scr) "E492") scr)
+          (send! scr "j")
+          (check "messages: a key typed at once leaves the error to be read" (str/includes? (bottom scr) "E492") scr)
+          (sleep 2.0)
+          (send! scr "j")
+          (check "messages: the next key after that clears the error" (= "" (bottom scr)) scr)
+          (send! scr "\u0007")
+          (check "messages: C-g shows a routine message" (str/includes? (bottom scr) "lines") scr)
+          (send! scr "k")
+          (check "messages: the next key clears it" (= "" (bottom scr)) scr)
+          (send! scr "\u0007")
+          (wait-for #(= "" (bottom scr)) 8.0 [scr])
+          (check "messages: a routine message goes by itself" (= "" (bottom scr)) scr)
+          (send! scr ":nope\r")
+          (wait-for #(= "" (bottom scr)) 8.0 [scr])
+          (check "messages: an error goes by itself" (= "" (bottom scr)) scr)
+          (send! scr ":messages\r")
+          (wait-for #(str/includes? (shown scr) "E492") 3.0 [scr])
+          (check "messages: :messages lists the error and the routine message"
+                 (and (str/includes? (shown scr) "E492") (str/includes? (shown scr) "lines")) scr)
+          (finally
+            (close! scr)
+            (fs/delete-tree d)))))))
+
 (defn- grid [scr] (select-keys @scr [:cells :fg :bg]))
 
 (defn- frames-of
@@ -656,5 +716,6 @@
 (when (= *file* (System/getProperty "babashka.file"))
   (let [[what tern] *command-line-args*]
     ((get {"wrap" wrap-org-check "reload" reload-check "clipboard" clipboard-check "popup" popup-check
-           "glass" glass-check "varv-glass" varv-glass-check "varv-pages" varv-pages-check "latin1" latin1-check "anchor" anchor-check} what) tern)
+           "glass" glass-check "varv-glass" varv-glass-check "varv-pages" varv-pages-check "latin1" latin1-check "anchor" anchor-check
+           "messages" messages-check} what) tern)
     (System/exit (if (seq @fails) 1 0))))

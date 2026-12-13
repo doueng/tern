@@ -161,6 +161,17 @@
 ;; Messages.
 
 (defn message [& xs] (tern.core/message (str/join " " xs)))
+
+(defonce ^{:doc "Every message shown, oldest first, at most message-log-max:
+  {:at ms :text s :error bool}. :messages (SPC h e) lists them; the echo
+  line itself forgets a message on the next key or after its time (T455)."}
+  message-log (atom []))
+(def message-log-max 200)
+
+(defn log-message! [text error]
+  (swap! message-log #(let [e {:at (System/currentTimeMillis) :text text :error (boolean error)}
+                              v (if (= (select-keys (peek %) [:text :error]) (select-keys e [:text :error])) (conj (pop %) e) (conj % e))]
+                        (if (> (count v) message-log-max) (subvec v (- (count v) message-log-max)) v))))
 (defn error-message [& xs] (tern.core/error-message (str/join " " xs)))
 
 ;; Buffers.

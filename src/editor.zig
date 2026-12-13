@@ -253,6 +253,13 @@ pub const Editor = struct {
     msg: [512]u8 = undefined,
     msg_len: usize = 0,
     msg_error: bool = false,
+    /// Bumped by every message, so the loop (tern.main) can tell a new one
+    /// from the one it has shown and expire it: on the next key, or after
+    /// its time (T455).
+    msg_gen: u64 = 0,
+    /// A prompt (recording @q, an avy jump's char 1:) stays while its state
+    /// lasts; the engine clears it when that ends.
+    msg_sticky: bool = false,
     quit: bool = false,
     rows: u16 = 24,
     cols: u16 = 80,
@@ -293,6 +300,14 @@ pub const Editor = struct {
         const s = std.fmt.bufPrint(&ed.msg, fmt, args) catch ed.msg[0..];
         ed.msg_len = s.len;
         ed.msg_error = false;
+        ed.msg_sticky = false;
+        ed.msg_gen +%= 1;
+    }
+
+    /// A message that stays while the state it prompts for lasts.
+    pub fn prompt(ed: *Editor, comptime fmt: []const u8, args: anytype) void {
+        ed.message(fmt, args);
+        ed.msg_sticky = true;
     }
 
     pub fn errorMsg(ed: *Editor, comptime fmt: []const u8, args: anytype) void {

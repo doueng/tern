@@ -11,6 +11,40 @@
 (def which-key-ms 400)
 (def timeout-ms 600)
 
+;; The echo line forgets a message, as Vim and Emacs do (T455): on the next
+;; key, or after message-ms (an error: error-ms). An error outlasts keys
+;; typed in its first error-read-ms, so it can be read; :messages (SPC h e)
+;; keeps them all. A prompt (recording @q, a jump's char 1:) stays while
+;; its state lasts.
+(def message-ms 4000)
+(def error-ms 10000)
+(def error-read-ms 1500)
+
+(defonce shown (atom nil))
+
+(defn- note-message!
+  "The message the command line holds: {:gen :at :text :error :sticky}, a
+  new one logged."
+  []
+  (let [[gen text error sticky] (tern.core/message-state)]
+    (when (not= gen (:gen @shown))
+      (reset! shown {:gen gen :at (System/currentTimeMillis) :text text :error error :sticky sticky})
+      (when (and (seq text) (not sticky)) (t/log-message! text error)))
+    @shown))
+
+(defn- expires? [{:keys [text sticky]}] (and (seq text) (not sticky)))
+
+(defn- clear-message! [{:keys [gen]}]
+  (tern.core/clear-message! gen)
+  (swap! shown assoc :text ""))
+
+(defn- expire-message!
+  "The message goes once it has been shown its time."
+  []
+  (let [{:keys [at error] :as s} (note-message!)]
+    (when (and (expires? s) (>= (- (System/currentTimeMillis) at) (if error error-ms message-ms)))
+      (clear-message! s))))
+
 (defn- mode-keys
   "The keymaps to try for the current mode, most specific first."
   []
@@ -153,8 +187,10 @@
   "One turn of the loop."
   []
   (tern.core/redraw)
-  (let [wait (cond (seq @pending) which-key-ms
+  (let [before (note-message!)
+        wait (cond (seq @pending) which-key-ms
                    (or (seq @t/timers) (seq @t/inbox)) 100
+                   (expires? before) 250
                    :else 1000)
         k (tern.core/read-key wait)]
     (if k
@@ -169,8 +205,14 @@
           (timeout-pending!)
           (which-key @pending))))
     (when-let [r (tern.core/take-request)] (handle-request r))
+    ;; A key clears the message it found, unless that key set a new one
+    ;; (clear-message! keeps a newer one) or it is an error still being read.
+    (when (and k (expires? before)
+               (or (not (:error before)) (>= (- (System/currentTimeMillis) (:at before)) error-read-ms)))
+      (clear-message! before))
     (run-posted!)
     (run-timers!)
+    (expire-message!)
     ;; Config: init.clj when saved, and requests from other Terns (tern.reload).
     (reload/check-reload!)
     (reload/check-requests! (seq @pending))))

@@ -201,6 +201,8 @@ echo '== not UTF-8 (T437: a Latin-1 line on the command line by C-r, a 0xFF byte
 snabb test/screen.clj latin1 rel/tern
 echo '== bottom anchor (T442: a view at its end keeps it on the bottom row when narrowed, widened, made taller, and after a side split opened and closed)'
 snabb test/screen.clj anchor rel/tern
+echo '== messages (T455: no message stays on the bottom row: the next key or its time clears it, an error outlasts keys for 1.5 s, :messages keeps them; . with nothing to accept is no error)'
+snabb test/screen.clj messages rel/tern
 
 echo '== Rex pane: the wrap walk (goldens in test/rex/golden), Ctrl+j and Ctrl+k move focus, not Enter, the file tree (SPC e, rename, delete to the Trash, open), and k and j typed fast, scrolled by the Rex emulator (DECSTBM, SD/SU) to the right screen'
 # Tern in panes of a throwaway Rex server, as rexdrive scenarios (guix's

@@ -650,14 +650,14 @@
 (doseq [n (range 1 10)]
   (t/command! (str "varv-inbox-pick-" n) (str "Pick option " n " of the ask here.") #(pick! n) :module "tern.mod.varv"))
 
-(defcommand varv-inbox-pick-recommended "Pick the recommended option of the ask here." []
+(defcommand varv-inbox-pick-recommended "Pick the recommended option of the ask here; with none (no open ask, or one without a pick) nothing happens, and no error (T455)." []
   (let [{:keys [thread ask]} (here)]
     (when thread
       (act! #(let [t (call! {:command :thread :args {:id thread}})
                    a (or (some (fn [a] (when (= ask (:id a)) a)) (:asks t)) (last (filter (fn [a] (= :open (:state a))) (sort-by :seq (:asks t)))))
                    n (some (fn [[i o]] (when (= (:id o) (:recommended a)) (inc i))) (map-indexed vector (:options a)))]
-               (if n ((pane 'pick!) thread n :ask (:id a)) (throw (ex-info "no recommended option" {}))))
-            "picked the recommended option (s sends)"))))
+               (when n ((pane 'pick!) thread n :ask (:id a)) true))
+            #(if % "picked the recommended option (s sends)" (str thread ": nothing recommended to accept"))))))
 
 (defcommand varv-inbox-answer "Answer the ask here in your own words; C-n sends, C-c C-c keeps it as a draft." []
   (let [{:keys [thread ask]} (here)]

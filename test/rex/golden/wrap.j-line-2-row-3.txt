@@ -13,5 +13,5 @@
   word word word word word word word word word word word
   word word word word word word word word word word word
  NORMAL  sample.txt                             text  2:109
-wrap here: on
+
 -- cursor 4,3

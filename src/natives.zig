@@ -206,6 +206,22 @@ fn errorMessage(args: []Value) E!Value {
     return .nil;
 }
 
+/// [gen text error? sticky?]: the message the command line holds, "" when none.
+fn messageState(args: []Value) E!Value {
+    try arity(args, 0, "message-state");
+    return api.coll.vectorFrom(&.{ fixV(ed.msg_gen), try strV(ed.msg[0..ed.msg_len]), Value.bool_(ed.msg_error), Value.bool_(ed.msg_sticky) });
+}
+
+/// Clears the message numbered GEN, unless a newer one replaced it.
+fn clearMessage(args: []Value) E!Value {
+    try arity(args, 1, "clear-message!");
+    if (ed.msg_gen != try uint(args[0], "clear-message!")) return Value.bool_(false);
+    ed.msg_len = 0;
+    ed.msg_error = false;
+    ed.msg_sticky = false;
+    return Value.bool_(true);
+}
+
 fn takeRequest(args: []Value) E!Value {
     try arity(args, 0, "take-request");
     if (!ed.has_request) return .nil;
@@ -1172,6 +1188,8 @@ const entries = [_]Entry{
     .{ .name = "parse-key", .f = parseKey },
     .{ .name = "message", .f = message },
     .{ .name = "error-message", .f = errorMessage },
+    .{ .name = "message-state", .f = messageState },
+    .{ .name = "clear-message!", .f = clearMessage },
     .{ .name = "take-request", .f = takeRequest },
     .{ .name = "ex", .f = exCmd },
     .{ .name = "quit?", .f = quitP },

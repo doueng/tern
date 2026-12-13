@@ -57,6 +57,15 @@
     (when-let [o (t/select "Describe option: " opts)]
       (t/message o "=" (pr-str (tern.core/option o)) "  (:set" (str o "!") "toggles, :set" (str o "=N") "sets)"))))
 
+(defcommand messages "SPC h e, :messages: the messages the echo line showed, newest last; errors marked E." []
+  (let [log @t/message-log
+        fmt (java.time.format.DateTimeFormatter/ofPattern "HH:mm:ss")
+        at #(.format fmt (java.time.LocalDateTime/ofInstant (java.time.Instant/ofEpochMilli %) (java.time.ZoneId/systemDefault)))]
+    (t/show-text! "*messages*" (if (empty? log)
+                                  "no messages yet"
+                                  (str/join "\n" (for [{:keys [text error] t :at} log] (str (at t) (if error " E " "   ") text)))))
+    (t/keys! "G")))
+
 (defcommand describe-module "Show the modules and which are on." []
   (t/show-text! "*Help*" (str/join "\n" (for [[k {:keys [doc]}] @t/module-table]
                                             (str (if (@t/enabled k) "[x] " "[ ] ") (name k) "  " doc)))))
@@ -367,7 +376,7 @@
                     ["SPC s b" "search-buffer"] ["SPC s p" "search-project"] ["SPC s d" "search-directory"] ["SPC /" "search-project"]
                     ["SPC *" "search-project-at-point"] ["SPC p p" "switch-project"] ["SPC p f" "project-find-file"]
                     ["SPC h k" "describe-key"] ["SPC h f" "describe-command"] ["SPC h v" "describe-variable"]
-                    ["SPC h m" "describe-module"] ["SPC h r r" "reload-config"] ["SPC t l" "toggle-line-numbers"] ["SPC t L" "toggle-line-numbers-global"]
+                    ["SPC h m" "describe-module"] ["SPC h e" "messages"] ["SPC h r r" "reload-config"] ["SPC t l" "toggle-line-numbers"] ["SPC t L" "toggle-line-numbers-global"]
                     ["SPC t w" "toggle-wrap"] ["SPC t W" "toggle-wrap-global"]
                     ["SPC t p" "toggle-parinfer"] ["SPC q q" "quit"] ["SPC q Q" "quit-force"] ["SPC q r" "restart"] ["SPC c x" "show-diagnostic"]]]
     (t/bind! [:normal :visual] ks cmd))
