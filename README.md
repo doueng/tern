@@ -41,7 +41,12 @@ Your config is `~/.config/tern/init.clj`. Tern reloads it when you save it:
 (t/bind! :normal "SPC i d" "insert-date" "Insert date")
 ```
 
-More in docs/init.example.clj. `./check.sh` runs the tests; the timing
+More in docs/init.example.clj.
+
+In a terminal that supports program resume (OSC 7577, such as Rex), Tern
+reports `tern --resume FILE`, so after the terminal or the machine restarts
+it comes back on the same files at the same places; `:q` clears it
+(src/clj/tern/resume.clj). `./check.sh` runs the tests; the timing
 gates (microbenchmarks against bench/baseline.json, key latency, open and RSS
 budgets, and with COMPARE=1 the race against Neovim and Doom Emacs) are left
 out of it, since a loaded machine fails them, and run by hand on a quiet

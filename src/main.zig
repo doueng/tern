@@ -4,6 +4,7 @@
 //! thread.
 //!
 //!   tern [FILE...]                 edit
+//!   tern --resume FILE             edit FILE's session again (tern.resume)
 //!   tern --batch [EX]              headless: cases on stdin (headless.zig)
 //!   tern --eval EXPR               evaluate Clojure inside Tern, print it
 //!   tern --attach SOCKET           this terminal becomes the bottom of the
@@ -22,6 +23,7 @@ const libs = [_]snabb.Lib{
     .{ .name = "tern.core", .src = @embedFile("clj/tern/core.clj") },
     .{ .name = "tern.api", .src = @embedFile("clj/tern/api.clj") },
     .{ .name = "tern.reload", .src = @embedFile("clj/tern/reload.clj") },
+    .{ .name = "tern.resume", .src = @embedFile("clj/tern/resume.clj") },
     .{ .name = "tern.control", .src = @embedFile("clj/tern/control.clj") },
     .{ .name = "tern.pair", .src = @embedFile("clj/tern/pair.clj") },
     .{ .name = "tern.main", .src = @embedFile("clj/tern/main.clj") },
@@ -45,7 +47,7 @@ fn init() anyerror!void {
     try natives.define();
     // Tern's namespaces are read and compiled here, once, so the image
     // holds them and a start only maps it.
-    _ = try eval("(require 'tern.api 'tern.reload 'tern.control 'tern.pair 'tern.main 'tern.default 'tern.mod.lisp 'tern.mod.org 'tern.mod.jj 'tern.mod.lsp 'tern.mod.rex 'tern.tree.plan 'tern.tree.fs 'tern.mod.tree 'tern.varv.view 'tern.mod.varv 'tern.mod.notify)");
+    _ = try eval("(require 'tern.api 'tern.reload 'tern.resume 'tern.control 'tern.pair 'tern.main 'tern.default 'tern.mod.lisp 'tern.mod.org 'tern.mod.jj 'tern.mod.lsp 'tern.mod.rex 'tern.tree.plan 'tern.tree.fs 'tern.mod.tree 'tern.varv.view 'tern.mod.varv 'tern.mod.notify)");
 }
 
 fn eval(src: []const u8) !api.value.Value {

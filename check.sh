@@ -173,6 +173,9 @@ XDG_RUNTIME_DIR=$cfg XDG_CONFIG_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval 
 rm -rf "$cfg"
 snabb test/screen.clj reload rel/tern
 
+echo '== resume (OSC 7577: tern --resume FILE reported with its directory and signed; FILE follows files and cursor; a hang-up keeps it, tern --resume brings files and cursor back, :q clears; no token, no report; the spec'\''s examples)'
+snabb test/resume_test.clj rel/tern
+
 echo '== control (the port lists windows, buffers and views and shows one; wake! ends the wait for a key)'
 cfg=$(mktemp -d)
 sleep 30 | XDG_RUNTIME_DIR=$cfg XDG_CONFIG_HOME=$cfg REX_BLOCK=block:test TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/control.clj")'

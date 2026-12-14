@@ -6,7 +6,8 @@
             [tern.api :as t]
             [tern.control :as control]
             [tern.pair :as pair]
-            [tern.reload :as reload]))
+            [tern.reload :as reload]
+            [tern.resume :as resume]))
 
 (def which-key-ms 400)
 (def timeout-ms 600)
@@ -240,9 +241,12 @@
     (control/start!)
     (reload/load-config!)
     ;; tern --restore FILE: a restart in place (SPC q r) reopens its files.
-    (if (= "--restore" (first files))
-      (reload/restore! (second files))
+    ;; tern --resume FILE: the terminal brings this Tern back (OSC 7577).
+    (case (first files)
+      "--restore" (reload/restore! (second files))
+      "--resume" (resume/resume! (second files))
       (doseq [f files] (tern.core/open! f)))
+    (resume/start! (when (= "--resume" (first files)) (second files)))
     (t/run-hook :startup)
     ;; What startup posted (TERN_VARV's view, T426) runs before the first
     ;; frame, so that frame is already the view in its own style: no
@@ -255,5 +259,8 @@
              (reset! pending [])
              (t/error-message (str "error: " (or (ex-message e) e)))))
       (when-not (tern.core/quit?) (recur)))
+    ;; Only :q and its kin end the loop; a closed terminal kills Tern
+    ;; (SIGHUP), which leaves the record for the restart.
+    (resume/quit!)
     (t/run-hook :quit)
     (finally (pair/stop!) (tern.core/leave-terminal!))))

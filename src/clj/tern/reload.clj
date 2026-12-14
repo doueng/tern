@@ -256,14 +256,17 @@
         (register!)
         (t/error-message (str "restart: " why))
         nil)
-    (let [f (str (run-dir) "/restore-" (:pid @me) ".edn")
+    ;; A Tern the terminal can resume (tern.resume) restarts on its own
+    ;; state file, so the terminal's record still names the right file.
+    (let [resume-file ((requiring-resolve 'tern.resume/file))
+          f (or resume-file (str (run-dir) "/restore-" (:pid @me) ".edn"))
           {:keys [launcher argv0]} @me]
       (.mkdirs (java.io.File. (run-dir)))
       (spit f (pr-str (session)))
       (t/run-hook :quit)
       (reset! restart-status {:at (System/currentTimeMillis) :exec launcher})
       (register!)
-      (tern.core/exec! launcher [(or argv0 "tern") "--restore" f]))))
+      (tern.core/exec! launcher [(or argv0 "tern") (if resume-file "--resume" "--restore") f]))))
 
 (defn- handle-request! [{:keys [id op]} pending?]
   (reset! handled id)

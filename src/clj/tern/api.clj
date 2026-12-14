@@ -335,8 +335,10 @@
 
 (defn sh
   "Runs argv (strings) in dir; {:exit :out :err}. Waits on this fiber
-  only, so the screen stays live."
+  only, so the screen stays live. The terminal's resume token stays here
+  (tern.resume reports for Tern; its commands do not report)."
   [dir & argv]
   (let [p (apply (requiring-resolve 'babashka.process/process)
-                 {:dir dir :out :string :err :string :in ""} argv)]
+                 {:dir dir :out :string :err :string :in ""
+                  :env (dissoc (into {} (System/getenv)) "OSC7577_TOKEN")} argv)]
     @p))
