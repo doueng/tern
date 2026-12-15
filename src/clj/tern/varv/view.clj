@@ -15,11 +15,11 @@
 
 (defn heading-name
   "The part of a heading that names it in its parent: a thread's or ask's
-  id, else its words (Details, Answer, Last message, Progress)."
+  or follow-up's id, else its words (Details, Answer, Last message, Progress)."
   [level title]
   (let [words (str/split title #" ")]
     (cond (and (= 1 level) (re-matches #"[A-Z-]+" (first words)) (second words)) (second words)
-          (re-matches #"a\d+" (first words)) (first words)
+          (re-matches #"[af]\d+" (first words)) (first words)
           (str/starts-with? title "Last message") "Last message"
           :else title)))
 
@@ -80,7 +80,7 @@
                          (str/ends-with? key "/Last message") (not split?)
                          (= 1 level) (and (not split?)
                                           (or (str/starts-with? title "ARCHIVED ")
-                                              (not-any? #(and (str/starts-with? (:key %) (str key "/a")) (= 2 (:level %)))
+                                              (not-any? #(and (re-find #"/[af]\d+$" (:key %)) (str/starts-with? (:key %) (str key "/")) (= 2 (:level %)))
                                                         (outline lines))))
                          :else false)]
          key)))
@@ -96,6 +96,11 @@
   "The ask id whose subtree holds source line I, or nil."
   [lines i]
   (some->> (some-> (key-at lines i) (str/split #"/")) second (re-matches #"a\d+")))
+
+(defn followup-at
+  "The follow-up id whose subtree holds source line I, or nil."
+  [lines i]
+  (some->> (some-> (key-at lines i) (str/split #"/")) second (re-matches #"f\d+")))
 
 (defn option-at
   "The 1-based option number of an ask's option line, or nil."
@@ -120,22 +125,37 @@
 
 (defn row-line
   "Thread T, a row of the controller's sections, as one list line of WIDTH
-  columns: unseen mark, status, id, title, open asks and age."
-  [{:keys [id title status asks age unseen]} width]
+  columns: unseen mark, status, id, title, open asks (2?), follow-ups to
+  triage (1f) and age."
+  [{:keys [id title status asks followups age unseen]} width]
   (let [n (count asks)
-        right (str/trim (str (if (pos? n) (str n "?") "") " " age))
+        f (count followups)
+        right (str/trim (str (if (pos? n) (str n "?") "") (if (pos? f) (str " " f "f") "") " " age))
         tw (max 8 (- width 9 (max 6 (count right))))
         title (let [t (str/replace (str title) #"\s+" " ")] (if (> (count t) tw) (str (subs t 0 (dec tw)) "…") t))]
     (str (if unseen "•" " ") (get glyphs status "·") " " (format "%-4s" id) " "
          (format (str "%-" tw "s") title) " " (format (str "%" (max 6 (count right)) "s") right))))
 
+(def needs-you-sections
+  "The sections whose threads wait on you (varv.super.model/needs-you-sections)."
+  #{:stopped :waiting :followups})
+
 (defn list-lines
   "The thread list of ROWS, archived ones as one row unless SHOW-ARCHIVED:
-  {:lines :ids}, IDS the thread on each line (or :archived, or nil)."
+  {:lines :ids}, IDS the thread on each line (or :archived, or nil). The
+  threads that wait on you come first under a Needs you line that counts
+  their open asks and follow-ups."
   [rows width show-archived]
   (let [archived (filter #(= :archived (:section %)) rows)
         live (remove #(= :archived (:section %)) rows)
-        shown (concat (map (fn [r] [(row-line r width) (:id r)]) live)
+        you (filter #(needs-you-sections (keyword (:section %))) live)
+        n-asks (reduce + (map (comp count :asks) you))
+        n-fus (reduce + (map (comp count :followups) you))
+        shown (concat (when (seq you)
+                        [[(str "  Needs you · " (str/join ", " (remove nil? [(when (pos? n-asks) (str n-asks " ask" (when (> n-asks 1) "s")))
+                                                                             (when (pos? n-fus) (str n-fus " follow-up" (when (> n-fus 1) "s")))])))
+                          nil]])
+                      (map (fn [r] [(row-line r width) (:id r)]) live)
                       (when (seq archived)
                         (cons [(str "  " (if show-archived "▾" "▸") " " (count archived) " archived") :archived]
                               (when show-archived (map (fn [r] [(row-line r width) (:id r)]) archived))))

@@ -293,7 +293,7 @@
       (show! thread-buf (str/join "\n" vl) "org" :wrap true :glass true)
       (goto-line! thread-buf (if before
                                (land tl src before)
-                               (or (some (fn [[i l]] (when (re-find #"^\*\* a\d+" l) i)) (map-indexed vector vl)) 0))))))
+                               (or (some (fn [[i l]] (when (re-find #"^\*\* [af]\d+" l) i)) (map-indexed vector vl)) 0))))))
 
 (defn draw-list! []
   (let [{:keys [sections selected show-archived]} @inbox
@@ -460,7 +460,7 @@
 ;;; Where the cursor is, for the keys and for voice.
 
 (defn here
-  "{:thread :ask :line :src-line} under the cursor in an Inbox buffer."
+  "{:thread :ask :followup :line :src-line} under the cursor in an Inbox buffer."
   []
   (let [n (:name (t/buffer))
         [l _] (tern.core/line-col)
@@ -469,10 +469,10 @@
       (= n list-buf) {:thread (let [id (get (:list-ids st) l)] (when (string? id) id)) :row (get (:list-ids st) l)}
       (= n thread-buf) (let [i (get (:thread-src st) l)
                              tl (:thread-lines st)]
-                         {:thread (:selected st) :ask (when i (v/ask-at tl i)) :line (when i (get tl i)) :key (when i (v/key-at tl i))})
+                         {:thread (:selected st) :ask (when i (v/ask-at tl i)) :followup (when i (v/followup-at tl i)) :line (when i (get tl i)) :key (when i (v/key-at tl i))})
       (= n outline-buf) (let [i (get (:outline-src st) l)
                               ls (:lines st)]
-                          {:thread (when i (v/thread-at ls i)) :ask (when i (v/ask-at ls i)) :line (when i (get ls i)) :key (when i (v/key-at ls i))})
+                          {:thread (when i (v/thread-at ls i)) :ask (when i (v/ask-at ls i)) :followup (when i (v/followup-at ls i)) :line (when i (get ls i)) :key (when i (v/key-at ls i))})
       :else {:thread (some->> n (re-find #"T\d+"))})))
 
 (defn thread-here [] (or (:thread (here)) (throw (ex-info "no thread here" {}))))
@@ -707,13 +707,36 @@
 (defcommand varv-inbox-read-all "Mark every unread thread read." []
   (act-in-place! #((pane 'read!) ["all"] true) "all read"))
 
-(defcommand varv-inbox-archive "Archive the thread." []
-  (let [thread (thread-here)] (act-in-place! #(call! {:command :archive! :args {:thread thread}}) (str "archived " thread))))
+;; On a follow-up (T495), a, d and x triage it: accept starts the Worker
+;; that takes it, defer snoozes it until a date or a thread's Worker
+;; finishes, dismiss keeps a reason. Elsewhere a archives and x cancels.
 
-(defcommand varv-inbox-cancel "Cancel the thread's Worker, after asking." []
-  (let [thread (thread-here)]
-    (when (t/yes? (str "Cancel " thread "'s Worker?"))
-      (act! #((pane 'cancel!) thread) (str "cancelled " thread)))))
+(defn- accept-followup! [id]
+  (when (t/yes? (str "Accept " id ": start a Worker on it?"))
+    (act! #((pane 'accept!) [id]) #(str "accepted " id " into " (:thread %) " (" (:id %) ")"))))
+
+(defn- dismiss-followup! [id]
+  (when-let [reason (some-> (t/read-line* (str "Dismiss " id ", because: ")) str/trim not-empty)]
+    (act-in-place! #((pane 'dismiss!) [id] reason) (str "dismissed " id))))
+
+(defcommand varv-inbox-defer "Defer the follow-up here until a date, tomorrow, next week or a thread's Worker finishing." []
+  (if-let [id (:followup (here))]
+    (when-let [w (t/select (str "Defer " id " until: ") ["tomorrow" "next week" "a date or thread…"])]
+      (when-let [w (if (= "a date or thread…" w) (some-> (t/read-line* "Until (2026-12-20) or after (T12): ") str/trim not-empty) w)]
+        (act-in-place! #((pane 'defer!) [id] w) (str "deferred " id " until " w))))
+    (t/message "d defers a follow-up: put the cursor on one (** f12)")))
+
+(defcommand varv-inbox-archive "Accept the follow-up here, else archive the thread." []
+  (if-let [id (:followup (here))]
+    (accept-followup! id)
+    (let [thread (thread-here)] (act-in-place! #(call! {:command :archive! :args {:thread thread}}) (str "archived " thread)))))
+
+(defcommand varv-inbox-cancel "Dismiss the follow-up here, else cancel the thread's Worker, after asking." []
+  (if-let [id (:followup (here))]
+    (dismiss-followup! id)
+    (let [thread (thread-here)]
+      (when (t/yes? (str "Cancel " thread "'s Worker?"))
+        (act! #((pane 'cancel!) thread) (str "cancelled " thread))))))
 
 (defcommand varv-inbox-resume "Resume a Worker whose session ended, or one a usage limit paused." []
   (let [thread (thread-here)] (act! #(call! {:command :resume! :args {:thread thread}}) (str "resuming " thread))))
@@ -1455,7 +1478,7 @@
   [["RET" "varv-inbox-ret"] ["." "varv-inbox-pick-recommended"] ["i" "varv-inbox-answer"] ["r" "varv-inbox-read"]
    ["s" "varv-inbox-send"] ["S" "varv-inbox-send-all"] ["C-n" "varv-inbox-send"] ["C-c C-k" "varv-inbox-clear"]
    ["A" "varv-inbox-approve"] ["m" "varv-inbox-read"] ["M" "varv-inbox-read-all"] ["U" "varv-inbox-unread"]
-   ["D" "varv-inbox-dismiss"] ["a" "varv-inbox-archive"] ["x" "varv-inbox-cancel"] ["u" "varv-inbox-resume"]
+   ["D" "varv-inbox-dismiss"] ["a" "varv-inbox-archive"] ["x" "varv-inbox-cancel"] ["d" "varv-inbox-defer"] ["u" "varv-inbox-resume"]
    ["R" "varv-router"] ["] t" "varv-inbox-next-waiting"] ["[ t" "varv-inbox-previous-waiting"]
    ["o" "varv-inbox-other-pane"] ["g v" "varv-inbox-toggle-view"] ["J" "varv-inbox-jjui"] ["g J" "varv-inbox-jjui-close"]
    ["g r" "varv-inbox-refresh"] ["g n" "varv-inbox-do-not-disturb"] ["g ?" "varv-inbox-help"] ["TAB" "varv-inbox-fold"]

@@ -144,10 +144,36 @@
   (let [{:keys [lines ids]} (v/list-lines [{:id "T2" :title "Two" :status :on-you :asks [{}] :age "now" :unseen true :section :waiting}
                                            {:id "T1" :title "One" :status :done :asks [] :age "1d" :section :archived}]
                                           40 false)]
-    (is (= ["T2" :archived nil nil] ids))
-    (is (str/starts-with? (first lines) "•● T2   Two"))
-    (is (= 40 (count (first lines))))
-    (is (= "  ▸ 1 archived" (second lines)))))
+    (is (= [nil "T2" :archived nil nil] ids))
+    (is (= "  Needs you · 1 ask" (first lines)) "what waits on you comes first, counted (T495)")
+    (is (str/starts-with? (second lines) "•● T2   Two"))
+    (is (= 40 (count (second lines))))
+    (is (= "  ▸ 1 archived" (nth lines 2))))
+  (testing "a thread with follow-ups to triage counts them on its row and under Needs you"
+    (let [{:keys [lines ids]} (v/list-lines [{:id "T3" :title "Three" :status :on-you :asks [] :followups [{} {}] :age "2h" :section :followups}
+                                             {:id "T1" :title "One" :status :working :asks [] :age "1m" :section :working}]
+                                            40 false)]
+      (is (= [nil "T3" "T1" nil nil] ids))
+      (is (= "  Needs you · 2 follow-ups" (first lines)))
+      (is (str/ends-with? (second lines) "2f 2h"))
+      (is (not (str/includes? (nth lines 2) "Needs you"))))))
+
+(deftest a-follow-up-is-found-at-point
+  ;; varv.super.pane/org-followup writes "** f12 title  [follow-up · high]" under its thread (T495).
+  (let [ls ["* FOLLOWUPS T5 Fix things  done · 1h"
+            "** a3 Keep?"
+            "** f12 Bombadil flake  [follow-up · high]"
+            "   Why: fails 1 in 20  (from W9)  a accept  d defer  x dismiss"
+            "*** Details"
+            "    make it deterministic"
+            "** f13 Fuzz the socket  [follow-up · low]"]]
+    (is (nil? (v/followup-at ls 0)))
+    (is (nil? (v/followup-at ls 1)) "an ask is not a follow-up")
+    (is (= "f12" (v/followup-at ls 2)))
+    (is (= "f12" (v/followup-at ls 5)) "its Details are its own")
+    (is (= "f13" (v/followup-at ls 6)))
+    (is (= "T5/f12/Details" (v/key-at ls 4)))
+    (is (not (contains? (v/default-folds ls false) "T5")) "a thread with follow-ups stays open, as one with asks")))
 
 (deftest each-status-has-the-websites-mark
   ;; varv's statuses (varv.super.model/status) and the marks its website draws (app.cljs glyphs), T395
