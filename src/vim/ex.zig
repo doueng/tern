@@ -439,7 +439,11 @@ fn save(v: *Vim, path: ?[]const u8) !void {
         @memcpy(s.name[0..n], rel[0..n]);
         s.name_len = @intCast(n);
         s.scratch = false;
-        s.lang = ed_mod.langOf(rel);
+        s.lang = ed_mod.langOfBuffer(rel, b);
+        s.sniff = ed_mod.sniffs(rel);
+        s.sniff_edits = b.edits;
+        s.lex_valid = 0;
+        s.lex_edits = std.math.maxInt(u64);
     }
     ed.message("\"{s}\" {d}L, {d}B written", .{ ed.bufName(ed.win().buf), text.lines(b), b.len() });
 }
@@ -473,6 +477,9 @@ fn reload(v: *Vim) !void {
     const nb = try Buffer.open(&ed.pool, path);
     s.buf = nb;
     b.deinit();
+    // The first line on disk may name another interpreter.
+    s.sniff_edits = std.math.maxInt(u64);
+    s.sniffAgain();
     ed.win().cursor = @min(ed.win().cursor, nb.len());
 }
 

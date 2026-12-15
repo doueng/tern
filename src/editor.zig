@@ -46,6 +46,93 @@ pub fn langOf(path: []const u8) Lang {
     return .text;
 }
 
+/// The languages of the interpreters a shebang names, by the name without
+/// its version (python3.12 is python): the one table for scripts with no
+/// extension. snabb, bb and skal run Clojure.
+const interpreters = .{
+    .{ "snabb", Lang.clojure }, .{ "bb", Lang.clojure },     .{ "skal", Lang.clojure },   .{ "clojure", Lang.clojure }, .{ "clj", Lang.clojure },
+    .{ "guile", Lang.scheme },  .{ "scheme", Lang.scheme },  .{ "emacs", Lang.elisp },    .{ "python", Lang.python },   .{ "pypy", Lang.python },
+    .{ "sh", Lang.sh },         .{ "bash", Lang.sh },        .{ "zsh", Lang.sh },         .{ "dash", Lang.sh },         .{ "ksh", Lang.sh },
+    .{ "fish", Lang.sh },       .{ "node", Lang.js },        .{ "deno", Lang.js },        .{ "bun", Lang.js },
+};
+
+/// The language a first line's shebang names: #!/path/to/NAME [args], or
+/// #!/usr/bin/env [-S] [VAR=value] NAME [args]; null for none or an
+/// interpreter the table does not know.
+pub fn langOfShebang(line: []const u8) ?Lang {
+    if (!std.mem.startsWith(u8, line, "#!")) return null;
+    const end = std.mem.indexOfScalar(u8, line, '\n') orelse line.len;
+    var args = std.mem.tokenizeAny(u8, line[2..end], " \t\r");
+    var name = std.fs.path.basename(args.next() orelse return null);
+    if (std.mem.eql(u8, name, "env")) {
+        name = while (args.next()) |a| {
+            // -S splits the rest into words; glued on, -Sbb names bb.
+            if (std.mem.startsWith(u8, a, "-S") and a.len > 2) break std.fs.path.basename(a[2..]);
+            // -u VAR and -C DIR take the next word.
+            if (std.mem.eql(u8, a, "-u") or std.mem.eql(u8, a, "--unset") or std.mem.eql(u8, a, "-C") or std.mem.eql(u8, a, "--chdir")) {
+                _ = args.next();
+                continue;
+            }
+            if (a[0] == '-' or std.mem.indexOfScalar(u8, a, '=') != null) continue;
+            break std.fs.path.basename(a);
+        } else return null;
+    }
+    const bare = std.mem.trimEnd(u8, name, "0123456789.");
+    inline for (interpreters) |m| if (std.mem.eql(u8, bare, m[0])) return m[1];
+    return null;
+}
+
+/// Whether a buffer named path takes its language from its first line:
+/// its name has no extension and names no language itself.
+pub fn sniffs(path: []const u8) bool {
+    return std.fs.path.extension(std.fs.path.basename(path)).len == 0 and langOf(path) == .text;
+}
+
+/// The language of buffer b named path: the extension's, else, with
+/// none, the shebang's. Reads the first 256 bytes only: room for a long
+/// store path.
+pub fn langOfBuffer(path: []const u8, b: *const Buffer) Lang {
+    if (!sniffs(path)) return langOf(path);
+    var line: [256]u8 = undefined;
+    return langOfShebang(b.read(0, line[0..@min(line.len, b.len())])) orelse .text;
+}
+
+test "shebang: env, env -S, a path, versions, arguments; else none" {
+    const t = std.testing;
+    try t.expectEqual(Lang.clojure, langOfShebang("#!/usr/bin/env snabb\n(ns x)").?);
+    try t.expectEqual(Lang.clojure, langOfShebang("#!/usr/bin/env -S snabb --quiet").?);
+    try t.expectEqual(Lang.clojure, langOfShebang("#!/usr/bin/env -Sbb").?);
+    try t.expectEqual(Lang.python, langOfShebang("#!/usr/bin/env -S PYTHONPATH=. python3 -u").?);
+    try t.expectEqual(Lang.python, langOfShebang("#!/usr/bin/python3.12").?);
+    try t.expectEqual(Lang.sh, langOfShebang("#!/bin/sh -e").?);
+    try t.expectEqual(Lang.sh, langOfShebang("#! /bin/bash\r\n").?);
+    try t.expectEqual(Lang.sh, langOfShebang("#!/usr/bin/env zsh").?);
+    try t.expectEqual(Lang.clojure, langOfShebang("#!/usr/bin/env skal").?);
+    try t.expectEqual(Lang.clojure, langOfShebang("#!/usr/bin/env bb").?);
+    try t.expectEqual(Lang.js, langOfShebang("#!/usr/bin/env node").?);
+    try t.expectEqual(Lang.scheme, langOfShebang("#!/gnu/store/abc-guile-3.0.9/bin/guile3.0 \\").?);
+    try t.expectEqual(Lang.sh, langOfShebang("#!/usr/bin/env -u HOME -C /tmp bash").?);
+    try t.expectEqual(@as(?Lang, null), langOfShebang("#!/usr/bin/env"));
+    try t.expectEqual(@as(?Lang, null), langOfShebang("#!/usr/bin/env perl"));
+    try t.expectEqual(@as(?Lang, null), langOfShebang("#!"));
+    try t.expectEqual(@as(?Lang, null), langOfShebang("# !/bin/sh"));
+    try t.expectEqual(@as(?Lang, null), langOfShebang("(ns x)\n#!/bin/sh"));
+}
+
+test "langOfBuffer: the extension wins; with none, the first line's shebang" {
+    const t = std.testing;
+    var pool = piece.Pool{};
+    const src = "#!/usr/bin/env snabb\n(println 1)\n";
+    const b = try Buffer.initBytes(&pool, @constCast(src), false);
+    defer b.deinit();
+    try t.expectEqual(Lang.clojure, langOfBuffer("desktop/bin/jj-tidy", b));
+    try t.expectEqual(Lang.python, langOfBuffer("x.py", b));
+    try t.expectEqual(Lang.text, langOfBuffer("notes.txt", b));
+    const plain = try Buffer.initBytes(&pool, @constCast("(println 1)\n"), false);
+    defer plain.deinit();
+    try t.expectEqual(Lang.text, langOfBuffer("README", plain));
+}
+
 pub fn isLisp(l: Lang) bool {
     return l == .clojure or l == .scheme or l == .elisp;
 }
@@ -54,6 +141,12 @@ pub const BufSlot = struct {
     buf: ?*Buffer = null,
     gen: u16 = 0,
     lang: Lang = .text,
+    /// The language comes from the first line's shebang (langOfBuffer):
+    /// the name has no extension and nothing set the language since. After
+    /// an edit the next draw reads it again (sniffAgain).
+    sniff: bool = false,
+    /// The buffer's edit count when the first line was last read.
+    sniff_edits: u64 = 0,
     /// A view the editor or config made (a list, a jj status): no file.
     scratch: bool = false,
     name: [128]u8 = undefined,
@@ -96,6 +189,20 @@ pub const BufSlot = struct {
     cursor: ?bool = null,
     echo: ?bool = null,
     cursorline: ?bool = null,
+
+    /// A script with no extension, edited since its first line was read:
+    /// read it again, and a new interpreter there is a new language.
+    /// Every draw of the buffer calls it; it reads at most 256 bytes.
+    pub fn sniffAgain(s: *BufSlot) void {
+        const b = s.buf orelse return;
+        if (!s.sniff or s.sniff_edits == b.edits) return;
+        s.sniff_edits = b.edits;
+        const l = langOfBuffer(s.name[0..s.name_len], b);
+        if (l == s.lang) return;
+        s.lang = l;
+        s.lex_valid = 0;
+        s.lex_edits = std.math.maxInt(u64);
+    }
 };
 
 /// The line numbers a buffer shows: its own setting, else the global one.
@@ -329,7 +436,9 @@ pub const Editor = struct {
         s.gen +%= 1;
         if (s.gen == 0) s.gen = 1;
         s.scratch = scratch_;
-        s.lang = langOf(name);
+        s.lang = langOfBuffer(name, b);
+        s.sniff = sniffs(name);
+        s.sniff_edits = b.edits;
         const n = @min(name.len, s.name.len);
         @memcpy(s.name[0..n], name[0..n]);
         s.name_len = @intCast(n);

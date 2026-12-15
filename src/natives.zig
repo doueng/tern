@@ -870,6 +870,7 @@ fn setLang(args: []Value) E!Value {
         if (std.mem.eql(u8, f_name, name)) {
             const s = ed.curSlot();
             s.lang = @fromBackingInt(@intCast(f_value));
+            s.sniff = false;
             s.lex_valid = 0;
             s.lex_edits = std.math.maxInt(u64);
             return .nil;

@@ -206,6 +206,8 @@ echo '== bottom anchor (T442: a view at its end keeps it on the bottom row when 
 snabb test/screen.clj anchor rel/tern
 echo '== messages (T455: no message stays on the bottom row: the next key or its time clears it, an error outlasts keys for 1.5 s, :messages keeps them; . with nothing to accept is no error)'
 snabb test/screen.clj messages rel/tern
+echo '== shebang (T493: a script with no extension takes its language from its first line: opened, typed, changed, saved; an extension wins; the second line is not read)'
+snabb test/screen.clj shebang rel/tern
 
 echo '== Rex pane: the wrap walk (goldens in test/rex/golden), Ctrl+j and Ctrl+k move focus, not Enter, the file tree (SPC e, rename, delete to the Trash, open), and k and j typed fast, scrolled by the Rex emulator (DECSTBM, SD/SU) to the right screen'
 # Tern in panes of a throwaway Rex server, as rexdrive scenarios (guix's

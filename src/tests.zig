@@ -15,4 +15,5 @@ test {
     _ = @import("ui/draw.zig");
     _ = @import("syntax/org.zig");
     _ = @import("core/fold.zig");
+    _ = @import("editor.zig");
 }

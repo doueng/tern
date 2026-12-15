@@ -1,0 +1,2 @@
+# snabb-only (T404): what may stay. GLOB [RULE...]  # why. See ~/guix desktop/lib/snabb_only.clj.
+src/editor.zig  # shebangs as test data for filetype detection (T493), not scripts

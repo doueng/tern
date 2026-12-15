@@ -470,6 +470,7 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
     const w = &ed.wins[wi];
     const slot = ed.slot(w.buf) orelse return;
     const b = slot.buf orelse return;
+    slot.sniffAgain();
     const num_w = ed.numberWidth(slot);
     const sign_w = ed.signWidth();
     const gut = num_w + sign_w;

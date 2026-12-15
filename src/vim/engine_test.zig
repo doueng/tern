@@ -3,6 +3,8 @@
 const std = @import("std");
 const headless = @import("../headless.zig");
 const Editor = @import("../editor.zig").Editor;
+const Lang = @import("../editor.zig").Lang;
+const sys = @import("sys");
 const engine = @import("engine.zig");
 const jump = @import("jump.zig");
 const ex = @import("ex.zig");
@@ -52,6 +54,65 @@ test "line numbers: off by default, :set global, :setlocal per buffer" {
     try std.testing.expect(ed.numbers(a).relative and !ed.numbers(a).number);
     try ex.run(&v, "setl nu! | set nornu");
     try std.testing.expect(ed.numbers(a).number and !ed.numbers(o).number and !ed.numbers(o).relative);
+}
+
+// A new file saved under a name with no extension takes its language from
+// its shebang; one with an extension keeps the extension's.
+test ":w of a new script: the shebang names the language unless the name has an extension" {
+    const t = std.testing;
+    const ed = try gpa.create(Editor);
+    defer gpa.destroy(ed);
+    ed.* = .{};
+    try ed.init();
+    ed.arrange();
+    var v = engine.Vim{ .ed = ed };
+    try headless.runNamed(ed, &v, "draft.txt", "#!/usr/bin/env python3\nprint(1)\n", "");
+    try t.expectEqual(Lang.text, ed.curSlot().lang);
+    var dir = t.tmpDir(.{});
+    defer dir.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dpath = path_buf[0..try dir.dir.realPath(sys.io(), &path_buf)];
+    var cmd: [std.fs.max_path_bytes + 8]u8 = undefined;
+    try ex.run(&v, try std.fmt.bufPrint(&cmd, "w {s}/run", .{dpath}));
+    try t.expectEqual(Lang.python, ed.curSlot().lang);
+    try ex.run(&v, try std.fmt.bufPrint(&cmd, "w {s}/run.sh", .{dpath}));
+    try t.expectEqual(Lang.sh, ed.curSlot().lang);
+    // :e! reads the file again, and with it the shebang, unedited or not.
+    try ex.run(&v, try std.fmt.bufPrint(&cmd, "e {s}/run", .{dpath}));
+    try t.expectEqual(Lang.python, ed.curSlot().lang);
+    try dir.dir.writeFile(sys.io(), .{ .sub_path = "run", .data = "#!/bin/bash\necho 1\n" });
+    try ex.run(&v, "e!");
+    try t.expectEqual(Lang.sh, ed.curSlot().lang);
+}
+
+// Typed into a script with no extension, the first line picks the language
+// when the buffer is next drawn (sniffAgain); set-lang!'s choice stays.
+test "a script's first line edited: its language read again, until something sets it" {
+    const t = std.testing;
+    const ed = try gpa.create(Editor);
+    defer gpa.destroy(ed);
+    ed.* = .{};
+    try ed.init();
+    ed.arrange();
+    var v = engine.Vim{ .ed = ed };
+    try headless.runNamed(ed, &v, "bin/run", "echo hi\n", "O#!/usr/bin/env bash<Esc>");
+    const s = ed.curSlot();
+    s.sniffAgain();
+    try t.expectEqual(Lang.sh, s.lang);
+    try feed(&v, "$ciwsnabb<Esc>");
+    s.sniffAgain();
+    try t.expectEqual(Lang.clojure, s.lang);
+    try feed(&v, "jcc#!/usr/bin/env node<Esc>");
+    s.sniffAgain();
+    try t.expectEqual(Lang.clojure, s.lang);
+    try feed(&v, "ggdd");
+    s.sniffAgain();
+    try t.expectEqual(Lang.js, s.lang);
+    s.sniff = false; // as (set-lang! "org")
+    s.lang = .org;
+    try feed(&v, "ggO#!/bin/sh<Esc>");
+    s.sniffAgain();
+    try t.expectEqual(Lang.org, s.lang);
 }
 
 fn feed(v: *engine.Vim, ks: []const u8) !void {

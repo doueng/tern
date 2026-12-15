@@ -713,9 +713,39 @@
           (close! scr)
           (fs/delete-tree d))))))
 
+(defn shebang-check
+  "A script with no extension takes its language from its first line's
+  shebang (T493): opened, typed into a new file and changed there, saved;
+  a name with an extension keeps the extension's. The status line names
+  the buffer's language."
+  [tern]
+  (let [d (tmpdir "tern-shebang.")
+        env {"HOME" (path d "home") "TERN_LEADER" "/dev/null"}
+        lang? (fn [scr l] (wait-for #(re-find (re-pattern (str "\\s" l "\\s+\\d+:\\d+\\s*$")) (status scr)) 3.0 [scr]))]
+    (fs/create-dirs (path d "home"))
+    (exe! (path d "tidy") "#!/usr/bin/env snabb\n(println :tidy)\n")
+    (exe! (path d "tidy.txt") "#!/usr/bin/env snabb\n(println :tidy)\n")
+    (try
+      (let [scr (screen [(abs tern) "tidy"] 60 8 env d)]
+        (try
+          (pump scr 0.15 5)
+          (check "shebang: #!/usr/bin/env snabb opens as clojure" (lang? scr "clojure") scr)
+          (send! scr [":e tidy.txt\r"])
+          (check "shebang: an extension wins (tidy.txt is text)" (lang? scr "text") scr)
+          (send! scr [":e run\r" "i#!/usr/bin/env -S python3 -u" "\u001b"])
+          (check "shebang: typed into a new file, python3 is python" (lang? scr "python") scr)
+          (send! scr ["0fpcw" "bash" "\u001b"])
+          (check "shebang: the first line changed to bash, sh" (lang? scr "sh") scr)
+          (send! scr ["o" "#!/usr/bin/env node" "\u001b"])
+          (check "shebang: a second line is not read" (lang? scr "sh") scr)
+          (send! scr [":w\r"])
+          (check "shebang: saved, still sh" (and (lang? scr "sh") (fs/exists? (path d "run"))) scr)
+          (finally (close! scr))))
+      (finally (fs/delete-tree d)))))
+
 (when (= *file* (System/getProperty "babashka.file"))
   (let [[what tern] *command-line-args*]
     ((get {"wrap" wrap-org-check "reload" reload-check "clipboard" clipboard-check "popup" popup-check
            "glass" glass-check "varv-glass" varv-glass-check "varv-pages" varv-pages-check "latin1" latin1-check "anchor" anchor-check
-           "messages" messages-check} what) tern)
+           "messages" messages-check "shebang" shebang-check} what) tern)
     (System/exit (if (seq @fails) 1 0))))
