@@ -17,6 +17,7 @@ const ex = @import("vim/ex.zig");
 const lisp = @import("lisp/lisp.zig");
 const term = @import("ui/term.zig");
 const draw = @import("ui/draw.zig");
+const sgtg2_backend = @import("ui/sgtg2.zig");
 const pair = @import("ui/pair.zig");
 const org = @import("syntax/org.zig");
 
@@ -749,6 +750,30 @@ fn termWrite(args: []Value) E!Value {
     return .nil;
 }
 
+/// (sgtg2-active?): true when Tern is publishing directly over SGTG v2 SHM.
+fn sgtg2Active(args: []Value) E!Value {
+    try arity(args, 0, "sgtg2-active?");
+    return if (sgtg2_backend.global.isActive()) .true_ else .false_;
+}
+
+/// (sgtg2-prose! on?): enable proportional Org heading/prose spans on SGTG v2.
+fn sgtg2Prose(args: []Value) E!Value {
+    try arity(args, 1, "sgtg2-prose!");
+    sgtg2_backend.global.prose_mode = args[0].isTruthy();
+    draw.invalidate();
+    return .nil;
+}
+
+/// (sgtg2-attach-image! id w h rgba-bytes): upload decoded RGBA image via sealed memfd.
+fn sgtg2AttachImage(args: []Value) E!Value {
+    try arity(args, 4, "sgtg2-attach-image!");
+    const id: u32 = @intCast(@max(args[0].fix(), 0));
+    const w: u32 = @intCast(@max(args[1].fix(), 0));
+    const h: u32 = @intCast(@max(args[2].fix(), 0));
+    const rgba = try bytes(args[3], "sgtg2-attach-image!");
+    return if (sgtg2_backend.global.attachImageRgba(id, w, h, rgba)) .true_ else .false_;
+}
+
 /// (windows): each window as {:index :buffer :cursor :x :w :h :y :top :line
 /// :last}, in slot order: :top its first line shown, :line the cursor's,
 /// :last its buffer's last line (0-based), so a test can tell whether it
@@ -1228,6 +1253,9 @@ const entries = [_]Entry{
     .{ .name = "set-text!", .f = setText },
     .{ .name = "set-images!", .f = setImages },
     .{ .name = "term-write!", .f = termWrite },
+    .{ .name = "sgtg2-active?", .f = sgtg2Active },
+    .{ .name = "sgtg2-prose!", .f = sgtg2Prose },
+    .{ .name = "sgtg2-attach-image!", .f = sgtg2AttachImage },
     .{ .name = "set-lang!", .f = setLang },
     .{ .name = "windows", .f = windowList },
     .{ .name = "wake!", .f = wake },

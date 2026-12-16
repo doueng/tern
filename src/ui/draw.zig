@@ -7,6 +7,7 @@ const std = @import("std");
 const trace = @import("trace");
 const sys = @import("sys");
 const term = @import("term.zig");
+const sgtg2_backend = @import("sgtg2.zig");
 const text = @import("../core/text.zig");
 const Buffer = @import("../core/buffer.zig").Buffer;
 const ed_mod = @import("../editor.zig");
@@ -996,6 +997,19 @@ pub fn frame(ed: *Editor, v: *Vim) void {
     if (bottom) |x| {
         cy = rows - 1;
         cx = x;
+    }
+    if (sgtg2_backend.global.isActive()) {
+        const cur_vis = switch (v.mode) {
+            .insert, .replace => false,
+            .cmdline => true,
+            else => ed.local(ed.curSlot(), "cursor"),
+        };
+        const cur_style: u8 = switch (v.mode) {
+            .cmdline => 1, // CURSOR_BAR
+            else => 2, // CURSOR_UNDERLINE
+        };
+        sgtg2_backend.global.publishGrid(&grid, &prev, &prev_valid, rows, cols, cy, cx, cur_style, cur_vis);
+        return;
     }
     began = false;
     began_on = .{ false, false };

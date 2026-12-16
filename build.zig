@@ -35,8 +35,10 @@ pub fn build(b: *std.Build) void {
     // module. docs/zig-perf-tooling.html in ~/guix.
     const prof = @import("virke").profileOption(b);
     const virke = b.dependency("virke", .{ .target = target, .optimize = optimize, .tracy = tracy });
+    const virke_sgtg2 = b.dependency("virke_sgtg2", .{ .target = target, .optimize = optimize });
     const sys = virke.module("sys");
     const trace = virke.module("trace");
+    const sgtg2 = virke_sgtg2.module("sgtg2");
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -51,6 +53,7 @@ pub fn build(b: *std.Build) void {
     mod.addImport("snabb", snabb);
     mod.addImport("pcre2_c", pcre2_c);
     mod.addImport("sys", sys);
+    mod.addImport("sgtg2", sgtg2);
     const exe = b.addExecutable(.{ .name = "tern", .root_module = mod, .linkage = .static });
 
     // As snabb: the raw binary boots from source, saves its image, and the
@@ -74,12 +77,13 @@ pub fn build(b: *std.Build) void {
     tmod.addImport("pcre2_c", pcre2_c);
     tmod.addImport("sys", sys);
     tmod.addImport("trace", trace);
+    tmod.addImport("sgtg2", sgtg2);
     const tests = b.addTest(.{ .root_module = tmod });
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "unit, model and property tests, and that Tern reaches into no other project");
     test_step.dependOn(&run_tests.step);
-    // deps/snabb until snabb is a pinned package too.
-    test_step.dependOn(@import("virke").guard(b, virke, &.{"deps/snabb"}));
+    // deps/snabb and deps/virke until pinned packages are pushed.
+    test_step.dependOn(@import("virke").guard(b, virke, &.{ "deps/snabb", "deps/virke" }));
 
     // The benchmarks (bench/main.zig) on the piece table as Tern ships it,
     // ReleaseSafe: zig build bench, perf, check-allocations and profile
