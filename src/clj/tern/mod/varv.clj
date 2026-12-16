@@ -176,8 +176,8 @@
   (load-varv!)
   (let [unread? (requiring-resolve 'varv.super.model/unread?)]
     (for [{:keys [section threads]} sections
-          {:keys [id title status asks updated-at worker history] :as t} threads]
-      {:id id :title title :status status :asks asks :section section :worker worker
+          {:keys [id title status asks followups updated-at worker history] :as t} threads]
+      {:id id :title title :status status :asks asks :followups followups :section section :worker worker
        :latest (or worker (last history))
        :unseen (boolean (unread? t))
        :updated-at updated-at})))

@@ -140,22 +140,24 @@
   "The sections whose threads wait on you (varv.super.model/needs-you-sections)."
   #{:stopped :waiting :followups})
 
+(defn group
+  "Which group of the thread list a row in SECTION falls in: :you (waits on
+  you), :progress (working, stuck, new or sent) or :fyi (quiet)."
+  [section]
+  (let [s (keyword section)]
+    (cond (needs-you-sections s) :you (= :quiet s) :fyi :else :progress)))
+
 (defn list-lines
   "The thread list of ROWS, archived ones as one row unless SHOW-ARCHIVED:
-  {:lines :ids}, IDS the thread on each line (or :archived, or nil). The
-  threads that wait on you come first under a Needs you line that counts
-  their open asks and follow-ups."
+  {:lines :ids}, IDS the thread on each line (or :archived, or nil). Rows
+  keep the controller's section order, so what waits on you (●) comes first,
+  then what is in progress, then the quiet ones; a blank line, not a heading,
+  parts the groups (T495)."
   [rows width show-archived]
   (let [archived (filter #(= :archived (:section %)) rows)
         live (remove #(= :archived (:section %)) rows)
-        you (filter #(needs-you-sections (keyword (:section %))) live)
-        n-asks (reduce + (map (comp count :asks) you))
-        n-fus (reduce + (map (comp count :followups) you))
-        shown (concat (when (seq you)
-                        [[(str "  Needs you · " (str/join ", " (remove nil? [(when (pos? n-asks) (str n-asks " ask" (when (> n-asks 1) "s")))
-                                                                             (when (pos? n-fus) (str n-fus " follow-up" (when (> n-fus 1) "s")))])))
-                          nil]])
-                      (map (fn [r] [(row-line r width) (:id r)]) live)
+        groups (partition-by (comp group :section) live)
+        shown (concat (apply concat (interpose [["" nil]] (for [g groups] (map (fn [r] [(row-line r width) (:id r)]) g))))
                       (when (seq archived)
                         (cons [(str "  " (if show-archived "▾" "▸") " " (count archived) " archived") :archived]
                               (when show-archived (map (fn [r] [(row-line r width) (:id r)]) archived))))

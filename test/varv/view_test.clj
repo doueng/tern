@@ -144,19 +144,25 @@
   (let [{:keys [lines ids]} (v/list-lines [{:id "T2" :title "Two" :status :on-you :asks [{}] :age "now" :unseen true :section :waiting}
                                            {:id "T1" :title "One" :status :done :asks [] :age "1d" :section :archived}]
                                           40 false)]
-    (is (= [nil "T2" :archived nil nil] ids))
-    (is (= "  Needs you · 1 ask" (first lines)) "what waits on you comes first, counted (T495)")
-    (is (str/starts-with? (second lines) "•● T2   Two"))
-    (is (= 40 (count (second lines))))
-    (is (= "  ▸ 1 archived" (nth lines 2))))
-  (testing "a thread with follow-ups to triage counts them on its row and under Needs you"
+    (is (= ["T2" :archived nil nil] ids) "no heading line: the list opens on the first thread (T495)")
+    (is (str/starts-with? (first lines) "•● T2   Two"))
+    (is (= 40 (count (first lines))))
+    (is (= "  ▸ 1 archived" (second lines))))
+  (testing "a thread with follow-ups to triage counts them on its row"
     (let [{:keys [lines ids]} (v/list-lines [{:id "T3" :title "Three" :status :on-you :asks [] :followups [{} {}] :age "2h" :section :followups}
                                              {:id "T1" :title "One" :status :working :asks [] :age "1m" :section :working}]
                                             40 false)]
-      (is (= [nil "T3" "T1" nil nil] ids))
-      (is (= "  Needs you · 2 follow-ups" (first lines)))
-      (is (str/ends-with? (second lines) "2f 2h"))
-      (is (not (str/includes? (nth lines 2) "Needs you"))))))
+      (is (str/ends-with? (first lines) "2f 2h"))))
+  (testing "the groups (on you, in progress, quiet) keep their order, parted by blank lines and no headings (T495)"
+    (let [{:keys [lines ids]} (v/list-lines [{:id "T5" :title "Five" :status :on-you :asks [{}] :age "now" :section :stopped}
+                                             {:id "T4" :title "Four" :status :on-you :asks [] :followups [{}] :age "1h" :section :followups}
+                                             {:id "T3" :title "Three" :status :stuck :asks [] :age "1h" :section :needs-attention}
+                                             {:id "T2" :title "Two" :status :working :asks [] :age "1m" :section :working}
+                                             {:id "T1" :title "One" :status :done :asks [] :age "1d" :section :quiet}]
+                                            40 false)]
+      (is (= ["T5" "T4" nil "T3" "T2" nil "T1" nil nil] ids))
+      (is (= "" (nth lines 2) (nth lines 5)))
+      (is (not-any? #(re-find #"(?i)needs you|in progress|fyi" %) lines)))))
 
 (deftest a-follow-up-is-found-at-point
   ;; varv.super.pane/org-followup writes "** f12 title  [follow-up · high]" under its thread (T495).
