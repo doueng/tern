@@ -716,8 +716,26 @@
     (act! #((pane 'accept!) [id]) #(str "accepted " id " into " (:thread %) " (" (:id %) ")"))))
 
 (defn- dismiss-followup! [id]
-  (when-let [reason (some-> (t/read-line* (str "Dismiss " id ", because: ")) str/trim not-empty)]
-    (act-in-place! #((pane 'dismiss!) [id] reason) (str "dismissed " id))))
+  (act-in-place! #((pane 'dismiss!) [id] nil) (str "dismissed " id)))
+
+(defn- thread-open-followups [thread]
+  (mapv :id (call! {:command :followups :args {:thread thread :state :open}})))
+
+(defcommand varv-inbox-accept-all-followups "Accept all open follow-ups on this thread as one Worker." []
+  (let [thread (thread-here)
+        ids (thread-open-followups thread)]
+    (if (empty? ids)
+      (t/message (str thread " has no open follow-ups"))
+      (when (t/yes? (str "Accept " (count ids) " follow-ups on " thread " as one Worker?"))
+        (act! #((pane 'accept!) ids) #(str "accepted " (count ids) " into " (:thread %) " (" (:id %) ")"))))))
+
+(defcommand varv-inbox-dismiss-all-followups "Dismiss all open follow-ups on this thread." []
+  (let [thread (thread-here)
+        ids (thread-open-followups thread)]
+    (if (empty? ids)
+      (t/message (str thread " has no open follow-ups"))
+      (when (t/yes? (str "Dismiss " (count ids) " follow-ups on " thread "?"))
+        (act-in-place! #((pane 'dismiss!) ids nil) (str "dismissed " (count ids) " follow-ups"))))))
 
 (defcommand varv-inbox-defer "Defer the follow-up here until a date, tomorrow, next week or a thread's Worker finishing." []
   (if-let [id (:followup (here))]
@@ -1481,7 +1499,8 @@
    ["D" "varv-inbox-dismiss"] ["a" "varv-inbox-archive"] ["x" "varv-inbox-cancel"] ["d" "varv-inbox-defer"] ["u" "varv-inbox-resume"]
    ["R" "varv-router"] ["] t" "varv-inbox-next-waiting"] ["[ t" "varv-inbox-previous-waiting"]
    ["o" "varv-inbox-other-pane"] ["g v" "varv-inbox-toggle-view"] ["J" "varv-inbox-jjui"] ["g J" "varv-inbox-jjui-close"]
-   ["g r" "varv-inbox-refresh"] ["g n" "varv-inbox-do-not-disturb"] ["g ?" "varv-inbox-help"] ["TAB" "varv-inbox-fold"]
+   ["g r" "varv-inbox-refresh"] ["g n" "varv-inbox-do-not-disturb"] ["g a" "varv-inbox-accept-all-followups"]
+   ["g x" "varv-inbox-dismiss-all-followups"] ["g ?" "varv-inbox-help"] ["TAB" "varv-inbox-fold"]
    ["S-TAB" "varv-inbox-fold-all"] ["n" "varv-inbox-note"] ["q" "varv-inbox-quit"]])
 
 (def list-keys
@@ -1495,7 +1514,8 @@
    ["a" "varv-inbox-archive"] ["x" "varv-inbox-cancel"] ["u" "varv-inbox-resume"] ["R" "varv-router"]
    ["J" "varv-inbox-jjui"] ["g J" "varv-inbox-jjui-close"] ["S" "varv-inbox-send-all"]
    ["C-n" "varv-inbox-send"] ["g r" "varv-inbox-refresh"] ["g n" "varv-inbox-do-not-disturb"]
-   ["g v" "varv-inbox-toggle-view"] ["g ?" "varv-inbox-help"] ["q" "varv-inbox-quit"]])
+   ["g v" "varv-inbox-toggle-view"] ["g a" "varv-inbox-accept-all-followups"] ["g x" "varv-inbox-dismiss-all-followups"]
+   ["g ?" "varv-inbox-help"] ["q" "varv-inbox-quit"]])
 
 (def transcript-keys
   [["i" "varv-write"] ["a" "varv-write"] ["C-n" "varv-write"] ["TAB" "varv-transcript-fold"]
