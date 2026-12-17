@@ -55,8 +55,8 @@
   (or (neg? i) (>= i (count s)) (str/includes? chars (str (.charAt ^String s i)))))
 
 (def ^:private span-re
-  ;; 1-2 a code span; 3-4 Org ~code~ or =verbatim=; an Org link.
-  #"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)|(?<=^|[\s\-('\"{])([~=])([^\s~=/|]|[^\s~=/|][^|]*?[^\s|])\3(?=$|[\s\-.,;:!?')}\[\"\\])|\[\[[^\]]*\](?:\[[^\]]*\])?\]")
+  ;; 1-2 a code span; Org ~code~ or =verbatim= (allowing the other delimiter inside); an Org link.
+  #"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)|(?<=^|[\s\-('\"{])(?:~(?:[^\s~/|]|[^\s~/|][^|~]*?[^\s|~])~|=(?:[^\s=/|]|[^\s=/|][^|=]*?[^\s|=])=)(?=$|[\s\-.,;:!?')}\[\"\\])|\[\[[^\]]*\](?:\[[^\]]*\])?\]")
 
 (defn- code-span
   "Code span C (its content) found at [A Z) of S, as Org."
@@ -119,8 +119,21 @@
             (recur (inc i) nil (if start (conj out (subs s start i)) out))
             :else (recur (inc i) (or start i) out))))))
 
+(declare rule-re md-heading bold-line hrule? fence frame-open frame-close)
+
 (defn- glue? [tok]
-  (boolean (re-find #"^(?:#|\||```|~~~|>|╭|╰|[-*+]$|\d+[.)]$|\*\*)" tok)))
+  (boolean (re-find #"^(?:#|\||```|~~~|>|╭|╰|[-*+]$|\d+[.)]$|\*\*|[-*_]{3,}$)" tok)))
+
+(defn- block-prefix? [s]
+  (let [t (str/trim s)]
+    (or (str/blank? t)
+        (hrule? t)
+        (boolean (re-matches rule-re t))
+        (boolean (fence t))
+        (boolean (bold-line t))
+        (boolean (md-heading t))
+        (str/starts-with? t frame-open)
+        (str/starts-with? t frame-close))))
 
 (defn wrap
   "LINE as lines no wider than COLS, the rest under HANG cells."
@@ -134,7 +147,7 @@
         (if (nil? t)
           (conj out cur)
           (let [tw (width t)]
-            (if (or (glue? t) (<= (+ cw 1 tw) cols) (= (str/trim cur) ""))
+            (if (or (glue? t) (<= (+ cw 1 tw) cols) (block-prefix? cur))
               (recur more (str cur " " t) (+ cw 1 tw) out)
               (recur more (str pad t) (+ hang tw) (conj out cur)))))))))
 
@@ -219,14 +232,37 @@
 
 (defn- item [s] (re-matches #"( *)([-*+]|\d{1,9}[.)])(\s+)(.*)" s))
 
+(defn- top-heading-depth
+  "Minimum Markdown heading depth outside fenced code blocks and frames."
+  [lines]
+  (loop [i 0 best nil]
+    (if (>= i (count lines))
+      best
+      (let [s (lines i)]
+        (cond
+          (str/starts-with? s frame-open)
+          (let [end (or (some #(when (str/starts-with? (lines %) frame-close) %) (range (inc i) (count lines))) (count lines))]
+            (recur (min (count lines) (inc end)) best))
+
+          (fence s)
+          (let [[_ _ marks _] (fence s)
+                close? #(re-matches (re-pattern (str " *" (subs marks 0 1) "{" (count marks) ",}\\s*")) %)
+                end (or (some #(when (close? (lines %)) %) (range (inc i) (count lines))) (count lines))]
+            (recur (min (count lines) (inc end)) best))
+
+          :else
+          (if-let [[_ hashes _] (md-heading s)]
+            (let [d (count hashes)]
+              (recur (inc i) (if best (min best d) d)))
+            (recur (inc i) best)))))))
+
 (defn convert
   "Markdown TEXT (a string, or its lines) under a heading of LEVEL, as Org
   lines: its body indented LEVEL+1, under a subheading one more; lines
   wrapped to COLS cells when given."
   [text {:keys [level cols] :or {level 1}}]
   (let [lines (vec (if (string? text) (str/split-lines text) text))
-        depths (keep #(some-> (md-heading %) second count) lines)
-        top (when (seq depths) (apply min depths))]
+        top (top-heading-depth lines)]
     (loop [i 0 cur level md nil out []]
       (if (>= i (count lines))
         out

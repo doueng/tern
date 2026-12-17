@@ -265,68 +265,98 @@ pub fn next() Key {
 }
 
 fn nextHere() Key {
-    if (in_len == 0) return keys.none;
-    const b = in_buf[0..in_len];
-    if (b[0] != 0x1b) {
-        var list: std.ArrayList(Key) = .empty;
-        defer list.deinit(gpa);
-        const n = if (b[0] < 0x80) 1 else @min(std.unicode.utf8ByteSequenceLength(b[0]) catch 1, b.len);
-        keys.decode(b[0..n], &list, gpa) catch {};
-        // Read before consume, which shifts the next bytes into b[0].
-        const first = b[0];
-        consume(n);
-        if (list.items.len == 0) return keys.none;
-        // C-SPC arrives as NUL.
-        if (first == 0) return keys.ctrlKey(' ');
-        // Ctrl+j arrives as LF; Enter is CR (ICRNL is off), so LF is the
-        // key C-j, not RET: C-j moves focus down as C-k moves it up.
-        if (first == '\n') return keys.ctrlKey('j');
-        return list.items[0];
-    }
-    if (b.len == 1) {
+    var alt_mod: u32 = 0;
+    while (in_len > 0) {
+        const b = in_buf[0..in_len];
+        if (b[0] != 0x1b) {
+            var list: std.ArrayList(Key) = .empty;
+            defer list.deinit(gpa);
+            const n = if (b[0] < 0x80) 1 else @min(std.unicode.utf8ByteSequenceLength(b[0]) catch 1, b.len);
+            keys.decode(b[0..n], &list, gpa) catch {};
+            // Read before consume, which shifts the next bytes into b[0].
+            const first = b[0];
+            consume(n);
+            const k: Key = if (list.items.len == 0)
+                keys.none
+            else if (first == 0)
+                // C-SPC arrives as NUL.
+                keys.ctrlKey(' ')
+            else if (first == '\n')
+                // Ctrl+j arrives as LF; Enter is CR (ICRNL is off), so LF is the
+                // key C-j, not RET: C-j moves focus down as C-k moves it up.
+                keys.ctrlKey('j')
+            else
+                list.items[0];
+            if (alt_mod != 0) return if (k == keys.none or k == keys.esc) keys.esc else k | alt_mod;
+            return k;
+        }
+        if (b.len == 1) {
+            consume(1);
+            return keys.esc;
+        }
+        if (b[1] == '[') {
+            const k = csi(b);
+            if (alt_mod != 0) return if (k == keys.none or k == keys.esc) keys.esc else if (k == keys.paste) k else k | alt_mod;
+            return k;
+        }
+        if (b[1] == 'O' and b.len >= 3) {
+            // Read before consume, which shifts the following bytes into b[0..].
+            const code = b[2];
+            consume(3);
+            const k: Key = switch (code) {
+                'A' => keys.up,
+                'B' => keys.down,
+                'C' => keys.right,
+                'D' => keys.left,
+                'H' => keys.home,
+                'F' => keys.end,
+                'P'...'S' => keys.f1 + (code - 'P'),
+                else => keys.none,
+            };
+            if (alt_mod != 0) return if (k == keys.none or k == keys.esc) keys.esc else k | alt_mod;
+            return k;
+        }
+        // Alt: ESC then the key (iterative so an 0x1b flood uses O(1) stack).
         consume(1);
-        return keys.esc;
+        alt_mod = keys.alt;
     }
-    if (b[1] == '[') return csi(b);
-    if (b[1] == 'O' and b.len >= 3) {
-        // Read before consume, which shifts the following bytes into b[0..].
-        const code = b[2];
-        consume(3);
-        return switch (code) {
-            'A' => keys.up,
-            'B' => keys.down,
-            'C' => keys.right,
-            'D' => keys.left,
-            'H' => keys.home,
-            'F' => keys.end,
-            'P'...'S' => keys.f1 + (code - 'P'),
-            else => keys.none,
-        };
-    }
-    // Alt: ESC then the key.
-    consume(1);
-    const k = nextHere();
-    if (k == keys.none or k == keys.esc) return keys.esc;
-    return k | keys.alt;
+    return if (alt_mod != 0) keys.esc else keys.none;
 }
 
 fn csi(b: []const u8) Key {
     var i: usize = 2;
+    var private = false;
+    if (i < b.len and (b[i] == '?' or b[i] == '<' or b[i] == '>' or b[i] == '=')) {
+        private = true;
+        i += 1;
+    }
     var params: [4]u32 = .{ 0, 0, 0, 0 };
     var np: usize = 0;
-    while (i < b.len and ((b[i] >= '0' and b[i] <= '9') or b[i] == ';')) : (i += 1) {
-        if (b[i] == ';') {
+    var bad_params = false;
+    while (i < b.len and b[i] >= 0x30 and b[i] <= 0x3F) : (i += 1) {
+        if (b[i] >= '0' and b[i] <= '9') {
+            params[np] = params[np] *| 10 +| (b[i] - '0');
+        } else if (b[i] == ';') {
             np = @min(np + 1, 3);
         } else {
-            params[np] = params[np] *| 10 +| (b[i] - '0');
+            bad_params = true;
         }
+    }
+    var has_inter = false;
+    while (i < b.len and b[i] >= 0x20 and b[i] <= 0x2F) : (i += 1) {
+        has_inter = true;
     }
     if (i >= b.len) {
         consume(b.len);
         return keys.esc;
     }
     const fin = b[i];
+    if (fin < 0x40 or fin > 0x7E) {
+        consume(if (fin == 0x1b) i else i + 1);
+        return keys.none;
+    }
     consume(i + 1);
+    if (private or bad_params or has_inter) return keys.none;
     const m = csiMods(params[1]);
     const base: ?Key = switch (fin) {
         'A' => keys.up,
@@ -345,7 +375,9 @@ fn csi(b: []const u8) Key {
         },
         'u' => blk: {
             // CSI code ; mods u (fixterms).
-            break :blk @as(Key, params[0]);
+            const code = params[0];
+            if (code == 0 or code > 0x10FFFF or (code >= 0xD800 and code <= 0xDFFF)) break :blk null;
+            break :blk @as(Key, code);
         },
         else => null,
     };

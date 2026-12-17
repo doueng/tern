@@ -161,11 +161,12 @@ fn firstOfNext(b: *const Buffer, pos: u64) ?Char {
 /// avy-subdiv: n leaves spread over k keys, as evenly as a tree of
 /// minimal depth allows.
 fn subdiv(n: usize, k: usize, out: []usize) []usize {
-    const nf: f64 = @floatFromInt(n);
-    const kf: f64 = @floatFromInt(k);
-    const p: usize = @as(usize, @intFromFloat(@floor(@log(nf) / @log(kf) + 1e-6))) - 1;
-    const x1 = std.math.pow(usize, k, p);
-    const x2 = k * x1;
+    var x1: usize = 1;
+    var x2: usize = k;
+    while (x2 <= n / k) {
+        x1 = x2;
+        x2 *= k;
+    }
     const n2 = (n - x2) / (x2 - x1);
     const n1 = k - n2 - 1;
     var i: usize = 0;

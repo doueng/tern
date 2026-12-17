@@ -22,22 +22,30 @@ pub fn at(hidden: []const Range, l: u64) ?Range {
 
 /// The first visible line after l (l + 1 when nothing is hidden).
 pub fn next(hidden: []const Range, l: u64) u64 {
-    const n = l + 1;
-    return if (at(hidden, n)) |r| r.z + 1 else n;
+    const n = l +| 1;
+    return if (at(hidden, n)) |r| r.z +| 1 else n;
 }
 
-/// The last visible line before l, or 0.
+/// The last visible line before l, or l if no visible line precedes it.
 pub fn prev(hidden: []const Range, l: u64) u64 {
     if (l == 0) return 0;
     const p = l - 1;
-    return if (at(hidden, p)) |r| r.a -| 1 else p;
+    if (at(hidden, p)) |r| {
+        if (r.a == 0) return l;
+        return r.a - 1;
+    }
+    return p;
 }
 
-/// The visible line n visible lines above l (stopping at 0).
+/// The visible line n visible lines above l (stopping at the topmost visible line).
 pub fn back(hidden: []const Range, l: u64, n: u64) u64 {
     var x = l;
     var k: u64 = 0;
-    while (k < n and x > 0) : (k += 1) x = prev(hidden, x);
+    while (k < n and x > 0) : (k += 1) {
+        const y = prev(hidden, x);
+        if (y == x) break;
+        x = y;
+    }
     return x;
 }
 
@@ -47,7 +55,7 @@ pub fn forward(hidden: []const Range, l: u64, n: u64, last: u64) u64 {
     var k: u64 = 0;
     while (k < n) : (k += 1) {
         const y = next(hidden, x);
-        if (y > last) break;
+        if (y <= x or y > last) break;
         x = y;
     }
     return x;
@@ -58,8 +66,8 @@ pub fn count(hidden: []const Range, a: u64, b: u64) u64 {
     if (b <= a) return 0;
     var n = b - a;
     for (hidden) |r| {
-        if (r.z < a or r.a >= b) continue;
-        n -= @min(r.z, b - 1) - @max(r.a, a) + 1;
+        if (r.a > r.z or r.z < a or r.a >= b) continue;
+        n -|= @min(r.z, b - 1) - @max(r.a, a) + 1;
     }
     return n;
 }
@@ -73,7 +81,8 @@ pub fn normalize(rs: *std.ArrayList(Range)) void {
     }.lt);
     var w: usize = 0;
     for (rs.items) |r| {
-        if (w > 0 and r.a <= rs.items[w - 1].z + 1) {
+        if (r.a > r.z) continue;
+        if (w > 0 and r.a <= rs.items[w - 1].z +| 1) {
             rs.items[w - 1].z = @max(rs.items[w - 1].z, r.z);
         } else {
             rs.items[w] = r;

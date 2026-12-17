@@ -754,13 +754,13 @@ fn termWrite(args: []Value) E!Value {
 /// (sgtg2-active?): true when Tern is publishing directly over SGTG v2 SHM.
 fn sgtg2Active(args: []Value) E!Value {
     try arity(args, 0, "sgtg2-active?");
-    return if (sgtg2_backend.global.isActive()) .true_ else .false_;
+    return Value.bool_(sgtg2_backend.global.isActive());
 }
 
 /// (sgtg2-prose! on?): enable proportional Org heading/prose spans on SGTG v2.
 fn sgtg2Prose(args: []Value) E!Value {
     try arity(args, 1, "sgtg2-prose!");
-    sgtg2_backend.global.prose_mode = args[0].isTruthy();
+    sgtg2_backend.global.prose_mode = args[0].truthy();
     draw.invalidate();
     return .nil;
 }
@@ -768,11 +768,11 @@ fn sgtg2Prose(args: []Value) E!Value {
 /// (sgtg2-attach-image! id w h rgba-bytes): upload decoded RGBA image via sealed memfd.
 fn sgtg2AttachImage(args: []Value) E!Value {
     try arity(args, 4, "sgtg2-attach-image!");
-    const id: u32 = @intCast(@max(args[0].fix(), 0));
-    const w: u32 = @intCast(@max(args[1].fix(), 0));
-    const h: u32 = @intCast(@max(args[2].fix(), 0));
+    const id = std.math.cast(u32, try uint(args[0], "sgtg2-attach-image!")) orelse return fail("tern.core/sgtg2-attach-image!: id out of range", .{});
+    const w = std.math.cast(u32, try uint(args[1], "sgtg2-attach-image!")) orelse return fail("tern.core/sgtg2-attach-image!: width out of range", .{});
+    const h = std.math.cast(u32, try uint(args[2], "sgtg2-attach-image!")) orelse return fail("tern.core/sgtg2-attach-image!: height out of range", .{});
     const rgba = try bytes(args[3], "sgtg2-attach-image!");
-    return if (sgtg2_backend.global.attachImageRgba(id, w, h, rgba)) .true_ else .false_;
+    return Value.bool_(sgtg2_backend.global.attachImageRgba(id, w, h, rgba));
 }
 
 /// (windows): each window as {:index :buffer :cursor :x :w :h :y :top :line

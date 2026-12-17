@@ -218,7 +218,9 @@ pub const Rows = struct {
         if (r.k > 0) {
             try r.load(r.line, r.k - 1);
         } else if (r.line > 0) {
-            try r.at(text.nul(r.b, fold.prev(r.hidden, r.line)));
+            const pl = fold.prev(r.hidden, r.line);
+            if (pl == r.line) return false;
+            try r.at(text.nul(r.b, pl));
         } else return false;
         r.i = r.starts.items.len - 1;
         return true;

@@ -276,18 +276,22 @@
                         {:op :move :from (:path e) :to (paths j) :dir? (:dir? e)})
                 creates (for [j (rest live) :when (nil? (ids j))]
                           {:op :create :path (paths j) :dir? (:dir? (parsed j))})
-                deleted-kind (into {} (for [{:keys [path dir?]} deletes] [path dir?]))
+                deleted-kind (into {} (for [i deleted :let [e (old-entries i)]] [(:path e) (:dir? e)]))
                 bad (concat
                      (for [{:keys [from to dir?]} moves
                            :when (and dir? (under? to from))]
                        {:line 0 :msg (str "cannot put '" from "' inside itself")})
                      ;; A file turned into a directory, or back, by a / at
-                     ;; the end of its line: never by deleting it in passing.
+                     ;; the end of its line or a nested create under it:
+                     ;; never by deleting it in passing.
                      (for [j (rest live)
                            :when (nil? (ids j))
-                           :let [k (get deleted-kind (paths j) ::none)]
-                           :when (and (not= ::none k) (not= k (:dir? (parsed j))))]
-                       {:line (inc j) :msg (str "'" (paths j) "' cannot change between file and directory")}))]
+                           :let [p (paths j)
+                                 ancs (rest (take-while #(not= "" %) (iterate parent-path p)))]
+                           [q dir?] (cons [p (:dir? (parsed j))] (map (fn [a] [a true]) ancs))
+                           :let [k (get deleted-kind q ::none)]
+                           :when (and (not= ::none k) (not= k dir?))]
+                       {:line (inc j) :msg (str "'" q "' cannot change between file and directory")}))]
             (if (seq bad)
               {:ops [] :errors (vec bad)}
               {:ops (vec (concat deletes moves creates)) :errors []})))))))

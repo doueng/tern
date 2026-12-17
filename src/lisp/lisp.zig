@@ -620,7 +620,7 @@ pub fn run(v: *Vim, cmd: Command) !void {
                 else => .{ "{", "}" },
             };
             if (e == none) {
-                try edits.append(a, .{ .from = pos, .to = pos, .with = "()" });
+                try edits.append(a, .{ .from = pos, .to = pos, .with = try std.mem.concat(a, u8, &.{ pair[0], pair[1] }) });
                 new_cur = pos + 1;
             } else {
                 try edits.append(a, .{ .from = ns[e].start, .to = ns[e].start, .with = try std.mem.concat(a, u8, &.{ pair[0], " " }) });
@@ -640,7 +640,10 @@ pub fn run(v: *Vim, cmd: Command) !void {
             try edits.append(a, .{ .from = x.start, .to = x.end, .with = s[y.start..y.end] });
             try edits.append(a, .{ .from = y.start, .to = y.end, .with = s[x.start..x.end] });
             // The cursor follows the dragged element.
-            new_cur = if (cmd == .drag_forward) y.start + (y.end - y.start) - (x.end - x.start) + (pos - x.start) else x.start + (pos - y.start);
+            new_cur = if (cmd == .drag_forward)
+                y.start + (y.end - y.start) - (x.end - x.start) + (pos -| x.start)
+            else
+                x.start + (pos -| y.start);
         },
         .split => {
             if (p == none or !ns[p].closed) return;
@@ -666,7 +669,7 @@ pub fn run(v: *Vim, cmd: Command) !void {
     }
     if (edits.items.len == 0) return;
     try apply(v, r, s, edits.items, a);
-    win.cursor = r.from + (new_cur orelse shifted(pos, edits.items));
+    win.cursor = @min(r.from + (new_cur orelse shifted(pos, edits.items)), b.len());
     if (regionFor(b, text.lineOf(b, win.cursor), text.lineOf(b, win.cursor))) |r2| try inferIn(v, .paren, r2);
     v.cursor_before = win.cursor;
 }

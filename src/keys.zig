@@ -105,7 +105,7 @@ pub fn parse(s: []const u8) ?Key {
     if (std.mem.eql(u8, rest, "<return>")) return enter | m;
     if (std.mem.eql(u8, rest, "<tab>")) return tab | m;
     if (std.mem.eql(u8, rest, "<backspace>")) return backspace | m;
-    if (rest.len > 3 and rest[0] == '<' and rest[1] == 'f') {
+    if (rest.len > 3 and rest[0] == '<' and rest[1] == 'f' and rest[rest.len - 1] == '>') {
         const num = std.fmt.parseInt(u32, rest[2 .. rest.len - 1], 10) catch return null;
         if (num >= 1 and num <= 12) return (f1 + num - 1) | m;
     }
@@ -131,12 +131,14 @@ pub fn parseSeq(s: []const u8, out: []Key) ?[]Key {
 /// Appends k to a macro register's bytes.
 pub fn encode(k: Key, out: *std.ArrayList(u8), a: std.mem.Allocator) !void {
     const c = cp(k);
-    if (k & mods == ctrl and c >= 'a' and c <= 'z') return out.append(a, @intCast(c - 'a' + 1));
+    if (k & mods == ctrl and c >= 'a' and c <= 'z' and c != 'h' and c != 'i' and c != 'j' and c != 'm') {
+        return out.append(a, @intCast(c - 'a' + 1));
+    }
     if (k == esc) return out.append(a, 0x1b);
     if (k == enter) return out.append(a, '\r');
     if (k == tab) return out.append(a, '\t');
     if (k == backspace) return out.append(a, 0x7f);
-    if (k & mods == 0 and c < special and c >= 0x20) {
+    if (k & mods == 0 and c < special and c >= 0x20 and c != 0x7f) {
         var buf: [4]u8 = undefined;
         const len = std.unicode.utf8Encode(@intCast(c), &buf) catch return;
         return out.appendSlice(a, buf[0..len]);

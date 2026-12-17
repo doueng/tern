@@ -138,24 +138,41 @@ pub const Backend = struct {
 
     /// Accumulate fractional touchpad pixel scroll delta and return whole-line delta.
     pub fn applyScrollDelta(self: *Backend, dy_px: f32) i32 {
-        const ch: f32 = @floatFromInt(@max(self.cell_h, 1));
-        self.scroll_y_px += dy_px;
-        var lines: i32 = 0;
-        while (self.scroll_y_px >= ch) {
-            self.scroll_y_px -= ch;
-            lines += 1;
+        if (!std.math.isFinite(self.scroll_y_px)) self.scroll_y_px = 0.0;
+        if (!std.math.isFinite(dy_px)) return 0;
+        const ch_u: u16 = @max(self.cell_h, 1);
+        const ch: f64 = @floatFromInt(ch_u);
+        const total: f64 = @as(f64, self.scroll_y_px) + @as(f64, dy_px);
+        if (!std.math.isFinite(total)) return 0;
+        const q: f64 = @floor(total / ch);
+        const min_i32: f64 = @floatFromInt(std.math.minInt(i32));
+        const max_i32: f64 = @floatFromInt(std.math.maxInt(i32));
+        if (q > max_i32) {
+            self.scroll_y_px = 0.0;
+            return std.math.maxInt(i32);
         }
-        while (self.scroll_y_px < 0.0) {
-            self.scroll_y_px += ch;
-            lines -= 1;
+        if (q < min_i32) {
+            self.scroll_y_px = 0.0;
+            return std.math.minInt(i32);
         }
+        var lines: i32 = @intFromFloat(q);
+        var rem: f32 = @floatCast(total - q * ch);
+        const ch_f32: f32 = @floatFromInt(ch_u);
+        if (rem >= ch_f32) {
+            rem = 0.0;
+            if (lines < std.math.maxInt(i32)) lines += 1;
+        } else if (rem < 0.0) {
+            rem = 0.0;
+        }
+        self.scroll_y_px = rem;
         return lines;
     }
 
     /// Upload an RGBA8888 image via sealed memfd + OP_ATTACH_IMAGE (retiring Kitty U+10EEEE).
     pub fn attachImageRgba(self: *Backend, image_id: u32, w: u32, h: u32, rgba: []const u8) bool {
         if (!self.active or self.ctrl_fd < 0 or w == 0 or h == 0) return false;
-        const expected = @as(usize, w) * @as(usize, h) * 4;
+        const stride = std.math.mul(u32, w, 4) catch return false;
+        const expected = std.math.mul(usize, @as(usize, stride), @as(usize, h)) catch return false;
         if (rgba.len < expected) return false;
         const fd = proto.createSealedMemfd("tern-img", expected) catch return false;
         defer _ = linux.close(fd);
@@ -170,7 +187,7 @@ pub const Backend = struct {
             .image_id = image_id,
             .width = w,
             .height = h,
-            .stride = w * 4,
+            .stride = stride,
             .fmt = @intFromEnum(proto.ImagePixelFmt.rgba8888),
             .kind = @intFromEnum(proto.ImageFdKind.memfd),
         };
@@ -236,8 +253,8 @@ pub fn translateGridToSlot(
 ) void {
     const cw_f: f32 = @floatFromInt(@max(cell_w, 1));
     const ch_f: f32 = @floatFromInt(@max(cell_h, 1));
-    const max_r: u16 = @min(rows_in, @as(u16, @intCast(proto.MAX_ROWS)));
-    const max_c: u16 = if (max_r == 0) 0 else @min(cols_in, @as(u16, @intCast(proto.MAX_CELLS / max_r)));
+    const max_r: u16 = @min(rows_in, @min(@as(u16, @intCast(proto.MAX_ROWS)), @as(u16, draw.rows_max)));
+    const max_c: u16 = if (max_r == 0) 0 else @min(cols_in, @min(@as(u16, @intCast(proto.MAX_CELLS / max_r)), @as(u16, draw.cols_max)));
     const total_cells: u32 = @as(u32, max_r) * @as(u32, max_c);
 
     slot.meta.flags = proto.FLAG_READY | proto.FLAG_FOCUSED | proto.FLAG_OPAQUE |
