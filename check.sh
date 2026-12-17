@@ -48,7 +48,7 @@ unset WAYLAND_DISPLAY
 # test raises reaches no daemon, and window keys at Tern's edge do not fall
 # through to your keyleader. The guard fails the run if a daemon is reachable.
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$(mktemp -u -t tern-check-no-bus.XXXXXX)" TERN_KEYLEADER=
-unset SEGEL_SOCKET
+unset SEGEL_SOCKET OSC7577_TOKEN REX_BLOCK REX_SERVER
 echo '== no desktop: no notification daemon on the session bus, no keyleader'
 if ! command -v dbus-send >/dev/null; then echo 'SKIPPED: no dbus-send on PATH'
 elif dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
@@ -60,7 +60,7 @@ snabb_dir=$(if [ -e deps/snabb ]; then echo deps/snabb; else echo "${SNABB_DIR:-
 if [ -n "${ZIG:-}" ]; then zig() { "$ZIG" "$@"; }
 elif command -v guix >/dev/null; then
   zig_scm=$(realpath "$snabb_dir/zig.scm")
-  zig() { guix shell -e "(load \"$zig_scm\")" --preserve='^TERN_ORG' -- zig "$@"; }
+  zig() { guix shell -e "(load \"$zig_scm\")" --preserve='^TERN_ORG|^TERN_TEST_SEED$|^TERN_PBT_SCALE$|^ZIG_SEED$' -- zig "$@"; }
 fi
 
 # The timed gates, run only by ./check.sh --perf.

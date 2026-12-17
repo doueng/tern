@@ -5,6 +5,7 @@
 //! bands, DEC 2026 sync markers, and Kitty U+10EEEE image placeholders with
 //! direct triple-buffered sealed-memfd publishing to `kaj` / `segel`.
 const std = @import("std");
+const test_seed = @import("../core/test_seed.zig");
 const linux = std.os.linux;
 const sys = @import("sys");
 const proto = @import("sgtg2");
@@ -403,4 +404,100 @@ test "tern SGTG v2 translates packed 128-bit cells, prose headings, image placeh
     try std.testing.expectEqual(@as(f32, 48.0), slot.images[0].dst_h);
     try std.testing.expectEqual(@as(u32, 'x'), slot.cells[16].cp);
     try std.testing.expect((slot.cells[16].attrs & proto.ATTR_ITALIC) != 0);
+}
+
+test "property: applyScrollDelta terminates with bounded finite scroll_y_px on finite, huge, Inf, and NaN deltas" {
+    const seed = test_seed.get(701);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const cell_heights = [_]u16{ 0, 1, 12, 24, 48 };
+    const hostile = [_]f32{
+        0.0,
+        -0.0,
+        1e-20,
+        -1e-20,
+        1e30,
+        -1e30,
+        std.math.floatMax(f32),
+        -std.math.floatMax(f32),
+        std.math.inf(f32),
+        -std.math.inf(f32),
+        std.math.nan(f32),
+    };
+    const trials = test_seed.scale(200);
+    for (0..trials) |_| {
+        const ch = cell_heights[r.uintLessThan(usize, cell_heights.len)];
+        const ch_f: f32 = @floatFromInt(@max(ch, 1));
+        var b: Backend = .{ .cell_h = ch };
+        // 1. Exact conservation on integer pixel deltas.
+        var total_px: i64 = 0;
+        var total_lines: i64 = 0;
+        for (0..40) |_| {
+            const d: i32 = r.intRangeAtMost(i32, -200, 200);
+            total_px += d;
+            total_lines += b.applyScrollDelta(@floatFromInt(d));
+            try std.testing.expect(std.math.isFinite(b.scroll_y_px));
+            try std.testing.expect(b.scroll_y_px >= 0.0 and b.scroll_y_px < ch_f);
+        }
+        const eff_ch: i64 = @max(ch, 1);
+        const reconstructed: i64 = total_lines * eff_ch + @as(i64, @intFromFloat(@round(b.scroll_y_px)));
+        try std.testing.expectEqual(total_px, reconstructed);
+
+        // 2. Hostile / non-finite / huge deltas always terminate and keep scroll_y_px finite & in [0, ch).
+        for (hostile) |d| {
+            _ = b.applyScrollDelta(d);
+            try std.testing.expect(std.math.isFinite(b.scroll_y_px));
+            try std.testing.expect(b.scroll_y_px >= 0.0 and b.scroll_y_px < ch_f);
+        }
+        // Corrupted initial scroll_y_px self-heals.
+        b.scroll_y_px = std.math.nan(f32);
+        _ = b.applyScrollDelta(5.0);
+        try std.testing.expect(std.math.isFinite(b.scroll_y_px));
+        try std.testing.expect(b.scroll_y_px >= 0.0 and b.scroll_y_px < ch_f);
+    }
+
+    // attachImageRgba overflow guard (stride = w * 4 must not overflow u32)
+    var img_b: Backend = .{ .active = true, .ctrl_fd = 0 };
+    try std.testing.expect(!img_b.attachImageRgba(1, 0x4000_0001, 1, &.{ 1, 2, 3, 4 }));
+    try std.testing.expect(!img_b.attachImageRgba(1, 0, 10, &.{}));
+}
+
+test "property: translateGridToSlot respects draw.rows_max/cols_max and proto slot bounds" {
+    const seed = test_seed.get(702);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+
+    const grid = try std.heap.page_allocator.create([draw.rows_max][draw.cols_max]draw.Cell);
+    defer std.heap.page_allocator.destroy(grid);
+    const prev = try std.heap.page_allocator.create([draw.rows_max][draw.cols_max]draw.Cell);
+    defer std.heap.page_allocator.destroy(prev);
+    const slot = try std.heap.page_allocator.create(proto.FrameSlot);
+    defer std.heap.page_allocator.destroy(slot);
+    @memset(std.mem.sliceAsBytes(grid), 0);
+    @memset(std.mem.sliceAsBytes(prev), 0);
+    // Seed a few Org headings and image placeholders in row 0..3.
+    const h = "* Heading";
+    for (h, 0..) |ch, i| grid[0][i] = .{ .cp = ch, .fg = 0x51afef };
+    grid[1][0] = .{ .cp = draw.img_placeholder, .fg = 42, .img_row = 1, .img_col = 0 };
+
+    const row_cases = [_]u16{ 0, 1, 4, 24, draw.rows_max, draw.rows_max + 50, 600 };
+    const col_cases = [_]u16{ 0, 1, 3, 80, draw.cols_max, draw.cols_max + 200, 1000 };
+    for (row_cases) |ri| {
+        for (col_cases) |ci| {
+            var pv = r.boolean();
+            slot.meta = .{};
+            translateGridToSlot(slot, grid, prev, &pv, ri, ci, 0, 0, proto.CURSOR_BLOCK, r.boolean(), 12, 24, 0.0, r.boolean());
+            try std.testing.expect(pv);
+            try std.testing.expect(slot.meta.rows <= draw.rows_max);
+            try std.testing.expect(slot.meta.rows <= proto.MAX_ROWS);
+            try std.testing.expect(slot.meta.cols <= draw.cols_max);
+            try std.testing.expect(slot.meta.cell_count <= proto.MAX_CELLS);
+            try std.testing.expectEqual(@as(u32, slot.meta.rows) * @as(u32, slot.meta.cols), slot.meta.cell_count);
+            try std.testing.expect(slot.meta.span_count <= proto.MAX_SPANS);
+            try std.testing.expect(slot.meta.utf8_len <= proto.MAX_UTF8_BYTES);
+            try std.testing.expect(slot.meta.image_count <= proto.MAX_IMAGES);
+        }
+    }
 }

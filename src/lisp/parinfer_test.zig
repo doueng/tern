@@ -125,10 +125,15 @@ fn runFile(comptime file: []const u8, mode: parinfer.Mode) !void {
             std.debug.print("parinfer {s} case {d}: idempotence {s}\n", .{ @tagName(mode), c.id, why });
         }
         if (c.result.cursorX == null) {
-            const cross = try parinfer.process(a, got.text, mode, o);
+            const cross_mode: parinfer.Mode = switch (mode) {
+                .indent => .paren,
+                .paren => .indent,
+                .smart => .paren,
+            };
+            const cross = try parinfer.process(a, got.text, cross_mode, o);
             if (differ(cross, asResult(got))) |why| {
                 failed += 1;
-                std.debug.print("parinfer {s} case {d}: cross-mode {s}\n", .{ @tagName(mode), c.id, why });
+                std.debug.print("parinfer {s} case {d}: cross-mode ({s}) {s}\n", .{ @tagName(mode), c.id, @tagName(cross_mode), why });
             }
         }
     }

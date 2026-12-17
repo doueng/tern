@@ -4,6 +4,7 @@
 //! piece tree a visible line at a time; a line longer than the screen is
 //! read only as far as it shows.
 const std = @import("std");
+const test_seed = @import("../core/test_seed.zig");
 const trace = @import("trace");
 const sys = @import("sys");
 const term = @import("term.zig");
@@ -1223,16 +1224,24 @@ fn lexFromTop(lang: ed_mod.Lang, b: *const Buffer, l: u64, line: *std.ArrayList(
 
 test "property: through random edits and draws, the lexer cache gives each line the state a lex from the top gives" {
     const t = std.testing;
-    var prng = std.Random.DefaultPrng.init(412);
+    const seed = test_seed.get(412);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
-    // Tokens that open and close multi-line states in the languages below.
-    const toks = [_][]const u8{ "/*", "*/", "\"", "\\", "//", "\n", "x", " ", "'", "\\\\", "\"\"\"", "#", ";", "(", "\n\n", "r#\"", "\"#" };
-    const langs = [_]ed_mod.Lang{ .c, .zig, .rust, .python, .clojure, .markdown, .org, .js, .sh };
+    // Tokens that open and close multi-line states in all supported languages.
+    const toks = [_][]const u8{
+        "/*", "*/", "\"", "\\", "//", "\n", "x", " ", "'", "\\\\",
+        "\"\"\"", "'''", "#", ";", "(", "\n\n", "r#\"", "\"#",
+        "```", "~~~", "#+begin_src clojure", "#+end_src", "╭─ clojure", "╰─",
+        "<!--", "-->", "`",
+    };
+    const langs = [_]ed_mod.Lang{ .c, .zig, .rust, .python, .clojure, .markdown, .org, .js, .sh, .html, .css };
     var line: std.ArrayList(u8) = .empty;
     defer line.deinit(t.allocator);
     var cls: std.ArrayList(lex.Class) = .empty;
     defer cls.deinit(t.allocator);
-    for (0..300) |_| {
+    const trials = test_seed.scale(300);
+    for (0..trials) |_| {
         const lang = langs[r.uintLessThan(usize, langs.len)];
         var init: std.ArrayList(u8) = .empty;
         defer init.deinit(t.allocator);
@@ -1338,20 +1347,26 @@ fn randomText(r: std.Random, out: *std.ArrayList(u8), lines: usize) !void {
 
 test "property: a bottom-anchored window keeps its end on its bottom row through resizes, splits opened and closed, buffers shown, new and shorter text (T442)" {
     const t = std.testing;
-    var prng = std.Random.DefaultPrng.init(442);
+    const seed = test_seed.get(442);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
-    for (0..150) |_| {
+    const tabstops = [_]u8{ 2, 4, 8 };
+    const trials = test_seed.scale(150);
+    for (0..trials) |_| {
         const ed = try gpa.create(Editor);
         defer gpa.destroy(ed);
         ed.* = .{};
         try ed.init();
+        ed.opts.scrolloff = r.uintLessThan(u8, 9);
+        ed.opts.tabstop = tabstops[r.uintLessThan(usize, tabstops.len)];
         var init: std.ArrayList(u8) = .empty;
         defer init.deinit(t.allocator);
         try randomText(r, &init, r.uintLessThan(usize, 80));
         const h = try ed.scratch("*view*", init.items);
         const other = try ed.scratch("*oilfm*", "a\nb\n");
-        ed.cols = 20 + r.uintLessThan(u16, 140);
-        ed.rows = 4 + r.uintLessThan(u16, 50);
+        ed.cols = 6 + r.uintLessThan(u16, 155);
+        ed.rows = 3 + r.uintLessThan(u16, 52);
         ed.arrange();
         ed.show(h);
         const s = ed.slot(h).?;
@@ -1366,7 +1381,7 @@ test "property: a bottom-anchored window keeps its end on its bottom row through
             const rows0: u64 = ed.textRows(w);
             const n0 = try oracleRows(ed, w, tw0, rows0 + 1);
             // Shows its end with no blank row it could fill.
-            const anchored = n0 <= rows0 and (n0 == rows0 or oracleStart(ed, w, b) == 0);
+            const anchored = rows0 > 0 and n0 <= rows0 and (n0 == rows0 or oracleStart(ed, w, b) == 0);
             const top0 = .{ w.top, oracleStart(ed, w, b) };
             var on_purpose = false;
             var noop = false;
@@ -1374,8 +1389,8 @@ test "property: a bottom-anchored window keeps its end on its bottom row through
             const act = r.uintLessThan(u8, 10);
             switch (act) {
                 0 => {
-                    ed.cols = 20 + r.uintLessThan(u16, 140);
-                    ed.rows = 4 + r.uintLessThan(u16, 50);
+                    ed.cols = 6 + r.uintLessThan(u16, 155);
+                    ed.rows = 3 + r.uintLessThan(u16, 52);
                     geometry = true;
                 },
                 // A side or stacked split showing another buffer (oilfm), or
@@ -1436,6 +1451,8 @@ test "property: a bottom-anchored window keeps its end on its bottom row through
             try t.expect(crow != null);
             const n = try oracleRows(ed, w, tw, nrows + 1);
             const at_start = oracleStart(ed, w, b) == 0;
+            const anchored_after = nrows > 0 and n <= nrows and (n == nrows or at_start);
+            try t.expectEqual(anchored_after, w.anchored);
             // No blank row under the end that lines above could fill: after
             // any change to the window, and in an anchored one after any
             // change but zt.

@@ -252,6 +252,7 @@ pub fn dupe(a: std.mem.Allocator, b: *const Buffer, from: u64, to: u64) ![]u8 {
 }
 
 const piece = @import("piece.zig");
+const test_seed = @import("test_seed.zig");
 test "decodeAt: a byte that starts no valid sequence is one code point" {
     const s = "caf\xe9 \x80x\xe2\x97\x8f\xe2\x97";
     var i: usize = 0;
@@ -284,4 +285,120 @@ test "vim lines and inc/dec" {
     try std.testing.expectEqual(@as(u64, 6), p);
     try std.testing.expectEqual(@as(i8, -1), inc(b, &p));
     try std.testing.expectEqual(@as(i8, 0), dec(b, &p));
+}
+
+test "property: decodeAt/charAt/nextChar/prevChar, inc/dec inverse, and column/atColumn roundtrip" {
+    const a = std.testing.allocator;
+    const seed = test_seed.get(101);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const valid_toks = [_][]const u8{
+        "a", "z", " ", "\t", "\n", "\x01", "\x7f",
+        "\xc3\xa9", // é (2-byte, w=1)
+        "\xcc\x81", // combining acute (2-byte, w=0)
+        "\xe6\x97\xa5", // 日 (3-byte, w=2)
+        "\xf0\x9f\x98\x80", // 😀 (4-byte, w=2)
+    };
+    const tabstops = [_]u64{ 1, 2, 4, 8 };
+    const trials = test_seed.scale(200);
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(a);
+    var fwd: std.ArrayList(u64) = .empty;
+    defer fwd.deinit(a);
+    var bwd: std.ArrayList(u64) = .empty;
+    defer bwd.deinit(a);
+
+    // 1. Valid UTF-8 buffers: decodeAt == charAt, nextChar/prevChar inverse, inc/dec inverse, column/atColumn.
+    for (0..trials) |_| {
+        buf.clearRetainingCapacity();
+        const nt = r.uintLessThan(usize, 40);
+        for (0..nt) |_| try buf.appendSlice(a, valid_toks[r.uintLessThan(usize, valid_toks.len)]);
+        var pool = piece.Pool{};
+        const b = try Buffer.initBytes(&pool, buf.items, false);
+        defer b.deinit();
+
+        // decodeAt == charAt at every byte offset, and nextChar/prevChar inverse at every char boundary
+        var i: usize = 0;
+        while (i < buf.items.len) {
+            const d = decodeAt(buf.items, i);
+            const c = charAt(b, i);
+            try std.testing.expectEqual(d.cp, c.cp);
+            try std.testing.expectEqual(d.len, @as(usize, c.len));
+            try std.testing.expect(d.len >= 1 and d.len <= 4 and i + d.len <= buf.items.len);
+            const nxt = nextChar(b, i);
+            try std.testing.expectEqual(@as(u64, i + d.len), nxt);
+            try std.testing.expectEqual(@as(u64, i), prevChar(b, nxt));
+            i += d.len;
+        }
+        try std.testing.expectEqual(@as(u64, 0), prevChar(b, 0));
+        try std.testing.expectEqual(b.len(), nextChar(b, b.len()));
+
+        // inc / dec exact inverse across the entire buffer
+        fwd.clearRetainingCapacity();
+        bwd.clearRetainingCapacity();
+        var p: u64 = 0;
+        try fwd.append(a, p);
+        while (inc(b, &p) != -1) try fwd.append(a, p);
+        try bwd.append(a, p);
+        while (dec(b, &p) != -1) try bwd.append(a, p);
+        std.mem.reverse(u64, bwd.items);
+        try std.testing.expectEqualSlices(u64, fwd.items, bwd.items);
+
+        // column / atColumn roundtrip for every line and tabstop
+        const ts = tabstops[r.uintLessThan(usize, tabstops.len)];
+        const nl = lines(b);
+        for (0..nl) |ln| {
+            const s = start(b, ln);
+            const n = nul(b, ln);
+            var q = s;
+            while (q <= n) {
+                const col = column(b, q, ts);
+                const got_past = atColumn(b, ln, col, ts, true);
+                try std.testing.expectEqual(col, column(b, got_past, ts));
+                const got_norm = atColumn(b, ln, col, ts, false);
+                try std.testing.expect(got_norm >= s and got_norm <= lastChar(b, ln));
+                if (q == n) break;
+                q = nextChar(b, q);
+            }
+            // Huge want column clamps to nul (past_end=true) or lastChar (past_end=false)
+            try std.testing.expectEqual(n, atColumn(b, ln, 100_000, ts, true));
+            try std.testing.expectEqual(lastChar(b, ln), atColumn(b, ln, 100_000, ts, false));
+        }
+    }
+
+    // 2. Hostile / invalid UTF-8 byte streams: never panic, decodeAt == charAt, strict progress.
+    for (0..trials) |_| {
+        const len = 1 + r.uintLessThan(usize, 64);
+        var raw: [64]u8 = undefined;
+        r.bytes(raw[0..len]);
+        var pool = piece.Pool{};
+        const b = try Buffer.initBytes(&pool, raw[0..len], false);
+        defer b.deinit();
+        for (0..len) |idx| {
+            const d = decodeAt(raw[0..len], idx);
+            const c = charAt(b, idx);
+            try std.testing.expectEqual(d.cp, c.cp);
+            try std.testing.expectEqual(d.len, @as(usize, c.len));
+            try std.testing.expect(d.len >= 1 and idx + d.len <= len);
+            try std.testing.expect(nextChar(b, idx) > idx);
+            if (idx > 0) try std.testing.expect(prevChar(b, idx) < idx);
+        }
+        // Walking forward by nextChar terminates at len; walking back by prevChar terminates at 0.
+        var p: u64 = 0;
+        var steps: usize = 0;
+        while (p < b.len()) : (steps += 1) {
+            const nxt = nextChar(b, p);
+            try std.testing.expect(nxt > p);
+            p = nxt;
+            try std.testing.expect(steps <= len);
+        }
+        steps = 0;
+        while (p > 0) : (steps += 1) {
+            const prv = prevChar(b, p);
+            try std.testing.expect(prv < p);
+            p = prv;
+            try std.testing.expect(steps <= len);
+        }
+    }
 }

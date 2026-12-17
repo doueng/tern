@@ -7,6 +7,7 @@
 //! own files (TERN_ORG_FILES). Also the colours (lex.zig calls colour)
 //! and the line ranges a fold hides.
 const std = @import("std");
+const test_seed = @import("../core/test_seed.zig");
 const sys = @import("sys");
 const lex = @import("lex.zig");
 const ed_mod = @import("../editor.zig");
@@ -854,15 +855,23 @@ test "org table align" {
     try testing.expectEqualStrings("|  7 |    |", out[3]);
 }
 
-/// Random lines from org's pieces and stray bytes, so the parts meet in
-/// every order.
+/// Random lines from org's pieces and arbitrary non-newline bytes (control bytes,
+/// uppercase, \r, 0x80..0xFF), so the parts meet in every order.
 fn randomLine(r: std.Random, buf: []u8) []u8 {
-    const pieces = [_][]const u8{ "*", "**", " ", "  ", "\t", "TODO", "DONE", "KILL", "[ ]", "[X]", "[x]", "[-]", "[#A]", "[#", ":a:", ":b:c:", "::", ":", "-", "+", "1.", "2)", "|", "|-", "#+", "#+begin_src clojure", "#+end_src", "#", ":PROPERTIES:", ":END:", ":ROLE:", "word", "Write", "[[https://x.org][x]]", "<2026-12-01 Tue>", "SCHEDULED:", "-----", "é", "日本", "/it/", "=v=", "x", "]", "[" };
+    const pieces = [_][]const u8{ "*", "**", " ", "  ", "\t", "\r", "TODO", "DONE", "KILL", "[ ]", "[X]", "[x]", "[-]", "[#A]", "[#", ":a:", ":b:c:", "::", ":", "-", "+", "1.", "2)", "|", "|-", "#+", "#+begin_src clojure", "#+end_src", "#", ":PROPERTIES:", ":END:", ":ROLE:", "word", "Write", "[[https://x.org][x]]", "<2026-12-01 Tue>", "SCHEDULED:", "-----", "é", "日本", "/it/", "=v=", "x", "]", "[" };
     var n: usize = 0;
     const k = r.uintLessThan(usize, 9);
     var i: usize = 0;
     while (i < k) : (i += 1) {
-        const p = if (r.uintLessThan(u8, 10) == 0) &[_]u8{r.int(u8) | 0x20} else pieces[r.uintLessThan(usize, pieces.len)];
+        if (r.uintLessThan(u8, 6) == 0) {
+            if (n >= buf.len) break;
+            var b = r.int(u8);
+            if (b == '\n') b = '\r';
+            buf[n] = b;
+            n += 1;
+            continue;
+        }
+        const p = pieces[r.uintLessThan(usize, pieces.len)];
         if (n + p.len > buf.len) break;
         @memcpy(buf[n .. n + p.len], p);
         n += p.len;
@@ -917,25 +926,56 @@ fn checkLine(a: std.mem.Allocator, s: []const u8) !void {
     }
 }
 
-test "org round trip: random lines" {
-    var prng = std.Random.DefaultPrng.init(262);
-    const r = prng.random();
-    var buf: [256]u8 = undefined;
+/// Display column offsets of every column separator ('|', or '+' on a rule row)
+/// in an aligned Org table row, respecting link concealment as cellWidth does.
+fn separatorOffsets(row: []const u8, rule: bool, out: *std.ArrayList(usize), a: std.mem.Allocator) !void {
+    out.clearRetainingCapacity();
+    var w: usize = 0;
     var i: usize = 0;
-    while (i < 50_000) : (i += 1) try checkLine(testing.allocator, randomLine(r, &buf));
+    while (i < row.len) {
+        if (!rule and std.mem.startsWith(u8, row[i..], "[[")) if (std.mem.indexOfPos(u8, row, i + 2, "]]")) |e| {
+            const inner = row[i + 2 .. e];
+            const shown = if (std.mem.indexOf(u8, inner, "][")) |m| inner[m + 2 ..] else inner;
+            w += textWidth(shown);
+            i = e + 2;
+            continue;
+        };
+        if (row[i] == '|' or (rule and row[i] == '+')) {
+            try out.append(a, w);
+        }
+        const d = text.decodeAt(row, i);
+        w += text.width(d.cp);
+        i += d.len;
+    }
 }
 
-test "org table align is idempotent and keeps cells" {
+test "org round trip: random lines" {
+    const seed = test_seed.get(262);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    var buf: [256]u8 = undefined;
+    const trials = test_seed.scale(50_000);
+    var i: usize = 0;
+    while (i < trials) : (i += 1) try checkLine(testing.allocator, randomLine(r, &buf));
+}
+
+test "org table align aligns columns, is idempotent, and keeps cells" {
     const a = testing.allocator;
-    var prng = std.Random.DefaultPrng.init(41);
+    const seed = test_seed.get(41);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
     const words = [_][]const u8{ "", "a", "10", "-3.5", "日本", "[[https://x.org][desc]]", "[[id:1]]", "two words", "é" };
+    const indents = [_][]const u8{ "", "  ", "\t" };
+    const trials = test_seed.scale(2000);
     var t: usize = 0;
-    while (t < 2000) : (t += 1) {
+    while (t < trials) : (t += 1) {
         var rows: [6][]u8 = undefined;
         const n = 1 + r.uintLessThan(usize, 6);
         for (rows[0..n]) |*row| {
             var o: std.ArrayList(u8) = .empty;
+            try o.appendSlice(a, indents[r.uintLessThan(usize, indents.len)]);
             if (r.uintLessThan(u8, 5) == 0) {
                 try o.appendSlice(a, "|-+-");
             } else {
@@ -966,15 +1006,181 @@ test "org table align is idempotent and keeps cells" {
         defer c1.deinit(a);
         var c2: std.ArrayList([]const u8) = .empty;
         defer c2.deinit(a);
+        var want_seps: std.ArrayList(usize) = .empty;
+        defer want_seps.deinit(a);
+        var got_seps: std.ArrayList(usize) = .empty;
+        defer got_seps.deinit(a);
+        const want_lead = rows[0][0..wsRun(rows[0], 0)];
+        const want_width = cellWidth(once[0]);
+        try separatorOffsets(once[0], parse(once[0]).kind == .rule, &want_seps, a);
+        try testing.expect(want_seps.items.len >= 2);
         for (rows[0..n], once, twice) |orig, x, y| {
             try testing.expectEqualStrings(x, y);
-            try testing.expectEqual(parse(orig).kind == .rule, parse(x).kind == .rule);
-            if (parse(x).kind == .rule) continue;
+            try testing.expect(std.mem.startsWith(u8, x, want_lead));
+            try testing.expectEqual(want_width, cellWidth(x));
+            const rule = parse(x).kind == .rule;
+            try testing.expectEqual(parse(orig).kind == .rule, rule);
+            try separatorOffsets(x, rule, &got_seps, a);
+            try testing.expectEqualSlices(usize, want_seps.items, got_seps.items);
+            if (rule) continue;
             try cells(orig, &c1, a);
             try cells(x, &c2, a);
+            try testing.expectEqual(want_seps.items.len - 1, c2.items.len);
             for (c1.items, 0..) |c, ci| try testing.expectEqualStrings(c, c2.items[ci]);
             for (c2.items[c1.items.len..]) |c| try testing.expectEqualStrings("", c);
         }
+    }
+}
+
+test "org property: setTags, setLead, nextTodo reverse, foldRange and headings" {
+    const a = testing.allocator;
+    const seed = test_seed.get(263);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const piece = @import("../core/piece.zig");
+
+    // 1. nextTodo forward & backward are exact inverses across every sequence.
+    for (sequences) |seq| {
+        for (seq, 0..) |kw, idx| {
+            const fwd = nextTodo(kw, false);
+            const bwd = nextTodo(kw, true);
+            if (idx + 1 < seq.len) {
+                try testing.expectEqualStrings(seq[idx + 1], fwd);
+                try testing.expectEqualStrings(kw, nextTodo(fwd, true));
+            } else {
+                try testing.expectEqualStrings("", fwd);
+            }
+            if (idx > 0) {
+                try testing.expectEqualStrings(seq[idx - 1], bwd);
+                try testing.expectEqualStrings(kw, nextTodo(bwd, false));
+            } else {
+                try testing.expectEqualStrings("", bwd);
+            }
+        }
+    }
+    try testing.expectEqualStrings(sequences[0][sequences[0].len - 1], nextTodo("", true));
+    try testing.expectEqualStrings(sequences[0][0], nextTodo("", false));
+
+    // 2. setTags & setLead preserve untouched parts.
+    const bodies = [_][]const u8{ "Write docs", "Task 42", "日本語 title", "plain" };
+    const tag_opts = [_][]const u8{ "", ":a:", ":work:urgent:", ":é:x_1:" };
+    const leads = [_][]const u8{ "", "  ", "    ", "\t" };
+    const trials = test_seed.scale(400);
+    for (0..trials) |_| {
+        const lv: u32 = 1 + r.uintLessThan(u32, 5);
+        const body = bodies[r.uintLessThan(usize, bodies.len)];
+        const old_tags = tag_opts[r.uintLessThan(usize, tag_opts.len)];
+        const new_tags = tag_opts[r.uintLessThan(usize, tag_opts.len)];
+        var hbuf: std.ArrayList(u8) = .empty;
+        defer hbuf.deinit(a);
+        try hbuf.appendNTimes(a, '*', lv);
+        try hbuf.appendSlice(a, " ");
+        if (r.boolean()) try hbuf.appendSlice(a, "TODO ");
+        if (r.boolean()) try hbuf.appendSlice(a, "[#A] ");
+        try hbuf.appendSlice(a, body);
+        if (old_tags.len > 0) {
+            try hbuf.appendSlice(a, "  ");
+            try hbuf.appendSlice(a, old_tags);
+        }
+        const p = parse(hbuf.items);
+        const edited = try printAlloc(a, setTags(p, new_tags));
+        defer a.free(edited);
+        const q = parse(edited);
+        try testing.expectEqual(Kind.heading, q.kind);
+        try testing.expectEqual(p.level, q.level);
+        try testing.expectEqualStrings(p.todo, q.todo);
+        try testing.expectEqualStrings(p.prio, q.prio);
+        try testing.expectEqualStrings(p.body, q.body);
+        try testing.expectEqualStrings(new_tags, q.tags);
+
+        // setLead on items & paragraphs keeps everything after lead identical
+        const old_lead = leads[r.uintLessThan(usize, leads.len)];
+        const new_lead = leads[r.uintLessThan(usize, leads.len)];
+        const stem = if (r.boolean()) "- [ ] item text" else "plain paragraph";
+        const src_line = try std.mem.concat(a, u8, &.{ old_lead, stem });
+        defer a.free(src_line);
+        const lp = parse(src_line);
+        const le = try printAlloc(a, setLead(lp, new_lead));
+        defer a.free(le);
+        try testing.expect(std.mem.startsWith(u8, le, new_lead));
+        try testing.expectEqualStrings(stem, le[new_lead.len..]);
+        try testing.expectEqual(lp.kind, parse(le).kind);
+    }
+
+    // 3. foldRange & headings on random multi-line Org buffers.
+    const templates = [_][]const u8{
+        "* h1",
+        "** h2",
+        "*** h3",
+        "body line",
+        "",
+        "   ",
+        "#+begin_src clojure",
+        "  (+ 1 2)",
+        "#+end_src",
+        ":PROPERTIES:",
+        ":ID: 123",
+        ":END:",
+    };
+    const doc_trials = test_seed.scale(150);
+    for (0..doc_trials) |_| {
+        var doc: std.ArrayList(u8) = .empty;
+        defer doc.deinit(a);
+        const nlines = 1 + r.uintLessThan(usize, 24);
+        for (0..nlines) |li| {
+            if (li > 0) try doc.append(a, '\n');
+            try doc.appendSlice(a, templates[r.uintLessThan(usize, templates.len)]);
+        }
+        var pool = piece.Pool{};
+        const b = try Buffer.initBytes(&pool, doc.items, false);
+        defer b.deinit();
+
+        var hs: std.ArrayList([2]u64) = .empty;
+        defer hs.deinit(a);
+        try headings(b, &hs, a);
+        var buf_line: [peek_bytes]u8 = undefined;
+        var want_h: usize = 0;
+        const total = text.lines(b);
+        for (0..total) |l| {
+            const lv = headingLevel(peek(b, l, &buf_line));
+            if (lv > 0) {
+                try testing.expect(want_h < hs.items.len);
+                try testing.expectEqual(@as(u64, l), hs.items[want_h][0]);
+                try testing.expectEqual(@as(u64, lv), hs.items[want_h][1]);
+                want_h += 1;
+            }
+            for ([_]FoldKind{ .subtree, .body, .block }) |fk| {
+                if (foldRange(b, l, fk)) |rng| {
+                    try testing.expect(l < rng.a and rng.a <= rng.z and rng.z <= text.lastLine(b));
+                    switch (fk) {
+                        .subtree => {
+                            try testing.expect(lv > 0);
+                            for (rng.a..rng.z + 1) |k| {
+                                const klv = headingLevel(peek(b, k, &buf_line));
+                                try testing.expect(klv == 0 or klv > lv);
+                            }
+                        },
+                        .body => {
+                            try testing.expect(lv > 0);
+                            for (rng.a..rng.z + 1) |k| {
+                                try testing.expectEqual(@as(u32, 0), headingLevel(peek(b, k, &buf_line)));
+                            }
+                        },
+                        .block => {
+                            const start_kind = parse(peek(b, l, &buf_line)).kind;
+                            const end_kind = parse(peek(b, rng.z, &buf_line)).kind;
+                            try testing.expect((start_kind == .block_begin and end_kind == .block_end) or
+                                (start_kind == .drawer_begin and end_kind == .drawer_end));
+                            for (rng.a..rng.z + 1) |k| {
+                                try testing.expectEqual(@as(u32, 0), headingLevel(peek(b, k, &buf_line)));
+                            }
+                        },
+                    }
+                }
+            }
+        }
+        try testing.expectEqual(want_h, hs.items.len);
     }
 }
 

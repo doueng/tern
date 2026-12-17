@@ -269,7 +269,176 @@ pub const Rows = struct {
 };
 
 const piece = @import("piece.zig");
+const test_seed = @import("test_seed.zig");
 const testing = std.testing;
+
+test "property: Rows partitions every visible line, next/prev are exact inverses (with folds), and colOf/atCol roundtrip" {
+    const a = testing.allocator;
+    const seed = test_seed.get(515);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const rnd = prng.random();
+    const toks = [_][]const u8{ "a", "word", " ", "\t", "\n", "\xc3\xa9", "\xe6\x97\xa5", "\xf0\x9f\x98\x80", "longword12345" };
+    const tabstops = [_]u64{ 1, 2, 4, 8 };
+    const trials = test_seed.scale(150);
+
+    const Span = struct { line: u64, start: u64, end: u64 };
+    var doc: std.ArrayList(u8) = .empty;
+    defer doc.deinit(a);
+    var fwd: std.ArrayList(Span) = .empty;
+    defer fwd.deinit(a);
+    var bwd: std.ArrayList(Span) = .empty;
+    defer bwd.deinit(a);
+    var reassembled: std.ArrayList(u8) = .empty;
+    defer reassembled.deinit(a);
+    var hidden_list: std.ArrayList(fold.Range) = .empty;
+    defer hidden_list.deinit(a);
+
+    for (0..trials) |trial| {
+        doc.clearRetainingCapacity();
+        const nt = 1 + rnd.uintLessThan(usize, 60);
+        for (0..nt) |_| try doc.appendSlice(a, toks[rnd.uintLessThan(usize, toks.len)]);
+        var pool = piece.Pool{};
+        const b = try Buffer.initBytes(&pool, doc.items, false);
+        defer b.deinit();
+
+        const width = 1 + rnd.uintLessThan(u64, 20);
+        const ts = tabstops[rnd.uintLessThan(usize, tabstops.len)];
+        const nlines = text.lines(b);
+
+        // Build random normalized hidden ranges (sometimes hiding line 0, leaving at least 1 visible line).
+        hidden_list.clearRetainingCapacity();
+        if (nlines > 1 and rnd.boolean()) {
+            const nfolds = 1 + rnd.uintLessThan(usize, 3);
+            for (0..nfolds) |_| {
+                const f0 = if (trial % 3 == 0) @as(u64, 0) else rnd.uintLessThan(u64, nlines);
+                const f1 = f0 + rnd.uintLessThan(u64, @min(nlines - f0, 3));
+                try hidden_list.append(a, .{ .a = f0, .z = f1 });
+            }
+            fold.normalize(&hidden_list);
+        }
+        // Find first visible line (if all lines ended up hidden, clear folds).
+        var first_vis: ?u64 = null;
+        for (0..nlines) |ln| {
+            if (fold.at(hidden_list.items, ln) == null) {
+                first_vis = ln;
+                break;
+            }
+        }
+        if (first_vis == null) {
+            hidden_list.clearRetainingCapacity();
+            first_vis = 0;
+        }
+
+        var rows = Rows.init(a, b, width, ts);
+        defer rows.deinit();
+        rows.hidden = hidden_list.items;
+
+        // 1. Forward walk from first visible line -> records every visual row; verify partition per line.
+        fwd.clearRetainingCapacity();
+        try rows.at(text.start(b, first_vis.?));
+        var cur_line: u64 = rows.line;
+        reassembled.clearRetainingCapacity();
+        while (true) {
+            try testing.expect(fold.at(hidden_list.items, rows.line) == null);
+            if (rows.line != cur_line) {
+                const want = try text.dupe(a, b, text.start(b, cur_line), text.nul(b, cur_line));
+                defer a.free(want);
+                try testing.expectEqualStrings(want, reassembled.items);
+                reassembled.clearRetainingCapacity();
+                cur_line = rows.line;
+            }
+            try reassembled.appendSlice(a, rows.bytesOf());
+            try fwd.append(a, .{ .line = rows.line, .start = rows.start(), .end = rows.end() });
+
+            // colOf / atCol roundtrip on this row
+            const s = rows.bytesOf();
+            var off: usize = 0;
+            while (off < s.len) {
+                const pos = rows.start() + off;
+                try testing.expect(rows.holds(pos));
+                const col = rows.colOf(pos);
+                try testing.expectEqual(pos, rows.atCol(col, false));
+                off += text.decodeAt(s, off).len;
+            }
+            if (rows.lastOfLine()) {
+                try testing.expect(rows.holds(rows.nul));
+                try testing.expectEqual(rows.nul, rows.atCol(100_000, true));
+            }
+            if (!try rows.next()) break;
+        }
+        // Check last visited line's reassembled bytes
+        {
+            const want = try text.dupe(a, b, text.start(b, cur_line), text.nul(b, cur_line));
+            defer a.free(want);
+            try testing.expectEqualStrings(want, reassembled.items);
+        }
+
+        // 2. Backward walk via prev() must visit the exact reverse of fwd!
+        bwd.clearRetainingCapacity();
+        while (true) {
+            try bwd.append(a, .{ .line = rows.line, .start = rows.start(), .end = rows.end() });
+            if (!try rows.prev()) break;
+        }
+        std.mem.reverse(Span, bwd.items);
+        try testing.expectEqualSlices(Span, fwd.items, bwd.items);
+
+        // 3. Random r.at(pos) lands on a row holding pos.
+        for (0..8) |_| {
+            const p = rnd.uintAtMost(u64, b.len());
+            try rows.at(p);
+            const ln = text.lineOf(b, p);
+            try testing.expectEqual(ln, rows.line);
+            if (p <= rows.nul) try testing.expect(rows.holds(p));
+        }
+    }
+}
+
+test "scale probe: wrap.block (16 KiB) UTF-8 multi-byte boundaries never split codepoints" {
+    const a = testing.allocator;
+    // Construct a single line > 3 * block filled with 3-byte (日) and 4-byte (😀) UTF-8 so
+    // block boundaries (16384, 32768, 49152) fall mid-codepoint.
+    var line: std.ArrayList(u8) = .empty;
+    defer line.deinit(a);
+    const pat = "\xe6\x97\xa5\xf0\x9f\x98\x80x"; // 3 + 4 + 1 = 8 bytes (and shift by 1 at start!)
+    try line.append(a, 'Z'); // offset by 1 so 16384 falls inside a multi-byte sequence
+    while (line.items.len < block * 3 + 500) try line.appendSlice(a, pat);
+
+    var pool = piece.Pool{};
+    const b = try Buffer.initBytes(&pool, line.items, false);
+    defer b.deinit();
+
+    var rows = Rows.init(a, b, 40, 8);
+    defer rows.deinit();
+    try rows.at(0);
+    var reassembled: std.ArrayList(u8) = .empty;
+    defer reassembled.deinit(a);
+    var count_rows: usize = 0;
+    while (true) {
+        const s = rows.bytesOf();
+        // Every row slice must be valid UTF-8 (no split code points at block boundaries!)
+        try testing.expect(std.unicode.utf8ValidateSlice(s));
+        try reassembled.appendSlice(a, s);
+        count_rows += 1;
+        if (!try rows.next()) break;
+    }
+    try testing.expectEqualStrings(line.items, reassembled.items);
+    // Walk back to start via prev() and verify exact row count.
+    var back_rows: usize = 1;
+    while (try rows.prev()) back_rows += 1;
+    try testing.expectEqual(count_rows, back_rows);
+    try testing.expectEqual(@as(u64, 0), rows.start());
+    // Probe r.at() directly at every block edge +/- 4 bytes.
+    for ([_]u64{ block, block * 2, block * 3 }) |edge| {
+        var delta: i64 = -4;
+        while (delta <= 4) : (delta += 1) {
+            const p: u64 = @intCast(@as(i64, @intCast(edge)) + delta);
+            try rows.at(p);
+            try testing.expect(rows.holds(p));
+            try testing.expect(std.unicode.utf8ValidateSlice(rows.bytesOf()));
+        }
+    }
+}
 
 fn spans(b: *const Buffer, width: u64) ![]const u8 {
     var r = Rows.init(testing.allocator, b, width, 8);

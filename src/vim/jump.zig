@@ -5,6 +5,7 @@
 //! view, so the engine, the drawing and the tests share one definition of
 //! a candidate and of the labels.
 const std = @import("std");
+const test_seed = @import("../core/test_seed.zig");
 const text = @import("../core/text.zig");
 const Buffer = @import("../core/buffer.zig").Buffer;
 const folds = @import("../core/fold.zig");
@@ -288,62 +289,96 @@ test "candidates: below, above, case, newline, what shows" {
     try std.testing.expectEqual(@as(u32, 0), out.items[0].col);
 }
 
-/// Brute force: every match in the buffer, filtered by the same rules
-/// stated plainly (on a shown row, start column inside the view, on the
-/// cursor's side).
-fn naive(contents: []const u8, view: View, cursor: u64, c1: u8, c2: u8, back: bool, out: *std.ArrayList(u64)) !void {
+/// Brute force over UTF-8 code points: every match in the buffer, filtered by
+/// the same rules stated plainly (on a shown row, start column inside the view,
+/// on the cursor's side).
+fn naive(contents: []const u8, view: View, cursor: u64, c1: u21, c2: u21, back: bool, out: *std.ArrayList(u64), a: std.mem.Allocator) !void {
     out.clearRetainingCapacity();
+    const f1 = fold(c1);
+    const f2 = fold(c2);
     var line: u64 = 0;
     var col: u64 = 0;
     var i: usize = 0;
-    while (i < contents.len) : (i += 1) {
-        const ch = contents[i];
+    while (i < contents.len) {
+        const ch = decode(contents, i);
         const shown = line >= view.top and line < view.top + view.rows and col >= view.left and col < view.left + view.cols;
-        if (shown and i + 1 < contents.len and std.ascii.toLower(ch) == std.ascii.toLower(c1) and std.ascii.toLower(contents[i + 1]) == std.ascii.toLower(c2)) {
-            if ((!back and i >= cursor) or (back and i + 2 <= cursor)) try out.append(gpa, i);
+        if (shown and i + ch.len < contents.len and fold(ch.cp) == f1) {
+            const ch2 = decode(contents, i + ch.len);
+            if (fold(ch2.cp) == f2) {
+                const end = i + ch.len + ch2.len;
+                if ((!back and i >= cursor) or (back and end <= cursor)) try out.append(a, i);
+            }
         }
-        if (ch == '\n') {
+        if (ch.cp == '\n') {
             line += 1;
             col = 0;
-        } else col += if (ch == '\t') view.tabstop - col % view.tabstop else 1;
+        } else {
+            col += text.drawCells(ch.cp, col, view.tabstop);
+        }
+        i += ch.len;
     }
 }
 
-test "property: candidates are exactly the shown matches; labels are prefix-free home-row keys that land on their own match" {
-    var prng = std.Random.DefaultPrng.init(2026);
+test "property: candidates are exactly the shown matches (UTF-8/CJK/Latin-1); labels are prefix-free and reject invalid keys" {
+    const a = std.testing.allocator;
+    const seed = test_seed.get(2026);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
-    const alphabet = "abAB \t\nx";
-    var buf: [400]u8 = undefined;
+    const pieces = [_][]const u8{ "a", "b", "A", "B", " ", "\t", "\n", "x", "\xc3\xa9", "\xc3\x89", "\xe6\x97\xa5", "\xf0\x9f\x98\x80" };
+    const targets = [_]u21{ 'a', 'b', 'A', 'B', ' ', '\n', 0xe9, 0xc9, 0x65e5, 0x1f600 };
+    const tabstops = [_]u64{ 1, 2, 4, 8 };
+    var text_buf: std.ArrayList(u8) = .empty;
+    defer text_buf.deinit(a);
     var out: std.ArrayList(Cand) = .empty;
-    defer out.deinit(gpa);
+    defer out.deinit(a);
     var sc: std.ArrayList(u8) = .empty;
-    defer sc.deinit(gpa);
+    defer sc.deinit(a);
     var want: std.ArrayList(u64) = .empty;
-    defer want.deinit(gpa);
+    defer want.deinit(a);
     var ls: std.ArrayList(Label) = .empty;
-    defer ls.deinit(gpa);
+    defer ls.deinit(a);
+    var zero_hits: usize = 0;
+    var one_hits: usize = 0;
+    var multi_hits: usize = 0;
+    const trials = test_seed.scale(400);
     var trial: usize = 0;
-    while (trial < 400) : (trial += 1) {
+    while (trial < trials) : (trial += 1) {
         const ed = try gpa.create(Editor);
         defer gpa.destroy(ed);
         ed.* = .{};
         try ed.init();
-        const n = 1 + r.uintLessThan(usize, buf.len);
-        for (buf[0..n]) |*c| c.* = alphabet[r.uintLessThan(usize, alphabet.len)];
-        const b = try bufferOf(ed, buf[0..n]);
-        const view: View = .{ .top = r.uintLessThan(u64, 4), .rows = 1 + r.uintLessThan(u64, 12), .left = r.uintLessThan(u64, 6), .cols = 1 + r.uintLessThan(u64, 30), .tabstop = 4 };
-        const cursor = r.uintLessThan(u64, n + 1);
+        text_buf.clearRetainingCapacity();
+        const np = 1 + r.uintLessThan(usize, 180);
+        for (0..np) |_| try text_buf.appendSlice(a, pieces[r.uintLessThan(usize, pieces.len)]);
+        const b = try bufferOf(ed, text_buf.items);
+        const ts = tabstops[r.uintLessThan(usize, tabstops.len)];
+        const view: View = .{ .top = r.uintLessThan(u64, 4), .rows = 1 + r.uintLessThan(u64, 12), .left = r.uintLessThan(u64, 6), .cols = 1 + r.uintLessThan(u64, 30), .tabstop = ts };
+        const cursor = r.uintLessThan(u64, text_buf.items.len + 1);
         const back = r.boolean();
-        const c1 = "abAB \n"[r.uintLessThan(usize, 6)];
-        const c2 = "abAB \n"[r.uintLessThan(usize, 6)];
-        try candidates(b, view, cursor, c1, c2, back, &out, &sc, gpa);
-        try naive(buf[0..n], view, cursor, c1, c2, back, &want);
+        const c1 = targets[r.uintLessThan(usize, targets.len)];
+        const c2 = targets[r.uintLessThan(usize, targets.len)];
+        try candidates(b, view, cursor, c1, c2, back, &out, &sc, a);
+        try naive(text_buf.items, view, cursor, c1, c2, back, &want, a);
         try std.testing.expectEqual(want.items.len, out.items.len);
         for (want.items, out.items) |w, c| try std.testing.expectEqual(w, c.pos);
+        if (out.items.len == 0) zero_hits += 1 else if (out.items.len == 1) one_hits += 1 else multi_hits += 1;
         // Labels: one per candidate, home-row keys only, none a prefix of
-        // another, and typing one lands on its own candidate.
-        try ls.resize(gpa, out.items.len);
+        // another, typing one lands on its own candidate, and invalid keys miss.
+        try ls.resize(a, out.items.len);
         labels(ls.items);
+        // Reject direction: non-label keys always return .miss without mutating typed.
+        for ([_]u21{ 'z', 'q', '1', ' ', 0xe9, 0x65e5 }) |bad_key| {
+            var typed: Label = .{};
+            try std.testing.expectEqual(Step.miss, step(ls.items, &typed, bad_key));
+            try std.testing.expectEqual(@as(u8, 0), typed.n);
+        }
+        // Reject direction: empty candidate list misses even valid label keys.
+        if (ls.items.len == 0) {
+            var typed: Label = .{};
+            try std.testing.expectEqual(Step.miss, step(ls.items, &typed, 'a'));
+            try std.testing.expectEqual(@as(u8, 0), typed.n);
+        }
         for (ls.items, 0..) |l, i| {
             try std.testing.expect(l.n >= 1 and l.n <= depth_max);
             for (ls.items, 0..) |m, j| if (i != j) try std.testing.expect(!m.startsWith(l));
@@ -353,8 +388,100 @@ test "property: candidates are exactly the shown matches; labels are prefix-free
                 const s = step(ls.items, &typed, label_keys[l.k[t]]);
                 if (t + 1 < l.n) try std.testing.expect(s == .narrowed) else try std.testing.expectEqual(Step{ .land = i }, s);
             }
+            // Any prefix that matches no label returns .miss.
+            if (ls.items.len < label_keys.len) {
+                var typed_u: Label = .{};
+                try std.testing.expectEqual(Step.miss, step(ls.items, &typed_u, label_keys[ls.items.len]));
+                try std.testing.expectEqual(@as(u8, 0), typed_u.n);
+            }
         }
         // Up to nine candidates take one key each, as avy.
         if (ls.items.len <= label_keys.len) for (ls.items) |l| try std.testing.expectEqual(@as(u8, 1), l.n);
+    }
+    try std.testing.expect(zero_hits > 0 and one_hits > 0 and multi_hits > 0);
+}
+
+test "jump labels and subdiv at power-of-9 boundaries (9, 81, 729, 531440)" {
+    const a = std.testing.allocator;
+    // Direct subdiv boundary checks up to 9^6 - 1 = 531440 and 9^6 = 531441.
+    for ([_]usize{ 9, 10, 80, 81, 82, 728, 729, 730, 531440, 531441 }) |n| {
+        var sizes: [label_keys.len]usize = undefined;
+        const sub = subdiv(n, label_keys.len, &sizes);
+        var total: usize = 0;
+        for (sub) |s| {
+            try std.testing.expect(s >= 1);
+            total += s;
+        }
+        try std.testing.expectEqual(n, total);
+    }
+    // Full label tree verification on 0, 1, 9, 10, 80, 81, 82, 729.
+    for ([_]usize{ 0, 1, 9, 10, 80, 81, 82, 729 }) |n| {
+        const ls = try a.alloc(Label, n);
+        defer a.free(ls);
+        labels(ls);
+        for (ls, 0..) |l, i| {
+            try std.testing.expect(l.n >= 1 and l.n <= depth_max);
+            var typed: Label = .{};
+            for (l.k[0..l.n], 0..) |key, step_i| {
+                const st = step(ls, &typed, label_keys[key]);
+                if (step_i + 1 < l.n) try std.testing.expect(st == .narrowed) else try std.testing.expectEqual(Step{ .land = i }, st);
+            }
+        }
+    }
+}
+
+test "property: candidatesWrapped matches visual rows over UTF-8 and varied widths" {
+    const a = std.testing.allocator;
+    const seed = test_seed.get(2027);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const pieces = [_][]const u8{ "a", "b", "A", " ", "\t", "\n", "x", "\xc3\xa9", "\xe6\x97\xa5" };
+    const targets = [_]u21{ 'a', 'b', ' ', '\n', 0xe9, 0x65e5 };
+    const tabstops = [_]u64{ 2, 4, 8 };
+    var text_buf: std.ArrayList(u8) = .empty;
+    defer text_buf.deinit(a);
+    var out: std.ArrayList(Cand) = .empty;
+    defer out.deinit(a);
+    var sc: std.ArrayList(u8) = .empty;
+    defer sc.deinit(a);
+    const trials = test_seed.scale(150);
+    for (0..trials) |_| {
+        const ed = try gpa.create(Editor);
+        defer gpa.destroy(ed);
+        ed.* = .{};
+        try ed.init();
+        text_buf.clearRetainingCapacity();
+        const np = 2 + r.uintLessThan(usize, 120);
+        for (0..np) |_| try text_buf.appendSlice(a, pieces[r.uintLessThan(usize, pieces.len)]);
+        const b = try bufferOf(ed, text_buf.items);
+        const ts = tabstops[r.uintLessThan(usize, tabstops.len)];
+        const view: View = .{
+            .top = r.uintLessThan(u64, @min(text.lines(b), 4)),
+            .rows = 1 + r.uintLessThan(u64, 10),
+            .left = 0,
+            .cols = 3 + r.uintLessThan(u64, 18),
+            .tabstop = ts,
+            .wrap = true,
+        };
+        const cursor = r.uintLessThan(u64, text_buf.items.len + 1);
+        const back = r.boolean();
+        const c1 = targets[r.uintLessThan(usize, targets.len)];
+        const c2 = targets[r.uintLessThan(usize, targets.len)];
+        try candidates(b, view, cursor, c1, c2, back, &out, &sc, a);
+        // Every returned candidate is in bounds, strictly ordered, matches (c1, c2) on cursor's side, and fits view.
+        var prev_pos: ?u64 = null;
+        for (out.items) |cand| {
+            try std.testing.expect(cand.row < view.rows and cand.col < view.cols);
+            if (prev_pos) |pp| try std.testing.expect(cand.pos > pp);
+            prev_pos = cand.pos;
+            const ch1 = text.charAt(b, cand.pos);
+            try std.testing.expectEqual(fold(c1), fold(ch1.cp));
+            try std.testing.expect(cand.pos + ch1.len < b.len());
+            const ch2 = text.charAt(b, cand.pos + ch1.len);
+            try std.testing.expectEqual(fold(c2), fold(ch2.cp));
+            const end = cand.pos + ch1.len + ch2.len;
+            try std.testing.expect(if (back) end <= cursor else cand.pos >= cursor);
+        }
     }
 }

@@ -82,6 +82,14 @@ pub fn build(b: *std.Build) void {
     tmod.addCSourceFile(.{ .file = b.path("src/hotswap_guard.c"), .flags = &.{"-std=c11"} });
     const tests = b.addTest(.{ .root_module = tmod });
     const run_tests = b.addRunArtifact(tests);
+    // ZIG_SEED / TERN_TEST_SEED / TERN_PBT_SCALE (src/core/test_seed.zig) change the cases
+    // without changing the build cache key, so a seeded or scaled run always executes.
+    if (b.graph.environ_map.get("ZIG_SEED") != null or
+        b.graph.environ_map.get("TERN_TEST_SEED") != null or
+        b.graph.environ_map.get("TERN_PBT_SCALE") != null)
+    {
+        run_tests.has_side_effects = true;
+    }
     const test_step = b.step("test", "unit, model and property tests, and that Tern reaches into no other project");
     test_step.dependOn(&run_tests.step);
     // deps/snabb and deps/virke until pinned packages are pushed.

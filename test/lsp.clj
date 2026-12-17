@@ -133,30 +133,54 @@
   (check "( shows the signature" ["fn sum(a: i32, b: i32)"] @messages)
   (keys! "ESC")
 
-  ;; Incremental sync: after random edits, undos and redos, synced in
-  ;; between, the server's text is the buffer's. ASCII only: a random
-  ;; delete would split a UTF-8 character.
+  ;; Incremental sync: after random edits (including multi-byte UTF-8 and 4-byte
+  ;; emoji / UTF-16 surrogate pairs on valid char boundaries), undos and redos,
+  ;; synced in between, the server's text is the buffer's.
   (let [srv (get @lsp/servers [:rust dir])
-        rnd (java.util.Random. 7)
+        seed (or (some-> (System/getenv "PROP_SEED") parse-long)
+                 (some-> (System/getenv "TERN_TEST_SEED") parse-long)
+                 7)
+        rnd (java.util.Random. (long seed))
+        snippets ["x" "\n" "ab\ncd" "\n\n" "" "é" "日本語" "😀\n" "a😀b"]
+        utf8-boundaries (fn [^String s]
+                          ;; Byte offsets of every UTF-8 codepoint boundary in s, including end.
+                          (let [bs (.getBytes s "UTF-8")
+                                n (alength bs)]
+                            (loop [i 0 acc []]
+                              (if (>= i n)
+                                (conj acc n)
+                                (let [b (bit-and (aget bs i) 0xff)
+                                      step (cond (< b 0x80) 1
+                                                 (< b 0xe0) 2
+                                                 (< b 0xf0) 3
+                                                 :else 4)]
+                                  (recur (+ i step) (conj acc i)))))))
         server-text (fn [] (let [r (atom ::none)]
                              (lsp/request! srv "fake/text" {:textDocument {:uri (lsp/uri file)}} #(reset! r %))
                              (pump 3000 #(not= ::none @r))
                              @r))
         sends (atom 0)]
     (check "the server takes ranges" true (#'lsp/incremental? srv))
-    (dotimes [i 200]
-      (let [len (tern.core/buf-len)
-            at (.nextInt rnd (inc len))]
+    (dotimes [_ 200]
+      (let [bounds (utf8-boundaries (text))
+            nb (count bounds)
+            bi (.nextInt rnd nb)
+            at (nth bounds bi)]
         (case (.nextInt rnd 5)
-          0 (tern.core/insert! at (rand-nth ["x" "\n" "ab\ncd" "\n\n" ""]))
-          1 (tern.core/delete! (min at (max 0 (dec len))) (min 3 (- len (min at (max 0 (dec len))))))
-          2 (tern.core/insert! len "tail\n")
+          0 (tern.core/insert! at (nth snippets (.nextInt rnd (count snippets))))
+          1 (when (> nb 1)
+              (let [i0 (.nextInt rnd (dec nb))
+                    i1 (min (dec nb) (+ i0 1 (.nextInt rnd 3)))
+                    b0 (nth bounds i0)
+                    b1 (nth bounds i1)]
+                (tern.core/delete! b0 (- b1 b0))))
+          2 (tern.core/insert! (tern.core/buf-len) (nth ["tail\n" "🚀\n"] (.nextInt rnd 2)))
           3 (keys! "u")
           4 (keys! "C-r"))
         (tern.core/commit!)
         (when (zero? (.nextInt rnd 3)) (lsp/sync!) (swap! sends inc))))
     (lsp/sync!)
-    (check "after 200 random edits the server's text is the buffer's" (text) (server-text)))
+    (check (str "after 200 random UTF-8/emoji edits (seed=" seed ") the server's text is the buffer's") (text) (server-text)))
 
   (reset! messages [])
   (keys! "SPC c X")

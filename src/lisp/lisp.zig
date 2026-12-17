@@ -7,6 +7,7 @@
 //! comments, character literals (\( is not a paren) and reader prefixes
 //! ('  `  ~  @  #  ^), so an element's start includes them.
 const std = @import("std");
+const test_seed = @import("../core/test_seed.zig");
 const engine = @import("../vim/engine.zig");
 const Vim = engine.Vim;
 const text = @import("../core/text.zig");
@@ -684,4 +685,81 @@ test "scan and slurp" {
     try std.testing.expectEqual(Kind.comment, ns[6].kind);
     try std.testing.expectEqual(Kind.atom, ns[7].kind);
     try std.testing.expectEqual(Kind.string, ns[8].kind);
+}
+
+test "lisp structural commands: wrap empty brackets and drag on leading whitespace" {
+    const Editor = @import("../editor.zig").Editor;
+    const cases = [_]struct { init: []const u8, cur: u64, cmd: Command, want: []const u8 }{
+        .{ .init = "   ", .cur = 1, .cmd = .wrap_round, .want = " ()  " },
+        .{ .init = "   ", .cur = 1, .cmd = .wrap_square, .want = " []  " },
+        .{ .init = "   ", .cur = 1, .cmd = .wrap_curly, .want = " {}  " },
+        .{ .init = " a b\n", .cur = 0, .cmd = .drag_forward, .want = " b a\n" },
+        .{ .init = "a  b\n", .cur = 2, .cmd = .drag_backward, .want = "b  a\n" },
+    };
+    for (cases) |tc| {
+        const ed = try gpa.create(Editor);
+        defer gpa.destroy(ed);
+        ed.* = .{};
+        try ed.init();
+        ed.arrange();
+        const h = try ed.scratch("t.clj", tc.init);
+        ed.show(h);
+        ed.win().cursor = tc.cur;
+        var v = Vim{ .ed = ed };
+        install(&v);
+        try run(&v, tc.cmd);
+        const got = try text.dupe(std.testing.allocator, v.buf(), 0, v.buf().len());
+        defer std.testing.allocator.free(got);
+        try std.testing.expectEqualStrings(tc.want, got);
+        try std.testing.expect(ed.win().cursor <= v.buf().len());
+    }
+}
+
+test "property: every Lisp Command is crash-free at every cursor position on random and adversarial forms" {
+    const Editor = @import("../editor.zig").Editor;
+    const a = std.testing.allocator;
+    const seed = test_seed.get(808);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const toks = [_][]const u8{
+        "(", ")", "[", "]", "{", "}", " ", "  ", "\n", ",",
+        "a", "foo", "123", "'", "`", "~", "@", "#", "#_", "#?",
+        "\"str\"", "\"a\\\"b\"", "; cmt\n", "\\(", "\xc3\xa9",
+    };
+    const all_cmds = std.meta.tags(Command);
+    const trials = test_seed.scale(40);
+    var src: std.ArrayList(u8) = .empty;
+    defer src.deinit(a);
+
+    const ed = try gpa.create(Editor);
+    defer gpa.destroy(ed);
+    ed.* = .{};
+    try ed.init();
+    ed.arrange();
+    const h = try ed.scratch("t.clj", "");
+    ed.show(h);
+    var v = Vim{ .ed = ed };
+    install(&v);
+
+    for (0..trials) |_| {
+        src.clearRetainingCapacity();
+        const nt = r.uintLessThan(usize, 24);
+        for (0..nt) |_| try src.appendSlice(a, toks[r.uintLessThan(usize, toks.len)]);
+        // Test every Command at every cursor position 0..src.len (sampled when long).
+        const step: usize = if (src.items.len > 20) 3 else 1;
+        var pos: usize = 0;
+        while (pos <= src.items.len) : (pos += step) {
+            for (all_cmds) |cmd| {
+                const b = v.buf();
+                if (b.len() > 0) try b.delete(0, b.len());
+                try b.insert(0, src.items);
+                try b.forgetHistory();
+                ed.win().cursor = pos;
+                v.cursor_before = pos;
+                try run(&v, cmd);
+                try std.testing.expect(ed.win().cursor <= v.buf().len());
+            }
+        }
+    }
 }

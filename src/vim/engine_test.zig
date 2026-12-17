@@ -1,6 +1,7 @@
 //! Engine unit tests: key sequences and the text and cursor they leave,
 //! each checked by hand against Neovim 0.12.
 const std = @import("std");
+const test_seed = @import("../core/test_seed.zig");
 const headless = @import("../headless.zig");
 const Editor = @import("../editor.zig").Editor;
 const Lang = @import("../editor.zig").Lang;
@@ -247,12 +248,19 @@ test "s and S jump: normal, backward, operators, visual, escape, miss, case, new
 }
 
 test "property: a jump lands on the match its label names; d with it deletes through that match" {
-    var prng = std.Random.DefaultPrng.init(252);
+    const seed = test_seed.get(252);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
-    const alphabet = "ab xAB";
+    const alphabet = "ab xAB\t";
+    const tabstops = [_]u8{ 2, 4, 8 };
     var line: [60]u8 = undefined;
+    var zero_hits: usize = 0;
+    var one_hits: usize = 0;
+    var multi_hits: usize = 0;
+    const trials = test_seed.scale(300);
     var trial: usize = 0;
-    while (trial < 300) : (trial += 1) {
+    while (trial < trials) : (trial += 1) {
         const n = 2 + r.uintLessThan(usize, line.len - 2);
         for (line[0..n]) |*c| c.* = alphabet[r.uintLessThan(usize, alphabet.len)];
         var contents: [64]u8 = undefined;
@@ -262,6 +270,7 @@ test "property: a jump lands on the match its label names; d with it deletes thr
         defer gpa.destroy(ed);
         ed.* = .{};
         try ed.init();
+        ed.opts.tabstop = tabstops[r.uintLessThan(usize, tabstops.len)];
         ed.arrange();
         var v = engine.Vim{ .ed = ed };
         const start = r.uintLessThan(usize, n);
@@ -270,17 +279,63 @@ test "property: a jump lands on the match its label names; d with it deletes thr
         const c1 = "abAB"[r.uintLessThan(usize, 4)];
         const c2 = "ab "[r.uintLessThan(usize, 3)];
         var ks: [16]u8 = undefined;
-        // Move with l, then (d) s or S and the two characters.
+        // Count expected visible matches on the cursor's side.
+        const max_col: u64 = ed.win().w -| ed.gutter(ed.curSlot());
+        var match_count: usize = 0;
+        var sole_target: usize = 0;
+        var col: u64 = 0;
+        for (0..n) |idx| {
+            if (col < max_col and idx + 1 < n + 1 and std.ascii.toLower(contents[idx]) == std.ascii.toLower(c1) and std.ascii.toLower(contents[idx + 1]) == std.ascii.toLower(c2)) {
+                if ((back and idx + 2 <= start) or (!back and idx >= start)) {
+                    match_count += 1;
+                    sole_target = idx;
+                }
+            }
+            col += @import("../core/text.zig").drawCells(contents[idx], col, ed.opts.tabstop);
+        }
+        // Set up buffer, place cursor at start, then feed (d) s/S c1 c2 directly
+        // (headless.run appends <Esc> when v.pending != .none, which would cancel .jump).
+        const h = try ed.scratch("test.txt", contents[0 .. n + 1]);
+        ed.show(h);
+        ed.win().cursor = start;
         var kn: usize = 0;
-        var ktext: std.ArrayList(u8) = .empty;
-        defer ktext.deinit(gpa);
-        var t: usize = 0;
-        while (t < start) : (t += 1) try ktext.append(gpa, 'l');
-        if (del) try ktext.append(gpa, 'd');
-        try ktext.appendSlice(gpa, &.{ if (back) 'S' else 's', c1, c2 });
-        try headless.run(ed, &v, contents[0 .. n + 1], ktext.items);
+        if (del) try v.feed('d', true, false);
+        try v.feed(if (back) 'S' else 's', true, false);
+        try v.feed(c1, true, false);
+        try v.feed(c2, true, false);
+        if (match_count == 0) {
+            zero_hits += 1;
+            try std.testing.expect(v.pending != .jump);
+            try std.testing.expectEqual(@as(u64, start), ed.win().cursor);
+            const b = ed.curBuf();
+            const got = try @import("../core/text.zig").dupe(std.testing.allocator, b, 0, b.len());
+            defer std.testing.allocator.free(got);
+            try std.testing.expectEqualStrings(contents[0 .. n + 1], got);
+            continue;
+        }
+        if (match_count == 1) {
+            one_hits += 1;
+            try std.testing.expect(v.pending != .jump);
+            const b = ed.curBuf();
+            if (!del) {
+                try std.testing.expectEqual(@as(u64, sole_target), ed.win().cursor);
+            } else {
+                const a_pos = @min(start, sole_target);
+                const z_pos = @max(start, sole_target) + 1;
+                var want: std.ArrayList(u8) = .empty;
+                defer want.deinit(std.testing.allocator);
+                try want.appendSlice(std.testing.allocator, contents[0..a_pos]);
+                try want.appendSlice(std.testing.allocator, contents[z_pos .. n + 1]);
+                const got = try @import("../core/text.zig").dupe(std.testing.allocator, b, 0, b.len());
+                defer std.testing.allocator.free(got);
+                try std.testing.expectEqualStrings(want.items, got);
+            }
+            continue;
+        }
+        multi_hits += 1;
+        try std.testing.expect(v.pending == .jump);
         const cands = v.jmp.cands.items;
-        if (v.pending != .jump) continue; // zero or one candidate: no label
+        try std.testing.expectEqual(match_count, cands.len);
         const i = r.uintLessThan(usize, cands.len);
         const target = cands[i].pos;
         // The candidate is a real match on the cursor's side.
@@ -302,13 +357,14 @@ test "property: a jump lands on the match its label names; d with it deletes thr
         const a = @min(start, target);
         const z = @max(start, target) + 1;
         var want: std.ArrayList(u8) = .empty;
-        defer want.deinit(gpa);
-        try want.appendSlice(gpa, contents[0..a]);
-        try want.appendSlice(gpa, contents[z .. n + 1]);
-        const got = try @import("../core/text.zig").dupe(gpa, b, 0, b.len());
-        defer gpa.free(got);
+        defer want.deinit(std.testing.allocator);
+        try want.appendSlice(std.testing.allocator, contents[0..a]);
+        try want.appendSlice(std.testing.allocator, contents[z .. n + 1]);
+        const got = try @import("../core/text.zig").dupe(std.testing.allocator, b, 0, b.len());
+        defer std.testing.allocator.free(got);
         try std.testing.expectEqualStrings(want.items, got);
     }
+    try std.testing.expect(zero_hits > 0 and one_hits > 0 and multi_hits > 0);
 }
 
 // The varv composer's box: split-below keeps the new window at the

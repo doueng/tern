@@ -1,12 +1,28 @@
 (ns view-test
-  "tern.varv.view, unit and property tests; plain bb runs them:
-  bb -cp src/clj test/varv/view_test.clj"
+  "tern.varv.view, unit and property tests; plain snabb runs them:
+  snabb -cp src/clj test/varv/view_test.clj"
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing run-tests]]
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [tern.varv.view :as v]))
+
+(defn- prop-seed [default]
+  (or (some-> (System/getenv "PROP_SEED") parse-long)
+      (some-> (System/getenv "TERN_TEST_SEED") parse-long)
+      default))
+
+(defn- prop-trials [n]
+  (* n (max 1 (or (some-> (System/getenv "TERN_PBT_SCALE") parse-long) 1))))
+
+(defn- holds? [n prop default-seed]
+  (let [s (prop-seed default-seed)
+        r (tc/quick-check (prop-trials n) prop {:seed s})]
+    (is (:pass? r)
+        (str "seed=" (:seed r)
+             " shrunk=" (pr-str (get-in r [:shrunk :smallest]))
+             " replay: PROP_SEED=" (:seed r) " snabb -cp src/clj test/varv/view_test.clj"))))
 
 (def inbox
   ["* WAITING T258 Use Tern  working · now"
@@ -44,29 +60,46 @@
     (is (= #{"T258/a225/Details"} (v/default-folds inbox true)))))
 
 (def gen-outline
-  (gen/vector (gen/one-of [(gen/fmap (fn [[n s]] (str (apply str (repeat (inc n) "*")) " " s)) (gen/tuple (gen/choose 0 3) gen/string-alphanumeric))
+  (gen/vector (gen/one-of [(gen/fmap (fn [[n s]] (str (apply str (repeat (inc n) "*")) " " s))
+                                     (gen/tuple (gen/choose 0 3) gen/string-alphanumeric))
                            (gen/fmap #(str "  " %) gen/string-alphanumeric)])
               0 40))
 
-(def fold-is-a-view
+(defn- expected-fold-view
+  "Independent reference model of fold-view: exact visible :lines (with \" …\"
+  on folded headings that hide at least one line) and exact :src indices."
+  [lines folded]
+  (let [hs (v/outline lines)
+        by-line (into {} (map (juxt :line identity)) hs)
+        hidden? (fn [idx]
+                  (some #(and (contains? folded (:key %))
+                              (< (:line %) idx (:end %)))
+                        hs))
+        src (vec (remove hidden? (range (count lines))))
+        vis (mapv (fn [idx]
+                    (let [h (by-line idx)]
+                      (if (and h (contains? folded (:key h)) (> (:end h) (inc idx)))
+                        (str (nth lines idx) " …")
+                        (nth lines idx))))
+                  src)]
+    {:lines vis :src src}))
+
+(def fold-view-exact
   (prop/for-all [lines gen-outline
                  pick (gen/vector gen/boolean 40)]
     (let [keys (map :key (v/outline lines))
-          folded (set (keep-indexed (fn [i k] (when (nth pick i false) k)) keys))
-          {:keys [src] :as view} (v/fold-view lines folded)]
-      (and ;; every visible line is a source line, in order, once
-           (= src (sort (distinct src)))
-           ;; nothing folded: the text unchanged
-           (= lines (:lines (v/fold-view lines #{})))
-           ;; a heading is hidden only inside a folded ancestor
-           (every? (fn [{:keys [line key]}]
-                     (or (some #{line} src)
-                         (some #(and (contains? folded (:key %)) (< (:line %) line (:end %))) (v/outline lines))))
-                   (v/outline lines))
-           (= (count (:lines view)) (count src))))))
+          folded (set (keep-indexed (fn [i k] (when (nth pick i false) k)) keys))]
+      (= (expected-fold-view lines folded)
+         (v/fold-view lines folded)))))
+
+(def fold-view-empty-identity
+  (prop/for-all [lines gen-outline]
+    (= {:lines (vec lines) :src (vec (range (count lines)))}
+       (v/fold-view lines #{}))))
 
 (deftest fold-property
-  (is (:pass? (tc/quick-check 300 fold-is-a-view {:seed 258}))))
+  (holds? 300 fold-view-exact 258)
+  (holds? 150 fold-view-empty-identity 259))
 
 (deftest transcript
   (is (= ["* [Mail 1-o1] o1 [tern] hi" "  more"] (v/message-lines {:role "user" :content "[Mail 1-o1] o1 [tern] hi\nmore"} #{})))
@@ -91,18 +124,23 @@
       (is (= ["a" "a" "b"] (map #(v/result-id msgs (v/result-at ls %)) [1 6 8])))
       (is (nil? (v/result-at (conj ls "  after") 10))))))
 
-(def lines-survive-any-split
-  (prop/for-all [ls (gen/vector (gen/fmap #(str "{" % "}") gen/string-alphanumeric) 0 20)
-                 cut gen/nat]
+(def lines-survive-any-n-way-split
+  (prop/for-all [ls (gen/vector (gen/fmap #(str "{" % "}") gen/string-alphanumeric) 0 25)
+                 raw-cuts (gen/vector gen/nat 0 8)]
     (let [s (apply str (map #(str % "\n") ls))
-          cut (min cut (count s))
-          [a ra] (v/split-complete (subs s 0 cut))
-          [b rb] (v/split-complete (str ra (subs s cut)))]
-      (and (= (remove #(= "{}" %) ls) (remove #(= "{}" %) (concat a b))) (= "" rb)))))
+          n (count s)
+          cuts (concat [0] (sort (map #(min % n) raw-cuts)) [n])
+          chunks (map (fn [[a b]] (subs s a b)) (partition 2 1 cuts))
+          [got rem] (reduce (fn [[acc r] chunk]
+                              (let [[done r'] (v/split-complete (str r chunk))]
+                                [(into acc done) r']))
+                            [[] ""]
+                            chunks)]
+      (and (= ls got) (= "" rem)))))
 
 (deftest jsonl-tail
   (is (= [["{a}"] "{b"] (v/split-complete "{a}\n{b")))
-  (is (:pass? (tc/quick-check 300 lines-survive-any-split {:seed 258}))))
+  (holds? 300 lines-survive-any-n-way-split 258))
 
 (deftest things-at-point
   (let [l "  see /home/user/docs/a.html line 3 and https://e.com/q then"]
@@ -117,20 +155,44 @@
       (is (= {:url "https://e.com/q"} (v/thing-at l 55))))
     (is (= {:url "https://x.org"} (v/thing-at "[[https://x.org][x]]" 3)))))
 
-(def paths-whole
-  ;; A path set off by spaces is found whole from any column inside it.
+(def gen-path-seg (gen/not-empty gen/string-alphanumeric))
+
+(def paths-and-urls-whole
+  ;; Paths (/..., ~/...), URLs (http/https), wrapped in sentence punctuation,
+  ;; and Org links [[target][desc]] are found whole from any column inside them.
   (prop/for-all [pre (gen/fmap #(str/replace % #"\S" "x") gen/string-ascii)
-                 segs (gen/not-empty (gen/vector (gen/not-empty gen/string-alphanumeric) 1 5))
+                 segs (gen/vector gen-path-seg 1 4)
+                 kind (gen/elements [:abs :home :http :https :org-path :org-url])
+                 lp (gen/elements ["" "(" "\"" "'" "<"])
+                 rp (gen/elements ["" "." "," ";" ":" "!" "?" ")" "\"" "'" ">"])
+                 desc (gen/fmap #(str/join " " %) (gen/vector gen-path-seg 1 3))
                  post gen/string-alphanumeric
                  k gen/nat]
-    (let [path (str "/" (str/join "/" segs))
-          line (str pre " " path " " post)
+    (let [body (str/join "/" segs)
+          [token want]
+          (case kind
+            :abs [(str lp "/" body rp) {:path (str "/" body)}]
+            :home [(str lp "~/" body rp) {:path (str "~/" body)}]
+            :http [(str lp "http://e.com/" body rp) {:url (str "http://e.com/" body)}]
+            :https [(str lp "https://e.com/" body rp) {:url (str "https://e.com/" body)}]
+            :org-path [(str "[[/" body "][" desc "]]") {:path (str "/" body)}]
+            :org-url [(str "[[https://e.com/" body "][" desc "]]") {:url (str "https://e.com/" body)}])
+          line (str pre " " token " " post)
           start (inc (count pre))
-          col (+ start (mod k (count path)))]
-      (= {:path path} (v/thing-at line col)))))
+          col (+ start (mod k (count token)))]
+      (= want (v/thing-at line col)))))
+
+(def thing-at-rejects-plain-words
+  ;; Plain alphanumeric words and whitespace never parse as a path or URL.
+  (prop/for-all [words (gen/vector gen/string-alphanumeric 1 8)
+                 k gen/nat]
+    (let [line (str "  " (str/join " " words) "  ")
+          col (mod k (max 1 (count line)))]
+      (nil? (v/thing-at line col)))))
 
 (deftest path-property
-  (is (:pass? (tc/quick-check 300 paths-whole {:seed 258}))))
+  (holds? 300 paths-and-urls-whole 258)
+  (holds? 200 thing-at-rejects-plain-words 260))
 
 (deftest images
   (is (= [48 22] (v/image-size [1024 1024] 48 0.45)))
@@ -189,7 +251,6 @@
   (is (str/starts-with? (v/row-line {:id "T1" :title "t" :status :quiet :asks []} 40) " · T1")
       "a cancelled thread is quiet, not done"))
 
-
 (deftest a-click-lands-on-the-ask
   (testing "the outline: the ask under its thread, else the thread"
     (is (= 1 (v/jump-index inbox "T258" "a225" true)))
@@ -214,35 +275,56 @@
     (is (= "T1" (v/choose nil [] ["T1" "T2"] #{})))
     (is (nil? (v/choose nil [] [] #{})))))
 
-(def choose-property
+(def choose-exact-property
+  ;; Pins exact expected selection across all 4 cases, including selected=nil with non-empty before.
   (prop/for-all [before (gen/vector-distinct (gen/elements (map #(str "T" %) (range 12))))
                  now (gen/vector-distinct (gen/elements (map #(str "T" %) (range 12))))
+                 sel-mode (gen/elements [:nil :from-before :unknown])
                  pick gen/nat
                  waiting (gen/set (gen/elements (map #(str "T" %) (range 12))))]
-    (let [selected (when (seq before) (nth before (mod pick (count before))))
-          c (v/choose selected before now waiting)]
-      (and (if (seq now) (some #{c} now) (nil? c))
-           (if (some #{selected} now) (= c selected) true)
-           (if (and (nil? selected) (some waiting now)) (contains? waiting c) true)))))
+    (let [selected (case sel-mode
+                     :nil nil
+                     :unknown "T99"
+                     :from-before (when (seq before) (nth before (mod pick (count before)))))
+          shown (set now)
+          idx (when selected (first (keep-indexed #(when (= %2 selected) %1) before)))
+          want (cond
+                 (empty? now) nil
+                 (shown selected) selected
+                 idx (or (first (filter shown (drop (inc idx) before))) (last now))
+                 :else (or (first (filter waiting now)) (first now)))]
+      (= want (v/choose selected before now waiting)))))
 
 (deftest choose-always-picks-a-shown-thread
-  (is (:pass? (tc/quick-check 300 choose-property {:seed 258}))))
+  (holds? 400 choose-exact-property 258))
 
 (def workers-walk-property
-  ;; Any Workers, listed in any order: the transcript opens on the running
-  ;; one, else the newest, and ]w from the first visits every Worker once,
-  ;; in id order, as [w does backwards from the last.
-  (prop/for-all [[ns listed pick] (gen/let [ns (gen/not-empty (gen/vector-distinct (gen/choose 1 999)))
-                                            listed (gen/shuffle ns)
-                                            pick (gen/one-of [(gen/return nil) (gen/elements ns)])]
-                                    [ns listed pick])]
-    (let [ws (for [n listed] {:id (str "W" n) :generation 1 :conversation (str "super-W" n)})
-          ids (map #(str "W" %) (sort ns))
+  ;; Any Workers (including empty ws and queued/cancelled Workers with nil :conversation),
+  ;; listed in any order: latest-worker picks running transcribed one else newest transcribed,
+  ;; and ]w / [w walk all transcribed Workers in exact numeric id order.
+  (prop/for-all [[ns listed has-conv pick]
+                 (gen/let [ns (gen/vector-distinct (gen/choose 1 999) {:max-elements 15})
+                           listed (gen/shuffle ns)
+                           has-conv (gen/vector gen/boolean (count ns))
+                           pick (if (seq ns)
+                                  (gen/one-of [(gen/return nil) (gen/elements ns)])
+                                  (gen/return nil))]
+                   [ns listed has-conv pick])]
+    (let [ws (mapv (fn [n conv?]
+                     (cond-> {:id (str "W" n) :generation 1}
+                       conv? (assoc :conversation (str "super-W" n))))
+                   listed has-conv)
+          conv-by-id (into {} (map (juxt :id :conversation) ws))
+          transcribed-ids (mapv #(str "W" %) (filter #(conv-by-id (str "W" %)) (sort ns)))
           cur (some->> pick (str "W"))
-          walk (fn [start step] (map :id (take-while some? (iterate #(v/worker-beside ws (:id %) step) {:id start}))))]
-      (and (= (:id (v/latest-worker {:worker cur :workers ws})) (or cur (last ids)))
-           (= ids (walk (first ids) 1))
-           (= (reverse ids) (walk (last ids) -1))))))
+          want-latest (if (and cur (conv-by-id cur)) cur (last transcribed-ids))
+          walk (fn [start step]
+                 (map :id (take-while some? (iterate #(v/worker-beside ws (:id %) step) {:id start}))))]
+      (and (= want-latest (:id (v/latest-worker {:worker cur :workers ws})))
+           (if (empty? transcribed-ids)
+             (nil? (v/worker-beside ws (or cur "W1") 1))
+             (and (= transcribed-ids (walk (first transcribed-ids) 1))
+                  (= (reverse transcribed-ids) (walk (last transcribed-ids) -1))))))))
 
 (deftest workers
   (let [ws [{:id "W10" :state :working :started-at 0 :conversation "c10"} {:id "W9" :state :done :conversation "c9"}]]
@@ -254,7 +336,7 @@
       (is (= "W10" (:id (v/latest-worker {:workers ws}))) "a queued Worker has no transcript to open")
       (is (= "W7" (:id (v/worker-beside ws "W9" -1))) "[w passes over one cancelled before it ran"))
     (is (re-find #"^Workers  W9 done · \[W10\] working \w+ \d+$" (v/workers-line ws "W10"))))
-  (is (:pass? (tc/quick-check 200 workers-walk-property {:seed 409}))))
+  (holds? 300 workers-walk-property 409))
 
 (let [{:keys [fail error]} (run-tests 'view-test)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

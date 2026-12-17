@@ -9,6 +9,7 @@
 //! Limits (TIGER_STYLE): a piece is at most piece_bytes_max long, a node
 //! has at most fanout children, the tree is at most depth_max deep.
 const std = @import("std");
+const test_seed = @import("test_seed.zig");
 const assert = std.debug.assert;
 
 pub const fanout = 32;
@@ -781,13 +782,15 @@ test "count matches a scalar loop" {
 }
 
 test "count and lineStart match scalar loops on large random text" {
-    var prng = std.Random.DefaultPrng.init(392);
+    const seed = test_seed.get(392);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
     const buf = try testing.allocator.alloc(u8, 200_000);
     defer testing.allocator.free(buf);
     for (0..20) |round| {
         // round 0 is all newlines, so every lane counter fills to its limit
-        const alpha = if (round == 0) "\n" else "ab\n\n\xf0\x9f\x98\x80\xc3\xa9\x80\xff";
+        const alpha = if (round == 0) "\n" else "ab\n\n\xf0\x9f\x98\x80\xc3\xa9\x80\xff\x00";
         const n = r.uintAtMost(usize, buf.len);
         for (buf[0..n]) |*c| c.* = alpha[r.uintLessThan(usize, alpha.len)];
         const s = buf[0..n];
@@ -817,6 +820,8 @@ test "count and lineStart match scalar loops on large random text" {
 }
 
 test "random edits match a plain array, every version kept" {
+    const seed = test_seed.get(42);
+    errdefer test_seed.report(seed);
     var pool = Pool{};
     var orig_text = "hello\nworld\nthis is a file\n".*;
     var store = try Store.init(&orig_text, false);
@@ -828,7 +833,7 @@ test "random edits match a plain array, every version kept" {
     try model.appendSlice(testing.allocator, &orig_text);
     var got: std.ArrayList(u8) = .empty;
     defer got.deinit(testing.allocator);
-    var prng = std.Random.DefaultPrng.init(42);
+    var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
     var versions: std.ArrayList(*Node) = .empty;
     defer versions.deinit(testing.allocator);
@@ -837,17 +842,20 @@ test "random edits match a plain array, every version kept" {
         for (texts.items) |x| testing.allocator.free(x);
         texts.deinit(testing.allocator);
     }
-    for (0..3000) |step| {
+    const tokens = [_][]const u8{ "a", "b", "\n", "\xc3\xa9", "\xe6\x97\xa5", "\xf0\x9f\x98\x80", "\x00", "xyz" };
+    const steps = test_seed.scale(1500);
+    for (0..steps) |step| {
         const len = model.items.len;
         if (r.boolean() or len == 0) {
             const pos = r.uintAtMost(usize, len);
-            var buf: [40]u8 = undefined;
-            const n = r.uintAtMost(usize, @as(usize, if (step % 97 == 0) 40 else 6));
-            for (buf[0..n]) |*c| c.* = "ab\n\xc3\xa9xyz"[r.uintLessThan(usize, 8)];
-            const nr = try t.insert(root, pos, buf[0..n]);
+            var ins: std.ArrayList(u8) = .empty;
+            defer ins.deinit(testing.allocator);
+            const ntoks = r.uintAtMost(usize, @as(usize, if (step % 97 == 0) 20 else 4));
+            for (0..ntoks) |_| try ins.appendSlice(testing.allocator, tokens[r.uintLessThan(usize, tokens.len)]);
+            const nr = try t.insert(root, pos, ins.items);
             try versions.append(testing.allocator, root);
             root = nr;
-            try model.insertSlice(testing.allocator, pos, buf[0..n]);
+            try model.insertSlice(testing.allocator, pos, ins.items);
         } else {
             const pos = r.uintLessThan(usize, len);
             const n = r.uintAtMost(usize, @min(len - pos, @as(usize, if (step % 50 == 0) 300 else 5)));
@@ -877,13 +885,23 @@ test "random edits match a plain array, every version kept" {
         if (model.items.len > 0) {
             const p = r.uintAtMost(usize, model.items.len);
             try testing.expectEqual(@as(u64, std.mem.count(u8, model.items[0..p], "\n")), t.lineOf(root, p));
+            // Check u16Of against scalar count(model[0..p]).u16s
+            try testing.expectEqual(@as(u64, count(model.items[0..p]).u16s), t.u16Of(root, p));
+            // Check random-slice read
+            const from = r.uintAtMost(usize, model.items.len);
+            const want_len = r.uintAtMost(usize, 64);
+            var slice_buf: [64]u8 = undefined;
+            const nread = t.read(root, from, slice_buf[0..want_len]);
+            const exp_len = @min(want_len, model.items.len - from);
+            try testing.expectEqual(exp_len, nread);
+            try testing.expectEqualStrings(model.items[from .. from + exp_len], slice_buf[0..nread]);
         }
     }
-    // Older versions are intact.
+    // Older versions are intact, including version 0 (the original text).
     for (versions.items, 0..) |v, i| {
-        if (i == 0) continue;
         try collect(t, v, &got);
-        try testing.expectEqualStrings(texts.items[i - 1], got.items);
+        const want_text = if (i == 0) &orig_text else texts.items[i - 1];
+        try testing.expectEqualStrings(want_text, got.items);
     }
     for (versions.items) |v| pool.release(v);
     pool.release(root);
@@ -891,27 +909,39 @@ test "random edits match a plain array, every version kept" {
 }
 
 test "large original splits and rebalances" {
+    const seed = test_seed.get(7);
+    errdefer test_seed.report(seed);
     var pool = Pool{};
     const big = try testing.allocator.alloc(u8, 1 << 20);
     defer testing.allocator.free(big);
-    for (big, 0..) |*c, i| c.* = if (i % 41 == 40) '\n' else 'x';
+    for (big, 0..) |*c, i| c.* = if (i % 41 == 40) '\n' else @as(u8, 'a') + @as(u8, @intCast(i % 26));
     var store = try Store.init(big, false);
     defer store.deinit();
     const t = Tree{ .pool = &pool, .store = &store };
     var root = try t.fromOriginal();
+    var model: std.ArrayList(u8) = .empty;
+    defer model.deinit(testing.allocator);
+    try model.appendSlice(testing.allocator, big);
     var len: u64 = big.len;
-    var prng = std.Random.DefaultPrng.init(7);
+    var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
     while (len > 1000) {
         const pos = r.uintLessThan(u64, len - 500);
         const nr = try t.delete(root, pos, 500);
         pool.release(root);
         root = nr;
+        model.replaceRangeAssumeCapacity(@intCast(pos), 500, &.{});
         len -= 500;
         _ = try t.check(root, true, 0);
         _ = try t.height(root, 0);
     }
     try testing.expectEqual(len, t.length(root));
+    var got: std.ArrayList(u8) = .empty;
+    defer got.deinit(testing.allocator);
+    try collect(t, root, &got);
+    try testing.expectEqualStrings(model.items, got.items);
+    const want_lines = std.mem.count(u8, model.items, "\n") + 1;
+    try testing.expectEqual(@as(u64, want_lines), t.lineCount(root));
     pool.release(root);
     try testing.expectEqual(@as(usize, 0), pool.live);
 }
@@ -920,6 +950,8 @@ test "typing on across the end of an add block keeps every byte" {
     // Typing grows the piece that ends at the add buffer's tail in place.
     // When the text does not fit in the block, append starts a new
     // one, so that piece cannot grow: Bombadil hit this as a panic.
+    const seed = test_seed.get(265);
+    errdefer test_seed.report(seed);
     var pool = Pool{};
     var orig_text = "start\n".*;
     var store = try Store.init(&orig_text, false);
@@ -931,7 +963,7 @@ test "typing on across the end of an add block keeps every byte" {
     try model.appendSlice(testing.allocator, &orig_text);
     var got: std.ArrayList(u8) = .empty;
     defer got.deinit(testing.allocator);
-    var prng = std.Random.DefaultPrng.init(265);
+    var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
     var at: usize = model.items.len;
     var buf: [700]u8 = undefined;

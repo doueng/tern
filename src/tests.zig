@@ -1,4 +1,5 @@
 test {
+    _ = @import("core/test_seed.zig");
     _ = @import("core/piece.zig");
     _ = @import("core/buffer.zig");
     _ = @import("core/text.zig");

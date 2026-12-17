@@ -363,6 +363,205 @@ pub const Buffer = struct {
 };
 
 const testing = std.testing;
+const test_seed = @import("test_seed.zig");
+
+test "property: stateful buffer undo/redo tree, markClean, takeChange, and mark/fold relocation" {
+    const a = testing.allocator;
+    const seed = test_seed.get(303);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const snippets = [_][]const u8{ "a", "bc", "\n", "x\n", "\n\n", "\xc3\xa9", "\xf0\x9f\x98\x80", "hello world" };
+    const trials = test_seed.scale(80);
+
+    const ModelVer = struct {
+        text: []u8,
+        parent: u32,
+        redo: u32,
+    };
+
+    for (0..trials) |_| {
+        var pool = piece.Pool{};
+        var init_bytes = "init\nline two\n".*;
+        const b = try Buffer.initBytes(&pool, &init_bytes, false);
+        defer b.deinit();
+
+        var cur: std.ArrayList(u8) = .empty;
+        defer cur.deinit(a);
+        try cur.appendSlice(a, &init_bytes);
+
+        var server: std.ArrayList(u8) = .empty;
+        defer server.deinit(a);
+        // Sync initial state via takeChange
+        const init_chg = b.takeChange().?;
+        try testing.expectEqual(@as(u64, 0), init_chg[0]);
+        try testing.expectEqual(@as(u64, init_bytes.len), init_chg[1]);
+        try server.appendSlice(a, cur.items);
+        try testing.expectEqual(@as(?[2]u64, null), b.takeChange());
+
+        var mvers: std.ArrayList(ModelVer) = .empty;
+        defer {
+            for (mvers.items) |v| a.free(v.text);
+            mvers.deinit(a);
+        }
+        try mvers.append(a, .{ .text = try a.dupe(u8, cur.items), .parent = none, .redo = none });
+        var mhead: u32 = 0;
+        var mpending = false;
+
+        // Seed marks & folds
+        var mmarks: [4]Mark = @splat(.{});
+        for (0..4) |mi| {
+            const mp = r.uintAtMost(u64, cur.items.len);
+            b.marks[mi] = .{ .pos = mp, .set = true };
+            mmarks[mi] = .{ .pos = mp, .set = true };
+        }
+        var mfolds: std.ArrayList(Fold) = .empty;
+        defer mfolds.deinit(a);
+        for (0..3) |fi| {
+            const fp = r.uintAtMost(u64, cur.items.len);
+            try b.folds.append(Buffer.gpa, .{ .pos = fp, .kind = @intCast(fi % 3) });
+            try mfolds.append(a, .{ .pos = fp, .kind = @intCast(fi % 3) });
+        }
+
+        var got: std.ArrayList(u8) = .empty;
+        defer got.deinit(a);
+
+        for (0..80) |_| {
+            const op = r.uintLessThan(u8, 8);
+            switch (op) {
+                0, 1 => { // insert
+                    const pos = r.uintAtMost(u64, cur.items.len);
+                    const snip = snippets[r.uintLessThan(usize, snippets.len)];
+                    try b.insert(pos, snip);
+                    try cur.insertSlice(a, @intCast(pos), snip);
+                    mpending = true;
+                    const nl_end = snip[snip.len - 1] == '\n';
+                    for (&mmarks) |*m| if (m.set and (m.pos > pos or (m.pos == pos and nl_end))) {
+                        m.pos += snip.len;
+                    };
+                    for (mfolds.items) |*f| if (f.pos > pos or (f.pos == pos and nl_end)) {
+                        f.pos += snip.len;
+                    };
+                },
+                2 => { // delete
+                    if (cur.items.len == 0) continue;
+                    const pos = r.uintLessThan(u64, cur.items.len);
+                    const n = 1 + r.uintLessThan(u64, @min(cur.items.len - pos, 8));
+                    try b.delete(pos, n);
+                    cur.replaceRangeAssumeCapacity(@intCast(pos), @intCast(n), &.{});
+                    mpending = true;
+                    for (&mmarks) |*m| {
+                        if (!m.set or m.pos <= pos) continue;
+                        m.pos = if (m.pos < pos + n) pos else m.pos - n;
+                    }
+                    var kept: usize = 0;
+                    for (mfolds.items) |f| {
+                        if (f.pos >= pos and f.pos < pos + n) continue;
+                        mfolds.items[kept] = .{ .pos = if (f.pos >= pos + n) f.pos - n else f.pos, .kind = f.kind };
+                        kept += 1;
+                    }
+                    mfolds.shrinkRetainingCapacity(kept);
+                },
+                3 => { // commit
+                    try b.commit();
+                    if (mpending) {
+                        mpending = false;
+                        // Buffer commits iff root != versions[head].root; edits always allocate a new root.
+                        const idx: u32 = @intCast(mvers.items.len);
+                        try mvers.append(a, .{ .text = try a.dupe(u8, cur.items), .parent = mhead, .redo = none });
+                        mvers.items[mhead].redo = idx;
+                        mhead = idx;
+                    }
+                },
+                4 => { // undo
+                    if (mpending) {
+                        mpending = false;
+                        const idx: u32 = @intCast(mvers.items.len);
+                        try mvers.append(a, .{ .text = try a.dupe(u8, cur.items), .parent = mhead, .redo = none });
+                        mvers.items[mhead].redo = idx;
+                        mhead = idx;
+                    }
+                    const step = try b.undo();
+                    const p = mvers.items[mhead].parent;
+                    if (p == none) {
+                        try testing.expect(step == null);
+                    } else {
+                        try testing.expect(step != null);
+                        mvers.items[p].redo = mhead;
+                        mhead = p;
+                        cur.clearRetainingCapacity();
+                        try cur.appendSlice(a, mvers.items[mhead].text);
+                    }
+                },
+                5 => { // redo
+                    if (mpending) {
+                        mpending = false;
+                        const idx: u32 = @intCast(mvers.items.len);
+                        try mvers.append(a, .{ .text = try a.dupe(u8, cur.items), .parent = mhead, .redo = none });
+                        mvers.items[mhead].redo = idx;
+                        mhead = idx;
+                    }
+                    const step = try b.redo();
+                    const nxt = mvers.items[mhead].redo;
+                    if (nxt == none) {
+                        try testing.expect(step == null);
+                    } else {
+                        try testing.expect(step != null);
+                        mhead = nxt;
+                        cur.clearRetainingCapacity();
+                        try cur.appendSlice(a, mvers.items[mhead].text);
+                    }
+                },
+                6 => { // markClean
+                    b.markClean();
+                    try testing.expect(!b.dirty());
+                },
+                else => { // takeChange: verify unchanged prefix & suffix vs server snapshot
+                    if (b.takeChange()) |chg| {
+                        const lo = chg[0];
+                        const hi = chg[1];
+                        try testing.expect(lo <= hi and hi <= cur.items.len);
+                        try testing.expect(lo <= server.items.len);
+                        try testing.expectEqualStrings(server.items[0..@intCast(lo)], cur.items[0..@intCast(lo)]);
+                        const tail = cur.items.len - @as(usize, @intCast(hi));
+                        try testing.expect(tail <= server.items.len);
+                        try testing.expectEqualStrings(server.items[server.items.len - tail ..], cur.items[@intCast(hi)..]);
+                        server.clearRetainingCapacity();
+                        try server.appendSlice(a, cur.items);
+                    } else {
+                        try testing.expectEqualStrings(server.items, cur.items);
+                    }
+                },
+            }
+
+            // Check text & model equality
+            try b.contents(&got, a);
+            try testing.expectEqualStrings(cur.items, got.items);
+
+            // Check marks & folds match model
+            for (0..4) |mi| try testing.expectEqual(mmarks[mi], b.marks[mi]);
+            try testing.expectEqual(mfolds.items.len, b.folds.items.len);
+            for (mfolds.items, b.folds.items) |mf, bf| try testing.expectEqual(mf, bf);
+
+            // Check undo.qnt invariants directly on b.versions
+            try testing.expect(b.head < b.versions.items.len);
+            try testing.expectEqual(mhead, b.head);
+            try testing.expectEqual(mvers.items.len, b.versions.items.len);
+            try testing.expectEqual(none, b.versions.items[0].parent);
+            for (b.versions.items, 0..) |v, vi| {
+                if (vi > 0) try testing.expect(v.parent < vi);
+                if (v.redo != none) {
+                    try testing.expect(v.redo < b.versions.items.len);
+                    try testing.expectEqual(@as(u32, @intCast(vi)), b.versions.items[v.redo].parent);
+                }
+            }
+            if (b.pending_at == null) {
+                try testing.expect(b.root == b.versions.items[b.head].root);
+            }
+            try testing.expectEqual(b.root != b.saved_root, b.dirty());
+        }
+    }
+}
 
 test "undo tree keeps every branch" {
     var pool = piece.Pool{};

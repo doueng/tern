@@ -224,6 +224,8 @@ fn vimName(n: []const u8) ?Key {
     return null;
 }
 
+const test_seed = @import("core/test_seed.zig");
+
 test "names round trip" {
     var buf: [32]u8 = undefined;
     for ([_][]const u8{ "C-h", "M-x", "SPC", "RET", "a", "<left>", "C-M-k", "<f5>" }) |s| {
@@ -242,4 +244,72 @@ test "macro bytes round trip" {
     defer back.deinit(a);
     try decode(bytes.items, &back, a);
     try std.testing.expectEqualSlices(Key, &ks, back.items);
+}
+
+test "property: keys parse/name and encode/decode roundtrip + malformed parse rejection" {
+    const a = std.testing.allocator;
+    const seed = test_seed.get(601);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+
+    // Base keys that have canonical Doom names: printable ASCII, UTF-8, specials, F1..F12.
+    var pool_keys: std.ArrayList(Key) = .empty;
+    defer pool_keys.deinit(a);
+    for (names) |e| try pool_keys.append(a, e.k);
+    for (0..12) |fi| try pool_keys.append(a, f1 + @as(Key, @intCast(fi)));
+    for ([_]Key{ 'a', 'z', 'A', 'Z', '0', '9', '/', ':', '!', 0xE9, 0x3BB, 0x20AC, 0x65E5, 0x1F600 }) |c| try pool_keys.append(a, c);
+
+    const mod_combos = [_]u32{ 0, ctrl, alt, shift, ctrl | alt, ctrl | shift, alt | shift, ctrl | alt | shift };
+    var name_buf: [32]u8 = undefined;
+
+    // 1. Exhaustive parse(name(k)) == k across every key x modifier combination.
+    for (pool_keys.items) |base| {
+        for (mod_combos) |m| {
+            const k = base | m;
+            const nm = name(k, &name_buf);
+            try std.testing.expect(nm.len > 0);
+            try std.testing.expectEqual(@as(?Key, k), parse(nm));
+        }
+    }
+
+    // 2. Random encode/decode stream roundtrip (including C-h, C-i, C-j, C-m, 0x7f).
+    var enc_pool: std.ArrayList(Key) = .empty;
+    defer enc_pool.deinit(a);
+    try enc_pool.appendSlice(a, pool_keys.items);
+    for ([_]Key{ 'h', 'i', 'j', 'm', 'a', 'r', 'z' }) |c| try enc_pool.append(a, ctrlKey(@intCast(c)));
+    try enc_pool.append(a, 0x7f);
+
+    const trials = test_seed.scale(200);
+    var bytes: std.ArrayList(u8) = .empty;
+    defer bytes.deinit(a);
+    var seq: std.ArrayList(Key) = .empty;
+    defer seq.deinit(a);
+    var decoded: std.ArrayList(Key) = .empty;
+    defer decoded.deinit(a);
+    for (0..trials) |_| {
+        bytes.clearRetainingCapacity();
+        seq.clearRetainingCapacity();
+        decoded.clearRetainingCapacity();
+        const n = 1 + r.uintLessThan(usize, 30);
+        for (0..n) |_| {
+            const base = enc_pool.items[r.uintLessThan(usize, enc_pool.items.len)];
+            const m = mod_combos[r.uintLessThan(usize, mod_combos.len)];
+            const k = base | m;
+            try seq.append(a, k);
+            try encode(k, &bytes, a);
+        }
+        try decode(bytes.items, &decoded, a);
+        try std.testing.expectEqualSlices(Key, seq.items, decoded.items);
+    }
+
+    // 3. Reject direction: malformed key names must return null.
+    for ([_][]const u8{
+        "",         "C-",       "M-",       "S-",       "C-M-",
+        "<f0>",     "<f13>",    "<f1X",     "<f12X",    "<f>",
+        "<f-1>",    "ab",       "C-ab",     "<unknown>", "\xff",
+        "C-\xff",   "SPC ",     " SPC",
+    }) |bad| {
+        try std.testing.expectEqual(@as(?Key, null), parse(bad));
+    }
 }

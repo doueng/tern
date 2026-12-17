@@ -9,6 +9,7 @@
 //! writes go to the one `to` chose. Choosing flushes nothing, so a frame
 //! reaches each terminal as one write() (T470).
 const std = @import("std");
+const test_seed = @import("../core/test_seed.zig");
 const sys = @import("sys");
 const posix = std.posix;
 const keys = @import("../keys.zig");
@@ -404,8 +405,10 @@ test "Ctrl+j (LF) is C-j and Enter (CR) is RET; Ctrl+k and C-SPC as sent, also w
     try std.testing.expectEqualSlices(Key, &.{ keys.ctrlKey('j'), keys.enter, keys.ctrlKey('k'), keys.ctrlKey(' '), keys.ctrlKey(' '), 'x' }, ks);
 }
 
-test "property: random streams of control, UTF-8, CSI, SS3 and Alt sequences decode identically regardless of following bytes" {
+test "property: random streams of control, UTF-8, CSI, SS3, Alt and paste sequences decode identically regardless of following bytes" {
     const a = std.testing.allocator;
+    const seed = test_seed.get(0x5eed1234);
+    errdefer test_seed.report(seed);
     const Token = struct { bytes: []const u8, key: Key };
     const tokens = [_]Token{
         .{ .bytes = "\n", .key = keys.ctrlKey('j') },
@@ -419,14 +422,33 @@ test "property: random streams of control, UTF-8, CSI, SS3 and Alt sequences dec
         .{ .bytes = "\xc3\xa9", .key = 0xe9 }, // é
         .{ .bytes = "\xce\xbb", .key = 0x3bb }, // λ
         .{ .bytes = "\xe2\x82\xac", .key = 0x20ac }, // €
+        .{ .bytes = "\xf0\x9f\x98\x80", .key = 0x1f600 }, // 😀 (4-byte UTF-8)
         .{ .bytes = "\x1b[A", .key = keys.up },
         .{ .bytes = "\x1b[B", .key = keys.down },
+        .{ .bytes = "\x1b[1;2A", .key = keys.up | keys.shift },
         .{ .bytes = "\x1b[1;5C", .key = keys.right | keys.ctrl },
         .{ .bytes = "\x1b[1;3D", .key = keys.left | keys.alt },
+        .{ .bytes = "\x1b[1;7H", .key = keys.home | keys.alt | keys.ctrl },
+        .{ .bytes = "\x1b[1;8F", .key = keys.end | keys.shift | keys.alt | keys.ctrl },
         .{ .bytes = "\x1b[Z", .key = keys.tab | keys.shift },
+        .{ .bytes = "\x1b[1~", .key = keys.home },
+        .{ .bytes = "\x1b[2~", .key = keys.insert },
         .{ .bytes = "\x1b[3~", .key = keys.delete },
+        .{ .bytes = "\x1b[4~", .key = keys.end },
         .{ .bytes = "\x1b[5~", .key = keys.page_up },
+        .{ .bytes = "\x1b[6~", .key = keys.page_down },
+        .{ .bytes = "\x1b[7~", .key = keys.home },
+        .{ .bytes = "\x1b[8~", .key = keys.end },
+        .{ .bytes = "\x1b[11~", .key = keys.f1 },
+        .{ .bytes = "\x1b[15~", .key = keys.f1 + 4 },
+        .{ .bytes = "\x1b[17~", .key = keys.f1 + 5 },
+        .{ .bytes = "\x1b[21~", .key = keys.f1 + 9 },
+        .{ .bytes = "\x1b[23~", .key = keys.f1 + 10 },
+        .{ .bytes = "\x1b[24~", .key = keys.f1 + 11 },
+        .{ .bytes = "\x1b[3;5~", .key = keys.delete | keys.ctrl },
         .{ .bytes = "\x1b[106;5u", .key = 'j' | keys.ctrl },
+        .{ .bytes = "\x1b[128512;2u", .key = 0x1f600 | keys.shift },
+        .{ .bytes = "\x1b[200~hello\x1b[201~", .key = keys.paste },
         .{ .bytes = "\x1bOA", .key = keys.up },
         .{ .bytes = "\x1bOB", .key = keys.down },
         .{ .bytes = "\x1bOC", .key = keys.right },
@@ -438,9 +460,10 @@ test "property: random streams of control, UTF-8, CSI, SS3 and Alt sequences dec
         .{ .bytes = "\x1bj", .key = 'j' | keys.alt },
         .{ .bytes = "\x1bk", .key = 'k' | keys.alt },
     };
-    var prng = std.Random.DefaultPrng.init(0x5eed1234);
+    var prng = std.Random.DefaultPrng.init(seed);
     const rnd = prng.random();
-    for (0..200) |_| {
+    const trials = test_seed.scale(200);
+    for (0..trials) |_| {
         const count = rnd.intRangeAtMost(usize, 1, 35);
         var stream: std.ArrayList(u8) = .empty;
         defer stream.deinit(a);
@@ -456,9 +479,16 @@ test "property: random streams of control, UTF-8, CSI, SS3 and Alt sequences dec
         try std.testing.expectEqual(@as(usize, 0), in_len);
         try std.testing.expectEqualSlices(Key, expected.items, got);
     }
+    // Verify bracketed paste payload capture
+    {
+        const got = try decodeAll("\x1b[200~pasted \xf0\x9f\x98\x80 text\x1b[201~x", a);
+        defer a.free(got);
+        try std.testing.expectEqualSlices(Key, &.{ keys.paste, 'x' }, got);
+        try std.testing.expectEqualStrings("pasted \xf0\x9f\x98\x80 text", paste.items);
+    }
     // Arbitrary byte streams (excluding bracketed-paste start \x1b[200~ which polls stdin)
     // must always terminate and consume the entire buffer.
-    for (0..200) |_| {
+    for (0..trials) |_| {
         const len = rnd.intRangeAtMost(usize, 1, 96);
         var buf: [96]u8 = undefined;
         rnd.bytes(buf[0..len]);
@@ -467,6 +497,53 @@ test "property: random streams of control, UTF-8, CSI, SS3 and Alt sequences dec
         defer a.free(got);
         try std.testing.expectEqual(@as(usize, 0), in_len);
     }
+}
+
+test "property: hostile CSI/SS3/UTF-8 sequences and ESC floods never leak keys or overflow stack" {
+    const a = std.testing.allocator;
+    const seed = test_seed.get(0xbadc0de);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const rnd = prng.random();
+    const hostile = [_][]const u8{
+        "\x1b[<0;10;5M", // SGR mouse press
+        "\x1b[<64;100;50m", // SGR mouse wheel
+        "\x1b[?25h", // DEC private mode
+        "\x1b[>0;10;1c", // secondary DA
+        "\x1b[=5;1u", // private CSI u
+        "\x1b[0u", // CSI u code 0
+        "\x1b[99999999u", // CSI u out-of-range
+        "\x1b[55296u", // CSI u surrogate 0xD800
+        "\x1b[1:2;5u", // subparam colon CSI
+        "\x1b[1 q", // intermediate space
+    };
+    const trials = test_seed.scale(200);
+    for (0..trials) |_| {
+        var stream: std.ArrayList(u8) = .empty;
+        defer stream.deinit(a);
+        const h = hostile[rnd.uintLessThan(usize, hostile.len)];
+        try stream.appendSlice(a, h);
+        try stream.append(a, 'z');
+        const got = try decodeAll(stream.items, a);
+        defer a.free(got);
+        try std.testing.expectEqual(@as(usize, 0), in_len);
+        // Hostile sequence is swallowed as a single keys.none; only trailing 'z' arrives!
+        try std.testing.expectEqualSlices(Key, &.{ keys.none, 'z' }, got);
+    }
+    // Truncated SS3, truncated CSI, and truncated multi-byte UTF-8 terminate and drain buffer.
+    for ([_][]const u8{ "\x1bO", "\x1b[", "\x1b[1;5", "\x1b[<0;10", "\xc3", "\xe2\x82", "\xf0\x9f\x98" }) |trunc| {
+        const got = try decodeAll(trunc, a);
+        defer a.free(got);
+        try std.testing.expectEqual(@as(usize, 0), in_len);
+    }
+    // 64 KiB 0x1b flood must not stack-overflow (iterative Alt handling).
+    const flood = try a.alloc(u8, in_bufs[0].len);
+    defer a.free(flood);
+    @memset(flood, 0x1b);
+    const got_flood = try decodeAll(flood, a);
+    defer a.free(got_flood);
+    try std.testing.expectEqual(@as(usize, 0), in_len);
+    try std.testing.expectEqualSlices(Key, &.{keys.esc}, got_flood);
 }
 
 fn readPaste() void {
