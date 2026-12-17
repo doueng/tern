@@ -439,7 +439,10 @@
 (defn- tildes [scr] (count (filter #(= "~" (strip (text scr %))) (range (rows scr)))))
 
 (defn glass-check
-  "Buffer-local status, eob and glass (T426): :setlocal nostatus noeob glass
+  "Glass by default (T535), and buffer-local status, eob and glass (T426):
+  tern's plain cells take the terminal's default background (SGR 49), so it
+  is as translucent as the terminal; :set noglass paints the theme's
+  opaque one. Then :setlocal nostatus noeob glass
   takes a window's mode line and its ~ rows away and writes its plain
   cells with the terminal's default background (SGR 49), which a
   translucent terminal shows the desktop through; the cursor line keeps
@@ -454,8 +457,12 @@
           last-row (- 12 2)]
       (try
         (pump scr 0.15 5)
-        (check "by default: ~ after the end, a mode line, an opaque background, the cursor"
-               (and (pos? (tildes scr)) (cursor-visible? scr) (str/includes? (text scr last-row) "a.txt") (= "282c34" (bg scr 5 10))) scr)
+        (check "by default: ~ after the end, a mode line, the cursor, and glass: the terminal's background"
+               (and (pos? (tildes scr)) (cursor-visible? scr) (str/includes? (text scr last-row) "a.txt")
+                    (nil? (bg scr 5 10)) (nil? (bg scr 1 20))) scr)
+        (check "glass by default: the cursor line keeps its colour" (= "2c323c" (bg scr 0 20)) scr)
+        (send! scr ":set noglass\r")
+        (check ":set noglass: an opaque background" (= "282c34" (bg scr 5 10)) scr)
         (send! scr ":setlocal nostatus noeob glass\r")
         (check "nostatus noeob: no ~ and no mode line"
                (and (zero? (tildes scr)) (not (str/includes? (shown scr) "a.txt"))) scr)

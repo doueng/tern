@@ -6,6 +6,10 @@
 ; :absolute, :relative or :off; SPC t l toggles them in one buffer.
 (t/line-numbers! :relative)
 (t/ex! "set scrolloff=5")
+; Glass is on: the plain background is the terminal's own, so Tern is as
+; translucent as the terminal (ghostty's background-opacity). This paints
+; the theme's opaque background instead:
+; (t/ex! "set noglass")
 ; Soft wrap at the window edge, on word boundaries, is off; SPC t w toggles
 ; it in one buffer, and (t/wrap! true) turns it on everywhere.
 (t/wrap! false)

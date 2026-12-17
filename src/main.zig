@@ -60,6 +60,10 @@ fn setupEditor() !void {
     try ed.init();
     // One clipboard: y and p meet Cmd+V and other programs' copies.
     ed.opts.clipboard = true;
+    // Glass: plain cells take the terminal's own background, so Tern is as
+    // translucent as the terminal around it (ghostty's background-opacity,
+    // Rex under segel). :set noglass paints the theme's opaque one.
+    ed.opts.glass = true;
     natives.vim = .{ .ed = ed };
     lisp.install(&natives.vim);
 }

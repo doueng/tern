@@ -319,7 +319,9 @@ pub const Options = struct {
     eob: bool = true,
     /// Cells on the plain background (face bg) are written with the
     /// terminal's default background, so a translucent terminal (Rex under
-    /// segel, background-opacity) shows the desktop through them.
+    /// segel, background-opacity) shows the desktop through them. Off
+    /// here, so tests and --batch keep the theme's colours; tern turns it
+    /// on (main.zig), and :set noglass turns it off.
     glass: bool = false,
     /// The terminal's cursor shows in the current window. Off, as in a
     /// list read with j and k (varv's Inbox), the cursor line alone marks
