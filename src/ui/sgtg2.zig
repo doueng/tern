@@ -1,9 +1,12 @@
 //! Native SGTG v2 GPU surface backend for Tern.
 //!
-//! Activates automatically when `KAJ_NATIVE_FD` or `SGTG2_SOCKET` is set
-//! (unless `TERN_VT=1`), replacing ANSI SGR serialization, DECSTBM scroll
-//! bands, DEC 2026 sync markers, and Kitty U+10EEEE image placeholders with
-//! direct triple-buffered sealed-memfd publishing to `kaj` / `segel`.
+//! Activates when `KAJ_NATIVE_FD` is passed by `kaj` or when explicitly opted in
+//! with `TERN_SGTG2=1` + `SGTG2_SOCKET` (unless `TERN_VT=1`), replacing ANSI SGR
+//! serialization, DECSTBM scroll bands, DEC 2026 sync markers, and Kitty U+10EEEE
+//! image placeholders with direct triple-buffered sealed-memfd publishing.
+//! Never auto-attaches solely from inherited `SGTG2_SOCKET` (which `segel` exports
+//! to all session children), so Ghostty/PTY launches like `varv-popup` (`Cmd+I`)
+//! and `Cmd+,` always render to their terminal PTY.
 const std = @import("std");
 const test_seed = @import("../core/test_seed.zig");
 const linux = std.os.linux;
@@ -40,26 +43,33 @@ pub const Backend = struct {
             const fd = std.fmt.parseInt(i32, fd_str, 10) catch return false;
             return self.attachSocket(fd, true);
         }
-        // 2. Otherwise try standalone SGTG2_SOCKET
-        if (sys.getenv("SGTG2_SOCKET")) |sock_path| {
-            const sfd_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
-            if (@as(isize, @bitCast(sfd_rc)) < 0) return false;
-            const sfd: i32 = @intCast(sfd_rc);
-            var addr: linux.sockaddr.un = .{ .family = linux.AF.UNIX, .path = @splat(0) };
-            if (sock_path.len >= addr.path.len) {
-                _ = linux.close(sfd);
-                return false;
+        // 2. Standalone SGTG2_SOCKET only when explicitly opted in (TERN_SGTG2=1):
+        // segel exports SGTG2_SOCKET to all session children, so PTY hosts like
+        // Ghostty (`varv-popup` Cmd+I, `Cmd+,`) must not hijack output to an
+        // unbound wl_surface_id=0 SGTG2 surface.
+        if (sys.getenv("TERN_SGTG2")) |opt_in| {
+            if (std.mem.eql(u8, opt_in, "1")) {
+                if (sys.getenv("SGTG2_SOCKET")) |sock_path| {
+                    const sfd_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
+                    if (@as(isize, @bitCast(sfd_rc)) < 0) return false;
+                    const sfd: i32 = @intCast(sfd_rc);
+                    var addr: linux.sockaddr.un = .{ .family = linux.AF.UNIX, .path = @splat(0) };
+                    if (sock_path.len >= addr.path.len) {
+                        _ = linux.close(sfd);
+                        return false;
+                    }
+                    @memcpy(addr.path[0..sock_path.len], sock_path);
+                    if (@as(isize, @bitCast(linux.connect(sfd, @ptrCast(&addr), @sizeOf(linux.sockaddr.un)))) < 0) {
+                        _ = linux.close(sfd);
+                        return false;
+                    }
+                    if (!self.attachSocket(sfd, false)) {
+                        _ = linux.close(sfd);
+                        return false;
+                    }
+                    return true;
+                }
             }
-            @memcpy(addr.path[0..sock_path.len], sock_path);
-            if (@as(isize, @bitCast(linux.connect(sfd, @ptrCast(&addr), @sizeOf(linux.sockaddr.un)))) < 0) {
-                _ = linux.close(sfd);
-                return false;
-            }
-            if (!self.attachSocket(sfd, false)) {
-                _ = linux.close(sfd);
-                return false;
-            }
-            return true;
         }
         return false;
     }
