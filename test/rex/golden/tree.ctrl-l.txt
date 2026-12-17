@@ -1,0 +1,15 @@
+  proj/                       │  # Guide
+    docs/                     │  ~
+      guide.md                │  ~
+    src/                      │  ~
+      alpha.clj               │  ~
+  ~                           │  ~
+  ~                           │  ~
+  ~                           │  ~
+  ~                           │  ~
+  ~                           │  ~
+  ~                           │  ~
+  ~                           │  ~
+ *tree*             text  3:5 │ NORMAL  docs/guide.md   markdown  1:1
+
+-- cursor 1,34

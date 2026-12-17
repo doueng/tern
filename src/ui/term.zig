@@ -286,6 +286,10 @@ fn nextHere() Key {
                 // Ctrl+j arrives as LF; Enter is CR (ICRNL is off), so LF is the
                 // key C-j, not RET: C-j moves focus down as C-k moves it up.
                 keys.ctrlKey('j')
+            else if (first == 0x08)
+                // Ctrl+h arrives as BS; Backspace is DEL (0x7f), so BS is the
+                // key C-h, not DEL: C-h moves focus left as C-l moves it right.
+                keys.ctrlKey('h')
             else
                 list.items[0];
             if (alt_mod != 0) return if (k == keys.none or k == keys.esc) keys.esc else k | alt_mod;
@@ -405,6 +409,13 @@ test "Ctrl+j (LF) is C-j and Enter (CR) is RET; Ctrl+k and C-SPC as sent, also w
     try std.testing.expectEqualSlices(Key, &.{ keys.ctrlKey('j'), keys.enter, keys.ctrlKey('k'), keys.ctrlKey(' '), keys.ctrlKey(' '), 'x' }, ks);
 }
 
+test "Ctrl+h (BS) is C-h and Backspace (DEL) is DEL; Ctrl+l as sent, also with bytes after them" {
+    const a = std.testing.allocator;
+    const ks = try decodeAll("\x08\x7f\x0c\x08x", a);
+    defer a.free(ks);
+    try std.testing.expectEqualSlices(Key, &.{ keys.ctrlKey('h'), keys.backspace, keys.ctrlKey('l'), keys.ctrlKey('h'), 'x' }, ks);
+}
+
 test "property: random streams of control, UTF-8, CSI, SS3, Alt and paste sequences decode identically regardless of following bytes" {
     const a = std.testing.allocator;
     const seed = test_seed.get(0x5eed1234);
@@ -415,6 +426,9 @@ test "property: random streams of control, UTF-8, CSI, SS3, Alt and paste sequen
         .{ .bytes = "\r", .key = keys.enter },
         .{ .bytes = "\x00", .key = keys.ctrlKey(' ') },
         .{ .bytes = "\x0b", .key = keys.ctrlKey('k') },
+        .{ .bytes = "\x08", .key = keys.ctrlKey('h') },
+        .{ .bytes = "\x0c", .key = keys.ctrlKey('l') },
+        .{ .bytes = "\x7f", .key = keys.backspace },
         .{ .bytes = "\x09", .key = keys.tab },
         .{ .bytes = "a", .key = 'a' },
         .{ .bytes = "Z", .key = 'Z' },

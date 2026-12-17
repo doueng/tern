@@ -61,6 +61,16 @@
 (check "focus left the tree" false (= "*tree*" (:name (t/buffer))))
 (keys! "C-h")
 (check "C-h back into the tree" "*tree*" (:name (t/buffer)))
+(keys! "C-l")
+(check "C-l back to the file" (str root "/src/b.clj") (t/buffer-path))
+(keys! "i C-h")
+(check "C-h in insert: into the tree, back in normal there" ["*tree*" :normal] [(:name (t/buffer)) (tern.core/mode)])
+(keys! "C-l")
+(check "C-l: the file again, insert resumed" [(str root "/src/b.clj") :insert] [(t/buffer-path) (tern.core/mode)])
+(keys! "ESC C-h")
+;; In a prompt C-h still deletes, as DEL does (Vim's prompts; a terminal whose Backspace sends BS).
+(check "read-line*: C-h and DEL delete" "x" (with-keys "x y z C-h DEL RET" #(t/read-line* "> ")))
+(check "select: C-h deletes from the query" "beta" (with-keys "a l C-h C-h b RET" #(t/select "> " ["alpha" "beta"])))
 
 ;; Rename, delete, move, create in one save.
 (goto! "    a.clj")

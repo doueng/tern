@@ -9,6 +9,8 @@
     wrapped line's first row only, SPC t w again unwraps. Each
     [:expect name] waits for the exact screen and cursor in
     test/rex/golden/wrap.<name>.txt and checks it holds 30 ms.
+  - tree: SPC e, rename, delete, open; Ctrl+h (BS) focuses the tree and
+    Ctrl+l the file again.
   - ctrlj: Ctrl+j and
     Ctrl+k, as Rex encodes them, move focus between split windows in normal
     and insert mode, and Enter still breaks the line; each :w is awaited by
@@ -111,6 +113,9 @@
                    ;; l opens docs/, RET opens guide.md beside the tree.
                    [:type "ggj"] [:type "l"] [:visible "guide.md"] [:type "j"] [:key "enter"]
                    [:visible "# Guide"] [:expect "opened"]
+                   ;; Ctrl+h (BS as Rex sends it) back into the tree, Ctrl+l to the file.
+                   [:key "ctrl+h"] [:expect "ctrl-h"]
+                   [:key "ctrl+l"] [:expect "ctrl-l"]
                    ;; SPC e again: the tree goes.
                    [:type " e"] [:expect "closed"]]))}))
 

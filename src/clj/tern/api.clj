@@ -236,7 +236,8 @@
 
 (def ^:private k-enter (tern.core/parse-key "RET"))
 (def ^:private k-esc (tern.core/parse-key "ESC"))
-(def ^:private k-del (tern.core/parse-key "DEL"))
+;; C-h deletes too, as in Vim's prompts: a terminal whose Backspace sends BS sends C-h.
+(def ^:private k-del #{(tern.core/parse-key "DEL") (tern.core/parse-key "C-h")})
 (def ^:private k-tab (tern.core/parse-key "TAB"))
 (def ^:private nav-keys
   {(tern.core/parse-key "C-n") 1 (tern.core/parse-key "<down>") 1 (tern.core/parse-key "C-j") 1
@@ -284,7 +285,7 @@
             (or (= k k-esc) (= k k-cg)) (do (tern.core/popup! nil [] nil false) nil)
             (= k k-tab) (recur (if cur (display cur) query) 0 cur)
             (contains? nav-keys k) (recur query (+ sel (nav-keys k)) cur)
-            (= k k-del) (recur (if (seq query) (subs query 0 (dec (count query))) query) 0 cur)
+            (k-del k) (recur (if (seq query) (subs query 0 (dec (count query))) query) 0 cur)
             (= k k-cw) (recur (str/replace query #"\S*\s*$" "") 0 cur)
             (= k k-cu) (recur "" 0 cur)
             (= k k-paste) (recur (str query (pasted)) 0 cur)
@@ -303,7 +304,7 @@
          (nil? k) (recur s)
          (= k k-enter) (do (tern.core/popup! nil [] nil false) s)
          (or (= k k-esc) (= k k-cg)) (do (tern.core/popup! nil [] nil false) nil)
-         (= k k-del) (recur (if (seq s) (subs s 0 (dec (count s))) s))
+         (k-del k) (recur (if (seq s) (subs s 0 (dec (count s))) s))
          (= k k-cw) (recur (str/replace s #"\S*\s*$" ""))
          (= k k-cu) (recur "")
          (= k k-paste) (recur (str s (pasted)))
