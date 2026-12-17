@@ -1,0 +1,47 @@
+;; Verified, hot-swappable Vim motion & soft-wrap kernel for Tern (Stage 1).
+;; Z3 proves trap-freedom and scroll/wrap bounds; compiles to static
+;; motion_kernel_malm.zig and live-swappable .so via `malm swap --host tern`.
+
+(defenum WordClass u8 [:space :word :punct])
+
+(defstruct ScrollState [^u32 top ^u32 cursor ^u32 lines ^u32 height ^u32 margin]
+  {:extern true
+   :defaults {:top 0u32 :cursor 0u32 :lines 1u32 :height 24u32 :margin 3u32}})
+
+(defn ^WordClass classify-byte [^u8 b]
+  (if (or (= b 32u8) (or (= b 9u8) (or (= b 10u8) (= b 13u8))))
+    :space
+    (if (or (= b 95u8)
+            (or (and (>= b 48u8) (<= b 57u8))
+                (or (and (>= b 65u8) (<= b 90u8))
+                    (and (>= b 97u8) (<= b 122u8)))))
+      :word
+      :punct)))
+
+(defn ^u32 soft-wrap-rows [^u32 line-cols ^u32 win-cols]
+  {:requires [(> win-cols 0u32) (<= line-cols 1000000u32)]
+   :ensures [(>= % 1u32)]}
+  (if (= line-cols 0u32)
+    1u32
+    (+ (quot (- line-cols 1u32) win-cols) 1u32)))
+
+(defn ^void clamp-scroll [^(&mut ScrollState) s]
+  {:requires [(> (. s :lines) 0u32) (> (. s :height) 0u32) (< (. s :lines) 10000000u32) (< (. s :height) 10000u32)]}
+  (let [max-cur (- (. s :lines) 1u32)
+        cur (min (. s :cursor) max-cur)
+        h (. s :height)
+        m (min (. s :margin) (quot h 2u32))
+        max-top (if (> (. s :lines) h) (- (. s :lines) h) 0u32)
+        t0 (min (. s :top) max-top)
+        t1 (if (< cur (+ t0 m)) (if (> cur m) (- cur m) 0u32) t0)
+        lo-edge (if (> h (+ m 1u32)) (- h (+ m 1u32)) 0u32)
+        t2 (if (> cur (+ t1 lo-edge)) (- cur lo-edge) t1)]
+    (set! (. s :cursor) cur)
+    (set! (. s :top) (min t2 max-top))))
+
+(defhotswap MotionKernelVTable
+  {:version 1
+   :state [ScrollState]
+   :exports {:classify-byte classify-byte
+             :soft-wrap-rows soft-wrap-rows
+             :clamp-scroll clamp-scroll}})

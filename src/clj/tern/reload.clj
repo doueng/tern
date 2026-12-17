@@ -268,13 +268,20 @@
       (register!)
       (tern.core/exec! launcher [(or argv0 "tern") (if resume-file "--resume" "--restore") f]))))
 
-(defn- handle-request! [{:keys [id op]} pending?]
+(defn- handle-request! [{:keys [id op slot path]} pending?]
   (reset! handled id)
-  (load-config! :request)
-  (when (= op :refresh)
-    (when-let [b (new-build)]
-      (or (restart! :auto? true :pending? pending?)
-          (t/message (str "restart: " (:refused @restart-status) "; SPC q r restarts on the new build")))))
+  (if (= op :hotswap)
+    (try
+      (let [seq-n (tern.core/hotswap-load! slot path)]
+        (t/message (str "hotswap: " (name slot) " v" seq-n)))
+      (catch Throwable e
+        (t/error-message (str "hotswap failed: " (or (ex-message e) (str e))))))
+    (do
+      (load-config! :request)
+      (when (= op :refresh)
+        (when-let [b (new-build)]
+          (or (restart! :auto? true :pending? pending?)
+              (t/message (str "restart: " (:refused @restart-status) "; SPC q r restarts on the new build")))))))
   (register!))
 
 (defonce request-mtime (atom nil))

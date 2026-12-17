@@ -20,6 +20,7 @@ const draw = @import("ui/draw.zig");
 const sgtg2_backend = @import("ui/sgtg2.zig");
 const pair = @import("ui/pair.zig");
 const org = @import("syntax/org.zig");
+const hotswap = @import("hotswap.zig");
 
 const gpa = std.heap.page_allocator;
 
@@ -1190,6 +1191,40 @@ fn foldRange(args: []Value) E!Value {
     return api.coll.vectorFrom(&.{ fixV(r.a), fixV(r.z) });
 }
 
+fn hotswapLoad(args: []Value) E!Value {
+    try arity(args, 2, "hotswap-load!");
+    const slot_name = if (args[0].isKeyword()) args[0].asKeyword().name else if (args[0].isString()) args[0].asString().slice() else return fail("tern.core/hotswap-load!: slot must be keyword or string", .{});
+    if (!args[1].isString()) return fail("tern.core/hotswap-load!: path must be string", .{});
+    const id = hotswap.slotIdByName(slot_name) orelse return fail("tern.core/hotswap-load!: unknown slot", .{});
+    const seq = hotswap.loadSlot(id, args[1].asString().slice()) catch |err| return fail("tern.core/hotswap-load!: {s}", .{@errorName(err)});
+    return Value.makeInt(@intCast(seq));
+}
+
+fn hotswapSchema(args: []Value) E!Value {
+    try arity(args, 1, "hotswap-schema");
+    const slot_name = if (args[0].isKeyword()) args[0].asKeyword().name else if (args[0].isString()) args[0].asString().slice() else return fail("tern.core/hotswap-schema: slot must be keyword or string", .{});
+    const id = hotswap.slotIdByName(slot_name) orelse return .nil;
+    var buf: [16]u8 = undefined;
+    const hex = std.fmt.bufPrint(&buf, "{x:0>16}", .{hotswap.hot_slots[id].expected_schema_hash}) catch unreachable;
+    return strV(hex);
+}
+
+fn hotswapStatus(args: []Value) E!Value {
+    try arity(args, 1, "hotswap-status");
+    const slot_name = if (args[0].isKeyword()) args[0].asKeyword().name else if (args[0].isString()) args[0].asString().slice() else return fail("tern.core/hotswap-status: slot must be keyword or string", .{});
+    const id = hotswap.slotIdByName(slot_name) orelse return .nil;
+    const s = &hotswap.hot_slots[id];
+    var hex_buf: [16]u8 = undefined;
+    const hex = std.fmt.bufPrint(&hex_buf, "{x:0>16}", .{s.expected_schema_hash}) catch unreachable;
+    return api.coll.mapFrom(&.{
+        try api.ns.kw("schema-hash"),    try strV(hex),
+        try api.ns.kw("active-seq"),     Value.makeInt(@intCast(s.active_seq)),
+        try api.ns.kw("swap-count"),     Value.makeInt(@intCast(s.swap_count)),
+        try api.ns.kw("rollback-count"), Value.makeInt(@intCast(s.rollback_count)),
+        try api.ns.kw("last-fault"),     try strV(s.lastFaultSlice()),
+    });
+}
+
 const Entry = struct { name: []const u8, f: *const api.value.NativeFn };
 const entries = [_]Entry{
     .{ .name = "read-key", .f = readKey },
@@ -1284,6 +1319,9 @@ const entries = [_]Entry{
     .{ .name = "option", .f = option },
     .{ .name = "utf16-col", .f = lsp },
     .{ .name = "byte-col", .f = byteCol },
+    .{ .name = "hotswap-load!", .f = hotswapLoad },
+    .{ .name = "hotswap-schema", .f = hotswapSchema },
+    .{ .name = "hotswap-status", .f = hotswapStatus },
 };
 
 pub fn define() !void {

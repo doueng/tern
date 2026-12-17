@@ -54,6 +54,7 @@ pub fn build(b: *std.Build) void {
     mod.addImport("pcre2_c", pcre2_c);
     mod.addImport("sys", sys);
     mod.addImport("sgtg2", sgtg2);
+    mod.addCSourceFile(.{ .file = b.path("src/hotswap_guard.c"), .flags = &.{"-std=c11"} });
     const exe = b.addExecutable(.{ .name = "tern", .root_module = mod, .linkage = .static });
 
     // As snabb: the raw binary boots from source, saves its image, and the
@@ -78,6 +79,7 @@ pub fn build(b: *std.Build) void {
     tmod.addImport("sys", sys);
     tmod.addImport("trace", trace);
     tmod.addImport("sgtg2", sgtg2);
+    tmod.addCSourceFile(.{ .file = b.path("src/hotswap_guard.c"), .flags = &.{"-std=c11"} });
     const tests = b.addTest(.{ .root_module = tmod });
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "unit, model and property tests, and that Tern reaches into no other project");
