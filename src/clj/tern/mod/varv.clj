@@ -1608,7 +1608,7 @@
   "The bottom pane as the view wants it: made, sized, or closed. Only in
   the Tern that shows varv (not the popup), when :panes is on."
   []
-  (when (and (:panes @config) (frontend?) (pair/rex-block))
+  (when (and (:panes @config) (frontend?) (pair/available?))
     (let [rows (pane-rows)]
       (cond (nil? rows) (when (pair/attached?) (pair/stop!))
             (pair/attached?) (pair/want-rows! rows)

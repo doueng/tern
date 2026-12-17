@@ -35,10 +35,19 @@
 
 (defn rex-block [] (not-empty (System/getenv "REX_BLOCK")))
 
+(defn kaj-pane [] (not-empty (System/getenv "KAJ_PANE")))
+
+(defn available? [] (boolean (or (rex-block) (kaj-pane))))
+
 (defn- rex!
   "The rex CLI on ARGS; {:exit :out :err}."
   [& args]
   (apply t/sh "/" "rex" "--autostart=false" args))
+
+(defn- kaj!
+  "The kaj CLI on ARGS; {:exit :out :err}."
+  [& args]
+  (apply t/sh "/" "kaj" "ctl" args))
 
 (defn- in-session [args]
   (if-let [s (not-empty (System/getenv "REX_SESSION"))] (into (vec args) ["-s" s]) args))
@@ -69,6 +78,12 @@
   [out]
   (first (get (json out) "block_ids")))
 
+(defn- kaj-pane-of
+  "The new pair pane's id in kaj ctl pair.open's JSON answer."
+  [out]
+  (or (some-> (get (json out) "pane_id") str)
+      (second (re-find #"\"pane_id\"\s*:\s*(\d+)" (str out)))))
+
 (declare closed!)
 
 (defn- serve!
@@ -85,27 +100,32 @@
         (when (= l (:listen @state)) (recur))))))
 
 (defn start!
-  "Split a pane of ROWS rows below this one in Rex and draw into it. Does
-  nothing outside Rex or when a pair is already there; ON-DONE runs on the
+  "Split a pane of ROWS rows below this one in Rex or Kaj and draw into it. Does
+  nothing outside Rex/Kaj or when a pair is already there; ON-DONE runs on the
   main loop with true once the pane attached, false when it failed."
   [rows & [on-done]]
   (let [done (fn [ok] (when on-done (t/post! #(on-done ok))))]
     (cond
       (attached?) (done true)
-      (or (:listen @state) (nil? (rex-block))) (done false)
+      (or (:listen @state) (not (available?))) (done false)
       :else
-      (let [path (str (reload/run-dir) "/pair-" (or (:pid @reload/me) (rand-int 1000000)) ".sock")
+      (let [backend (if (rex-block) :rex :kaj)
+            path (str (reload/run-dir) "/pair-" (or (:pid @reload/me) (rand-int 1000000)) ".sock")
             _ (.mkdirs (java.io.File. (reload/run-dir)))
             l (tern.core/pair-listen! path)]
-        (reset! state {:listen l :path path :rows rows :focused 0})
+        (reset! state {:listen l :path path :rows rows :focused 0 :backend backend})
         (serve! l)
         (future
-          (doseq [b (leftovers (rex-block))] (apply rex! (in-session ["block" "close" b])))
           (let [{:keys [exit out err]}
-                (apply rex! (concat (in-session ["split" "-b" (rex-block) "--split=below" "--ratio" "25" "--focus=false"
-                                                 "--shell=none" "--label" (label rows (rex-block)) "--json"])
-                                    ["--" (exe) "--attach" path]))
-                b (when (zero? exit) (block-of out))]
+                (if (= :rex backend)
+                  (do
+                    (doseq [b (leftovers (rex-block))] (apply rex! (in-session ["block" "close" b])))
+                    (apply rex! (concat (in-session ["split" "-b" (rex-block) "--split=below" "--ratio" "25" "--focus=false"
+                                                     "--shell=none" "--label" (label rows (rex-block)) "--json"])
+                                        ["--" (exe) "--attach" path])))
+                  (kaj! "pair.open" (kaj-pane) (str rows) "--" (exe) "--attach" path))
+                b (when (zero? exit)
+                    (if (= :rex backend) (block-of out) (kaj-pane-of out)))]
             (if b
               (do (swap! state assoc :block b)
                   ;; Wait for the attach, up to 5 s.
@@ -113,7 +133,7 @@
                     (cond (attached?) (done true)
                           (< i 50) (do (Thread/sleep 100) (recur (inc i)))
                           :else (done false))))
-              (do (t/post! #(t/error-message (str "pair: rex split: " (str/trim (str err out)))))
+              (do (t/post! #(t/error-message (str "pair: " (name backend) " split: " (str/trim (str err out)))))
                   (done false)))))))))
 
 (defn- release!
@@ -141,19 +161,26 @@
 
 (defn want-rows!
   "Ask for a bottom pane ROWS high (its mode line and the command line
-  included): brygga reads the label and segel sizes the window."
+  included): brygga or kaj tells segel to size the window."
   [rows]
-  (let [{:keys [block] :as st} @state]
+  (let [{:keys [block backend] :as st} @state]
     (when (and block (not= rows (:rows st)))
       (swap! state assoc :rows rows)
-      (future (apply rex! (in-session ["block" "rename" block (label rows (rex-block))]))))))
+      (if (= :kaj backend)
+        (future (kaj! "pair.rows" block (str rows)))
+        (future (apply rex! (in-session ["block" "rename" block (label rows (rex-block))])))))))
 
 (defn- focus-pane!
-  "Ask Rex to focus terminal T's pane: 0 this Tern's, 1 the pair's."
+  "Ask Rex or Kaj to focus terminal T's pane: 0 this Tern's, 1 the pair's."
   [t]
-  (when-let [b (if (zero? t) (rex-block) (:block @state))]
-    (swap! state assoc :focused t)
-    (future (apply rex! (in-session ["block" "focus" b])))))
+  (let [{:keys [block backend]} @state]
+    (if (= :kaj backend)
+      (when-let [p (if (zero? t) (kaj-pane) block)]
+        (swap! state assoc :focused t)
+        (future (kaj! "pair.focus" p)))
+      (when-let [b (if (zero? t) (rex-block) block)]
+        (swap! state assoc :focused t)
+        (future (apply rex! (in-session ["block" "focus" b])))))))
 
 (defn- first-window-on
   "A window on terminal T of the screen cut at row SPLIT."
