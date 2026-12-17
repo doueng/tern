@@ -1,12 +1,13 @@
-//! Search: Vim patterns translated to PCRE2 (the copy snabb links in),
+//! Search: Vim patterns translated to snabb's pure-Zig regex engine,
 //! matched a line at a time, so a match never spans lines. 'ignorecase'
 //! and 'smartcase' as Vim, and \c or \C in the pattern override them.
 const std = @import("std");
 const text = @import("../core/text.zig");
 const Buffer = @import("../core/buffer.zig").Buffer;
-pub const c = @import("pcre2_c");
+const engine = @import("regex_engine");
 
 const gpa = std.heap.page_allocator;
+const reg_alloc = std.heap.smp_allocator;
 
 /// Vim's magic syntax to PCRE2's: \( \) \| \+ \= \? \{ group and
 /// repeat, \< \> are word edges, ~ is literal, and ( ) | + ? { are
@@ -87,29 +88,26 @@ const kw_start = "(?<!" ++ kw ++ ")(?=" ++ kw ++ ")";
 const kw_end = "(?<=" ++ kw ++ ")(?!" ++ kw ++ ")";
 
 pub const Regex = struct {
-    code: *c.pcre2_code_8,
-    md: *c.pcre2_match_data_8,
+    prog: engine.Compiled,
+    ov: []usize,
 
     pub fn deinit(r: *Regex) void {
-        c.pcre2_match_data_free_8(r.md);
-        c.pcre2_code_free_8(r.code);
+        reg_alloc.free(r.ov);
+        r.prog.deinit(reg_alloc);
     }
 
     /// The first match in s at or after from: start and end.
     pub fn find(r: *const Regex, s: []const u8, from: usize) ?[2]usize {
         if (from > s.len) return null;
-        const rc = c.pcre2_match_8(r.code, s.ptr, s.len, from, 0, r.md, null);
-        if (rc < 0) return null;
-        const ov = c.pcre2_get_ovector_pointer_8(r.md);
-        return .{ ov[0], ov[1] };
+        const ok = r.prog.match(s, from, .find, r.ov, 2_000_000) catch return null;
+        if (!ok) return null;
+        return .{ r.ov[0], r.ov[1] };
     }
 
     pub fn group(r: *const Regex, g: usize) ?[2]usize {
-        const n = c.pcre2_get_ovector_count_8(r.md);
-        if (g >= n) return null;
-        const ov = c.pcre2_get_ovector_pointer_8(r.md);
-        if (ov[2 * g] == std.math.maxInt(usize)) return null;
-        return .{ ov[2 * g], ov[2 * g + 1] };
+        if (g > r.prog.groupCount()) return null;
+        if (r.ov[2 * g] == engine.unset) return null;
+        return .{ r.ov[2 * g], r.ov[2 * g + 1] };
     }
 };
 
@@ -126,15 +124,14 @@ pub fn compile(pattern: []const u8, ignorecase: bool, smartcase: bool) !Regex {
         };
     }
     if (forced) |f| icase = f;
-    var errcode: c_int = 0;
-    var erroff: usize = 0;
-    const opts: u32 = c.PCRE2_UTF | c.PCRE2_MATCH_INVALID_UTF | (if (icase) c.PCRE2_CASELESS else 0);
-    const code = c.pcre2_compile_8(out.items.ptr, out.items.len, opts, &errcode, &erroff, null) orelse return error.BadPattern;
-    // PCRE2's JIT has its own NEON scan for a pattern's first bytes (snabb's
-    // regex.zig JITs every pattern); without it pcre2_match interprets.
-    _ = c.pcre2_jit_compile_8(code, c.PCRE2_JIT_COMPLETE);
-    const md = c.pcre2_match_data_create_from_pattern_8(code, null) orelse return error.OutOfMemory;
-    return .{ .code = code, .md = md };
+    var prog = engine.Compiled.compile(reg_alloc, out.items, .{ .case_insensitive = icase }, 64, null) catch |e| switch (e) {
+        error.PatternSyntax => return error.BadPattern,
+        error.OutOfMemory => return error.OutOfMemory,
+    };
+    errdefer prog.deinit(reg_alloc);
+    const ov = try reg_alloc.alloc(usize, 2 * (@as(usize, prog.groupCount()) + 1));
+    @memset(ov, engine.unset);
+    return .{ .prog = prog, .ov = ov };
 }
 
 /// Reads line into buf (grown as needed): the line's text without its

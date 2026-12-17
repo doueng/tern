@@ -1,6 +1,8 @@
-//! Live native hot-swap host runtime for Tern (Stage 1).
+//! Live native hot-swap host runtime for Tern (Stage 1), pure Zig (zero C/libc).
 //! Static .bss `hot_slots` keeps `--dump-image` addresses invariant across swaps.
 const std = @import("std");
+const builtin = @import("builtin");
+const linux = std.os.linux;
 const mk = @import("vim/motion_kernel_malm.zig");
 
 pub const MalmModuleHeader = mk.MalmModuleHeader;
@@ -24,18 +26,262 @@ pub const SwapError = error{
     VTableSizeMismatch,
 };
 
-extern fn malm_hot_guard_call(
+// ---------------------------------------------------------------- Pure-Zig signal-safe guard
+
+const JmpBuf = switch (builtin.cpu.arch) {
+    .aarch64 => [22]u64, // x19..x28 (10), fp, lr, sp, d8..d15 (8) = 21 + pad
+    .x86_64 => [8]u64, // rbx, rbp, r12..r15, rsp, rip
+    else => @compileError("unsupported arch for hotswap guard"),
+};
+
+threadlocal var tls_jmp: JmpBuf = @splat(0);
+threadlocal var tls_active: bool = false;
+threadlocal var tls_err_buf: ?[*]u8 = null;
+threadlocal var tls_err_cap: usize = 0;
+
+fn saveCtxImpl() callconv(.naked) void {
+    switch (builtin.cpu.arch) {
+        .aarch64 => asm volatile (
+            \\stp x19, x20, [x0, #0]
+            \\stp x21, x22, [x0, #16]
+            \\stp x23, x24, [x0, #32]
+            \\stp x25, x26, [x0, #48]
+            \\stp x27, x28, [x0, #64]
+            \\stp x29, x30, [x0, #80]
+            \\mov x1, sp
+            \\str x1, [x0, #96]
+            \\stp d8,  d9,  [x0, #104]
+            \\stp d10, d11, [x0, #120]
+            \\stp d12, d13, [x0, #136]
+            \\stp d14, d15, [x0, #152]
+            \\mov w0, #0
+            \\ret
+        ),
+        .x86_64 => asm volatile (
+            \\movq %%rbx, 0(%%rdi)
+            \\movq %%rbp, 8(%%rdi)
+            \\movq %%r12, 16(%%rdi)
+            \\movq %%r13, 24(%%rdi)
+            \\movq %%r14, 32(%%rdi)
+            \\movq %%r15, 40(%%rdi)
+            \\leaq 8(%%rsp), %%rax
+            \\movq %%rax, 48(%%rdi)
+            \\movq (%%rsp), %%rax
+            \\movq %%rax, 56(%%rdi)
+            \\xorl %%eax, %%eax
+            \\ret
+        ),
+        else => unreachable,
+    }
+}
+
+fn restoreCtxImpl() callconv(.naked) void {
+    switch (builtin.cpu.arch) {
+        .aarch64 => asm volatile (
+            \\ldp x19, x20, [x0, #0]
+            \\ldp x21, x22, [x0, #16]
+            \\ldp x23, x24, [x0, #32]
+            \\ldp x25, x26, [x0, #48]
+            \\ldp x27, x28, [x0, #64]
+            \\ldp x29, x30, [x0, #80]
+            \\ldr x2, [x0, #96]
+            \\mov sp, x2
+            \\ldp d8,  d9,  [x0, #104]
+            \\ldp d10, d11, [x0, #120]
+            \\ldp d12, d13, [x0, #136]
+            \\ldp d14, d15, [x0, #152]
+            \\cmp w1, #0
+            \\csinc w0, w1, wzr, ne
+            \\ret
+        ),
+        .x86_64 => asm volatile (
+            \\movq 0(%%rdi), %%rbx
+            \\movq 8(%%rdi), %%rbp
+            \\movq 16(%%rdi), %%r12
+            \\movq 24(%%rdi), %%r13
+            \\movq 32(%%rdi), %%r14
+            \\movq 40(%%rdi), %%r15
+            \\movq 48(%%rdi), %%rsp
+            \\movl %%esi, %%eax
+            \\testl %%eax, %%eax
+            \\jnz 1f
+            \\movl $1, %%eax
+            \\1:
+            \\jmpq *56(%%rdi)
+        ),
+        else => unreachable,
+    }
+}
+
+inline fn saveCtx(buf: *JmpBuf) c_int {
+    const f: *const fn (*JmpBuf) callconv(.c) c_int = @ptrCast(&saveCtxImpl);
+    return f(buf);
+}
+
+inline fn restoreCtx(buf: *const JmpBuf, val: c_int) noreturn {
+    const f: *const fn (*const JmpBuf, c_int) callconv(.c) noreturn = @ptrCast(&restoreCtxImpl);
+    f(buf, val);
+}
+
+fn copyErrMsg(msg: []const u8) void {
+    const buf = tls_err_buf orelse return;
+    const cap = tls_err_cap;
+    if (cap == 0) return;
+    const n = @min(msg.len, cap - 1);
+    if (n > 0) @memcpy(buf[0..n], msg[0..n]);
+    buf[n] = 0;
+}
+
+fn hotSignalHandler(sig_in: linux.SIG) callconv(.c) void {
+    const sig: c_int = @intCast(@backingInt(sig_in));
+    if (!tls_active) {
+        const dfl = linux.Sigaction{
+            .handler = .{ .handler = linux.SIG.DFL },
+            .mask = linux.sigemptyset(),
+            .flags = 0,
+        };
+        _ = linux.sigaction(sig_in, &dfl, null);
+        _ = linux.kill(linux.getpid(), sig_in);
+        return;
+    }
+    const name: []const u8 = switch (sig_in) {
+        .SEGV => "SIGSEGV",
+        .BUS => "SIGBUS",
+        .ILL => "SIGILL",
+        .TRAP => "SIGTRAP",
+        else => "signal",
+    };
+    copyErrMsg(name);
+    tls_active = false;
+    // Unblock the signal before unwinding so future faults are still caught.
+    var set = linux.sigemptyset();
+    linux.sigaddset(&set, sig_in);
+    _ = linux.sigprocmask(linux.SIG.UNBLOCK, &set, null);
+    restoreCtx(&tls_jmp, if (sig != 0) sig else 1);
+}
+
+pub fn malm_host_trap_unwind(msg: [*]const u8, len: usize) callconv(.c) noreturn {
+    if (tls_active) {
+        copyErrMsg(msg[0..len]);
+        tls_active = false;
+        restoreCtx(&tls_jmp, 255);
+    }
+    @trap();
+}
+
+/// Separate noinline helper so `saveCtx`'s dual-return does not clobber
+/// locals in `hotGuardCall` across optimization levels.
+noinline fn runGuardedInner(
+    func: *const fn (*anyopaque) callconv(.c) void,
+    ctx: *anyopaque,
+) c_int {
+    // Volatile prevents LLVM from sinking or caching across saveCtx.
+    var fn_v: *const fn (*anyopaque) callconv(.c) void = func;
+    var ctx_v: *anyopaque = ctx;
+    const fn_ptr: *volatile *const fn (*anyopaque) callconv(.c) void = &fn_v;
+    const ctx_ptr: *volatile *anyopaque = &ctx_v;
+
+    const code = saveCtx(&tls_jmp);
+    if (code == 0) {
+        tls_active = true;
+        fn_ptr.*(ctx_ptr.*);
+        tls_active = false;
+    }
+    return code;
+}
+
+pub fn hotGuardCall(
     func: *const fn (*anyopaque) callconv(.c) void,
     ctx: *anyopaque,
     err_buf: [*]u8,
     err_cap: usize,
-) callconv(.c) c_int;
+) c_int {
+    const sa = linux.Sigaction{
+        .handler = .{ .handler = hotSignalHandler },
+        .mask = linux.sigemptyset(),
+        .flags = linux.SA.NODEFER,
+    };
+    var old_segv: linux.Sigaction = undefined;
+    var old_bus: linux.Sigaction = undefined;
+    var old_ill: linux.Sigaction = undefined;
+    var old_trap: linux.Sigaction = undefined;
 
-extern fn malm_host_trap_unwind(msg: [*]const u8, len: usize) callconv(.c) noreturn;
-extern fn malm_dlopen(path: [*:0]const u8) callconv(.c) ?*anyopaque;
-extern fn malm_dlsym(handle: *anyopaque, sym: [*:0]const u8) callconv(.c) ?*anyopaque;
-extern fn malm_dlclose(handle: *anyopaque) callconv(.c) c_int;
-extern fn malm_so_is_mapped(path: [*:0]const u8) callconv(.c) c_int;
+    _ = linux.sigaction(.SEGV, &sa, &old_segv);
+    _ = linux.sigaction(.BUS, &sa, &old_bus);
+    _ = linux.sigaction(.ILL, &sa, &old_ill);
+    _ = linux.sigaction(.TRAP, &sa, &old_trap);
+
+    tls_err_buf = err_buf;
+    tls_err_cap = err_cap;
+    if (err_cap > 0) err_buf[0] = 0;
+
+    const code = runGuardedInner(func, ctx);
+
+    tls_active = false;
+    tls_err_buf = null;
+    tls_err_cap = 0;
+    _ = linux.sigaction(.SEGV, &old_segv, null);
+    _ = linux.sigaction(.BUS, &old_bus, null);
+    _ = linux.sigaction(.ILL, &old_ill, null);
+    _ = linux.sigaction(.TRAP, &old_trap, null);
+    return code;
+}
+
+/// Scans `/proc/self/maps` in pure Zig to check whether `path` is still mapped.
+/// Returns 1 if mapped, 0 if not mapped, -1 on open/read error.
+pub fn soIsMapped(path: []const u8) c_int {
+    if (path.len == 0) return 0;
+    const fd_rc = linux.open("/proc/self/maps", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+    if (linux.errno(fd_rc) != .SUCCESS) return -1;
+    const fd: i32 = @intCast(fd_rc);
+    defer _ = linux.close(fd);
+
+    var buf: [4096]u8 = undefined;
+    var carry: usize = 0;
+    while (true) {
+        const n_rc = linux.read(fd, buf[carry..].ptr, buf.len - carry);
+        switch (linux.errno(n_rc)) {
+            .SUCCESS => {
+                if (n_rc == 0) {
+                    if (carry > 0 and std.mem.indexOf(u8, buf[0..carry], path) != null) return 1;
+                    return 0;
+                }
+                const total = carry + n_rc;
+                const chunk = buf[0..total];
+                if (std.mem.indexOf(u8, chunk, path) != null) return 1;
+                // Keep tail after last newline (or up to path.len) for cross-chunk matches.
+                if (std.mem.lastIndexOfScalar(u8, chunk, '\n')) |nl| {
+                    const rem = total - (nl + 1);
+                    @memmove(buf[0..rem], chunk[nl + 1 .. total]);
+                    carry = rem;
+                } else {
+                    const keep = @min(total, path.len);
+                    @memmove(buf[0..keep], chunk[total - keep .. total]);
+                    carry = keep;
+                }
+            },
+            .INTR => continue,
+            else => return -1,
+        }
+    }
+}
+
+fn dlOpen(path: [*:0]const u8) ?*anyopaque {
+    _ = path;
+    // Static libc-free binary cannot dlopen shared objects.
+    return null;
+}
+
+fn dlSym(handle: *anyopaque, sym: [*:0]const u8) ?*anyopaque {
+    _ = handle;
+    _ = sym;
+    return null;
+}
+
+fn dlClose(handle: *anyopaque) c_int {
+    _ = handle;
+    return 0;
+}
 
 const EntryFn = *const fn () callconv(.c) *const MalmModuleHeader;
 const TrapCb = *const fn ([*]const u8, usize) callconv(.c) noreturn;
@@ -125,10 +371,11 @@ fn copyPath(dst: *[256]u8, src: []const u8) void {
 pub fn tickFence() void {
     for (&hot_slots) |*slot| {
         if (slot.retiring_handle) |h| {
-            _ = malm_dlclose(h);
+            _ = dlClose(h);
             slot.retiring_handle = null;
             if (slot.retiring_path[0] != 0) {
-                if (malm_so_is_mapped(@ptrCast(&slot.retiring_path)) > 0) slot.unmap_failures += 1;
+                const p = std.mem.sliceTo(&slot.retiring_path, 0);
+                if (soIsMapped(p) > 0) slot.unmap_failures += 1;
                 @memset(&slot.retiring_path, 0);
             }
         }
@@ -146,10 +393,10 @@ pub fn loadSlot(slot_id: usize, so_path: []const u8) SwapError!u64 {
     if (so_path.len >= path_z.len) return error.DlOpenFailed;
     @memcpy(path_z[0..so_path.len], so_path);
 
-    const handle = malm_dlopen(@ptrCast(&path_z)) orelse return error.DlOpenFailed;
-    errdefer _ = malm_dlclose(handle);
+    const handle = dlOpen(@ptrCast(&path_z)) orelse return error.DlOpenFailed;
+    errdefer _ = dlClose(handle);
 
-    const entry_raw = malm_dlsym(handle, "malm_hotswap_entry_v1") orelse return error.MissingEntrySymbol;
+    const entry_raw = dlSym(handle, "malm_hotswap_entry_v1") orelse return error.MissingEntrySymbol;
     const entry_fn: EntryFn = @ptrCast(@alignCast(entry_raw));
     const hdr = entry_fn();
 
@@ -158,7 +405,7 @@ pub fn loadSlot(slot_id: usize, so_path: []const u8) SwapError!u64 {
     if (hdr.schema_hash != slot.expected_schema_hash) return error.SchemaHashMismatch;
     if (hdr.vtable_size != slot.vtable_size) return error.VTableSizeMismatch;
 
-    if (malm_dlsym(handle, "malm_hotswap_set_trap_v1")) |set_raw| {
+    if (dlSym(handle, "malm_hotswap_set_trap_v1")) |set_raw| {
         const set_fn: SetTrapFn = @ptrCast(@alignCast(set_raw));
         set_fn(&malm_host_trap_unwind);
     }
@@ -208,7 +455,7 @@ pub fn clampScrollGuarded(st: *ScrollState) bool {
         }
     };
     var err_buf: [128]u8 = @splat(0);
-    const code = malm_hot_guard_call(&Tramp.run, @ptrCast(&ctx), &err_buf, err_buf.len);
+    const code = hotGuardCall(&Tramp.run, @ptrCast(&ctx), &err_buf, err_buf.len);
     if (code == 0) return true;
     const msg = std.mem.sliceTo(&err_buf, 0);
     rollbackSlot(slot_motion_kernel, if (msg.len > 0) msg else "trap");
@@ -220,6 +467,7 @@ pub fn clampScrollGuarded(st: *ScrollState) bool {
 
 test "tern hotswap HotSlot clampScrollGuarded and panic rollback" {
     initDefaults();
+    hot_slots[slot_motion_kernel].rollback_count = 0;
     var s = ScrollState{ .top = 0, .cursor = 23, .lines = 100, .height = 24, .margin = 3 };
     try std.testing.expect(clampScrollGuarded(&s));
     try std.testing.expectEqual(@as(u32, 3), s.top);
@@ -245,4 +493,28 @@ test "tern hotswap HotSlot clampScrollGuarded and panic rollback" {
     try std.testing.expectEqual(@as(u32, 3), s2.top);
     try std.testing.expectEqual(@as(u32, 1), hot_slots[slot_motion_kernel].rollback_count);
     try std.testing.expectEqualStrings("tern planted trap", hot_slots[slot_motion_kernel].lastFaultSlice());
+
+    // Plant a faulting vtable that raises SIGTRAP and verify pure-Zig signal rollback!
+    const sig_vt = MotionKernelVTable{
+        .classify_byte = mk.MotionKernelVTable_default.classify_byte,
+        .soft_wrap_rows = mk.MotionKernelVTable_default.soft_wrap_rows,
+        .clamp_scroll = struct {
+            fn f(st: *ScrollState) callconv(.c) void {
+                st.top = 777;
+                _ = linux.kill(linux.getpid(), .TRAP);
+            }
+        }.f,
+    };
+    hot_slots[slot_motion_kernel].prev_vtable = @ptrCast(&mk.MotionKernelVTable_default);
+    hot_slots[slot_motion_kernel].active_vtable = @ptrCast(&sig_vt);
+    hot_slots[slot_motion_kernel].active_seq = 10;
+
+    var s3 = ScrollState{ .top = 0, .cursor = 23, .lines = 100, .height = 24, .margin = 3 };
+    try std.testing.expect(!clampScrollGuarded(&s3));
+    try std.testing.expectEqual(@as(u32, 3), s3.top);
+    try std.testing.expectEqual(@as(u32, 2), hot_slots[slot_motion_kernel].rollback_count);
+    try std.testing.expectEqualStrings("SIGTRAP", hot_slots[slot_motion_kernel].lastFaultSlice());
+
+    // Verify /proc/self/maps scanner works cleanly
+    try std.testing.expectEqual(@as(c_int, 0), soIsMapped("/nonexistent/tern/hot/module.so"));
 }

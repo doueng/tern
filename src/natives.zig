@@ -971,7 +971,7 @@ fn execBang(args: []Value) E!Value {
     in_terminal = false;
     // CLOSE_RANGE_CLOEXEC (4): mark, not close, so a failed exec loses nothing.
     _ = std.os.linux.syscall3(.close_range, 3, std.math.maxInt(u32), 4);
-    const err = sys.execveZ(path_z, argv, @ptrCast(std.c.environ));
+    const err = sys.execveZ(path_z, argv, sys.environZ());
     if (was) {
         term.enter() catch {};
         in_terminal = true;
