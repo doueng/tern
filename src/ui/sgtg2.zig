@@ -13,6 +13,7 @@ const linux = std.os.linux;
 const sys = @import("sys");
 const proto = @import("sgtg2");
 const draw = @import("draw.zig");
+const keys = @import("../keys.zig");
 
 pub const Backend = struct {
     active: bool = false,
@@ -31,6 +32,8 @@ pub const Backend = struct {
     scroll_y_px: f32 = 0,
     prose_mode: bool = false,
     req_seq: u64 = 1,
+    /// Whole lines of InputRing scroll not yet handed out as keys (nextKey).
+    scroll_lines: i32 = 0,
 
     pub fn probe(self: *Backend) bool {
         if (self.probed) return self.active;
@@ -132,14 +135,24 @@ pub const Backend = struct {
         return true;
     }
 
+    /// Tells the host the surface is gone, then closes everything. Under kaj
+    /// the parent shell still holds KAJ_NATIVE_FD, so closing our copy is no
+    /// EOF: without detach_surface the pane stays native_sgtg2 rather than
+    /// going back to pty_vt. Standalone, segel drops the surface on the same
+    /// message (kaj rewrites surface_id to its pane, segel takes ours as is).
+    /// probed stays set, so nothing drawn afterwards attaches again.
     pub fn deinit(self: *Backend) void {
+        if (self.active and self.ctrl_fd >= 0) {
+            const payload: proto.DetachSurfacePayload = .{ .surface_id = self.surface_id };
+            proto.sendMsgWithFds(self.ctrl_fd, .{ .opcode = @intFromEnum(proto.KajOp.detach_surface), .req_id = self.req_seq }, std.mem.asBytes(&payload), &.{}) catch {};
+        }
         if (self.input_ring) |r| proto.munmapInputRing(r);
         if (self.slab) |s| proto.munmapSlab(s);
         if (self.slab_fd >= 0) _ = linux.close(self.slab_fd);
         if (self.wake_fd >= 0) _ = linux.close(self.wake_fd);
         if (self.input_fd >= 0) _ = linux.close(self.input_fd);
         if (self.ctrl_fd >= 0) _ = linux.close(self.ctrl_fd);
-        self.* = .{};
+        self.* = .{ .probed = true };
     }
 
     pub fn isActive(self: *Backend) bool {
@@ -212,6 +225,32 @@ pub const Backend = struct {
         return ring.pop();
     }
 
+    /// The next Tern key from the InputRing, or null when it is empty: a key
+    /// press or repeat as keyOf reads it, a scroll as one C-e (down) or C-y
+    /// (up) per whole line. Releases, pointer motion and buttons, focus and
+    /// resize are drained and give no key.
+    pub fn nextKey(self: *Backend) ?keys.Key {
+        while (true) {
+            if (self.scroll_lines > 0) {
+                self.scroll_lines -= 1;
+                return keys.ctrlKey('e');
+            }
+            if (self.scroll_lines < 0) {
+                self.scroll_lines += 1;
+                return keys.ctrlKey('y');
+            }
+            const ev = self.pollInput() orelse return null;
+            switch (ev.kind) {
+                @intFromEnum(proto.InputKind.key) => if (keyOf(ev)) |k| return k,
+                @intFromEnum(proto.InputKind.pointer_scroll) => {
+                    // A flung touchpad must not queue minutes of scrolling.
+                    self.scroll_lines = std.math.clamp(self.applyScrollDelta(ev.dy_px), -scroll_lines_max, scroll_lines_max);
+                },
+                else => {},
+            }
+        }
+    }
+
     /// Translate Tern's 128-bit Cell grid directly into an SGTG v2 FrameSlot (zero ANSI escapes).
     pub fn publishGrid(
         self: *Backend,
@@ -234,6 +273,60 @@ pub const Backend = struct {
 };
 
 pub var global: Backend = .{};
+
+const scroll_lines_max: i32 = 200;
+
+/// A key InputEvent as the Tern key a terminal would have sent for it:
+/// text from utf8 (else the keysym, which the host has already shifted),
+/// Ctrl+letter as C-<lower>, Alt as M-. Null for releases and keysyms with
+/// no key (modifiers alone). Mods: bit0 shift, bit1 ctrl, bit2 alt.
+pub fn keyOf(ev: proto.InputEvent) ?keys.Key {
+    if (ev.kind != @intFromEnum(proto.InputKind.key) or ev.state == 0) return null;
+    var m: keys.Key = 0;
+    if (ev.mods & 2 != 0) m |= keys.ctrl;
+    if (ev.mods & 4 != 0) m |= keys.alt;
+    const sym = ev.keysym;
+    const special: ?keys.Key = switch (sym) {
+        0xff1b => keys.esc,
+        0xff0d, 0xff8d => keys.enter,
+        0xff09 => keys.tab,
+        0xfe20 => keys.tab | keys.shift,
+        0xff08 => keys.backspace,
+        0xffff => keys.delete,
+        0xff51 => keys.left,
+        0xff52 => keys.up,
+        0xff53 => keys.right,
+        0xff54 => keys.down,
+        0xff50 => keys.home,
+        0xff57 => keys.end,
+        0xff55 => keys.page_up,
+        0xff56 => keys.page_down,
+        0xff63 => keys.insert,
+        0xffbe...0xffc9 => keys.f1 + (sym - 0xffbe),
+        else => null,
+    };
+    if (special) |k| return k | m | (if (ev.mods & 1 != 0) keys.shift else 0);
+    const cp: u32 = blk: {
+        if (ev.utf8_len > 0) {
+            const s = ev.utf8[0..@min(ev.utf8_len, ev.utf8.len)];
+            const n = std.unicode.utf8ByteSequenceLength(s[0]) catch return null;
+            if (n > s.len) return null;
+            break :blk std.unicode.utf8Decode(s[0..n]) catch return null;
+        }
+        break :blk switch (sym) {
+            0x20...0x7e, 0xa0...0xff => sym,
+            0x0100_0020...0x0110_ffff => sym - 0x0100_0000,
+            else => return null,
+        };
+    };
+    if (cp < 0x20 or cp == 0x7f) return null;
+    if (m & keys.ctrl != 0 and cp < 0x80) {
+        // A terminal sends Ctrl+A and Ctrl+a as the same byte: C-a.
+        const lower: u8 = std.ascii.toLower(@intCast(cp));
+        return keys.ctrlKey(lower) | (m & keys.alt);
+    }
+    return cp | m;
+}
 
 pub fn rgbToRgba(rgb: draw.Rgb, alpha: u8) u32 {
     const r: u32 = (rgb >> 16) & 0xFF;
@@ -510,4 +603,82 @@ test "property: translateGridToSlot respects draw.rows_max/cols_max and proto sl
             try std.testing.expect(slot.meta.image_count <= proto.MAX_IMAGES);
         }
     }
+}
+
+test "deinit sends detach_surface for its surface, then closes the socket" {
+    // Under kaj (native_bind) and standalone (attach_surface) alike.
+    for ([_]bool{ true, false }) |via_kaj| {
+        var sv: [2]i32 = undefined;
+        try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &sv));
+        const peer = sv[1];
+        defer _ = linux.close(peer);
+        var b: Backend = .{};
+        try std.testing.expect(b.attachSocket(sv[0], via_kaj));
+        const sid = b.surface_id;
+
+        var buf: [256]u8 = undefined;
+        var fds: [proto.MAX_CTRL_FDS]i32 = @splat(-1);
+        const bind = try proto.recvMsgWithFds(peer, &buf, &fds);
+        for (fds[0..bind.fd_count]) |fd| _ = linux.close(fd);
+        const want_op: proto.KajOp = if (via_kaj) .native_bind else .attach_surface;
+        try std.testing.expectEqual(@intFromEnum(want_op), bind.hdr.opcode);
+
+        b.deinit();
+        try std.testing.expect(!b.active);
+        try std.testing.expect(b.probed);
+
+        const det = try proto.recvMsgWithFds(peer, &buf, &fds);
+        try std.testing.expectEqual(@intFromEnum(proto.KajOp.detach_surface), det.hdr.opcode);
+        try std.testing.expectEqual(@as(usize, 0), det.fd_count);
+        try std.testing.expectEqual(@as(usize, @sizeOf(proto.DetachSurfacePayload)), det.payload_len);
+        var payload: proto.DetachSurfacePayload = undefined;
+        @memcpy(std.mem.asBytes(&payload), buf[0..det.payload_len]);
+        try std.testing.expectEqual(sid, payload.surface_id);
+        // Our end is closed: the next read is EOF, not another message.
+        try std.testing.expectError(error.Eof, proto.recvMsgWithFds(peer, &buf, &fds));
+
+        // A second deinit (an exit path after exec! failed) sends nothing.
+        b.deinit();
+    }
+}
+
+test "nextKey drains the InputRing into Tern keys: text, specials, Ctrl/Alt, scroll lines" {
+    const ring = try std.testing.allocator.create(proto.InputRing);
+    defer std.testing.allocator.destroy(ring);
+    ring.* = .{};
+    var b: Backend = .{ .active = true, .input_ring = ring, .cell_h = 20 };
+    const key = @intFromEnum(proto.InputKind.key);
+    var e_utf8: proto.InputEvent = .{ .kind = key, .state = 1, .keysym = 0xe9, .utf8_len = 2 };
+    @memcpy(e_utf8.utf8[0..2], "é");
+    const evs = [_]proto.InputEvent{
+        .{ .kind = key, .state = 1, .keysym = ':' },
+        .{ .kind = key, .state = 0, .keysym = ':' }, // release: no key
+        .{ .kind = key, .state = 1, .keysym = 0xffe1 }, // Shift_L alone: no key
+        .{ .kind = key, .state = 2, .keysym = 'q' }, // repeat counts
+        .{ .kind = key, .state = 1, .keysym = '!' },
+        .{ .kind = key, .state = 1, .keysym = 0xff0d },
+        .{ .kind = key, .state = 1, .keysym = 0xff1b },
+        .{ .kind = key, .state = 1, .mods = 2, .keysym = 'C' },
+        .{ .kind = key, .state = 1, .mods = 4, .keysym = 'x' },
+        .{ .kind = key, .state = 1, .mods = 1, .keysym = 0xff52 },
+        .{ .kind = key, .state = 1, .keysym = 0xffc2 },
+        e_utf8,
+        .{ .kind = @intFromEnum(proto.InputKind.pointer_motion), .x_px = 5 },
+        .{ .kind = @intFromEnum(proto.InputKind.pointer_scroll), .dy_px = 50 }, // 2.5 lines down
+        .{ .kind = @intFromEnum(proto.InputKind.pointer_scroll), .dy_px = -30 }, // 0.5 + -1.5: 1 up
+        .{ .kind = @intFromEnum(proto.InputKind.pointer_scroll), .dy_px = 1e9 },
+    };
+    for (evs) |ev| try std.testing.expect(ring.push(ev));
+    const want = [_]keys.Key{
+        ':',                       'q',                   '!',                 keys.enter, keys.esc,
+        keys.ctrlKey('c'),         'x' | keys.alt,        keys.up | keys.shift, keys.f1 + 4, 0xe9,
+        keys.ctrlKey('e'),         keys.ctrlKey('e'),     keys.ctrlKey('y'),
+    };
+    for (want) |k| try std.testing.expectEqual(@as(?keys.Key, k), b.nextKey());
+    // A flung scroll is capped, then the ring is empty.
+    var n: usize = 0;
+    while (b.nextKey()) |k| : (n += 1) try std.testing.expectEqual(keys.ctrlKey('e'), k);
+    try std.testing.expectEqual(@as(usize, scroll_lines_max), n);
+    try std.testing.expectEqual(ring.head, ring.tail);
+    try std.testing.expectEqual(@as(?keys.Key, null), b.nextKey());
 }

@@ -95,6 +95,8 @@ fn pasteText(s: []const u8) void {
 
 /// What the loop parks on while it waits for a key: wake! unparks it.
 var loop_wait: u8 = 0;
+/// How often read-key looks at the SGTG v2 InputRing while it waits.
+const ring_poll_ms: i64 = 16;
 
 /// (read-key ms): the next key, or nil after ms (negative: wait) or a
 /// wake!. Waits by parking this fiber on stdin, so other fibers (LSP,
@@ -104,14 +106,30 @@ fn readKey(args: []Value) E!Value {
     const ms = try int(args[0], "read-key");
     if (term.resized.swap(false, .acq_rel)) return fixV(keys.resize);
     if (!term.pending()) {
-        const w = try api.fiber.park(@intFromPtr(&loop_wait), std.posix.STDIN_FILENO, std.posix.POLL.IN, ms);
-        if (term.resized.swap(false, .acq_rel)) return fixV(keys.resize);
-        // A pair's keys come in on its fiber (pair-input!), which reads them
-        // and wakes this. Woken, stdin may have nothing: reading it would
-        // block on a pipe, so only stdin's readiness reads it.
-        if (w == .unparked) {
-            if (!term.pending()) return .nil;
-        } else if (!term.fillFrom(0) and !term.pending()) return .nil;
+        if (sgtg2_backend.global.nextKey()) |k| return fixV(k);
+        // On an SGTG v2 surface keys also come through its InputRing, which
+        // has no descriptor to wait on: wait on stdin (kaj ctl input, the
+        // pane's PTY) in slices of ring_poll_ms and look at the ring between.
+        const native = sgtg2_backend.global.active;
+        const until: i64 = if (ms < 0) -1 else sys.milliTimestamp() + ms;
+        while (true) {
+            const left: i64 = if (until < 0) -1 else @max(until - sys.milliTimestamp(), 0);
+            const slice: i64 = if (!native) ms else if (left < 0) ring_poll_ms else @min(left, ring_poll_ms);
+            const w = try api.fiber.park(@intFromPtr(&loop_wait), std.posix.STDIN_FILENO, std.posix.POLL.IN, slice);
+            if (term.resized.swap(false, .acq_rel)) return fixV(keys.resize);
+            if (native and w == .timeout) {
+                if (sgtg2_backend.global.nextKey()) |k| return fixV(k);
+                if (left >= 0 and left <= ring_poll_ms) return .nil;
+                continue;
+            }
+            // A pair's keys come in on its fiber (pair-input!), which reads them
+            // and wakes this. Woken, stdin may have nothing: reading it would
+            // block on a pipe, so only stdin's readiness reads it.
+            if (w == .unparked) {
+                if (!term.pending()) return .nil;
+            } else if (!term.fillFrom(0) and !term.pending()) return .nil;
+            break;
+        }
     }
     const k = term.next();
     if (k == keys.none) return .nil;
@@ -931,6 +949,8 @@ fn leaveTerminal(args: []Value) E!Value {
     try arity(args, 0, "leave-terminal!");
     if (in_terminal) term.leave();
     in_terminal = false;
+    // Every clean exit comes here: give a kaj pane back its terminal.
+    sgtg2_backend.global.deinit();
     return .nil;
 }
 
@@ -969,6 +989,9 @@ fn execBang(args: []Value) E!Value {
     const was = in_terminal;
     if (in_terminal) term.leave();
     in_terminal = false;
+    // The new Tern cannot bind KAJ_NATIVE_FD again (closed on exec): detach
+    // so its pane draws the terminal it will write to.
+    sgtg2_backend.global.deinit();
     // CLOSE_RANGE_CLOEXEC (4): mark, not close, so a failed exec loses nothing.
     _ = std.os.linux.syscall3(.close_range, 3, std.math.maxInt(u32), 4);
     const err = sys.execveZ(path_z, argv, sys.environZ());
