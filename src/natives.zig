@@ -106,7 +106,7 @@ fn readKey(args: []Value) E!Value {
     const ms = try int(args[0], "read-key");
     if (term.resized.swap(false, .acq_rel)) return fixV(keys.resize);
     if (!term.pending()) {
-        if (sgtg2_backend.global.nextKey()) |k| return fixV(k);
+        if (sgtg2_backend.global.nextKey()) |k| return fixV(term.fromSurface(k));
         // On an SGTG v2 surface keys also come through its InputRing, which
         // has no descriptor to wait on: wait on stdin (kaj ctl input, the
         // pane's PTY) in slices of ring_poll_ms and look at the ring between.
@@ -118,7 +118,7 @@ fn readKey(args: []Value) E!Value {
             const w = try api.fiber.park(@intFromPtr(&loop_wait), std.posix.STDIN_FILENO, std.posix.POLL.IN, slice);
             if (term.resized.swap(false, .acq_rel)) return fixV(keys.resize);
             if (native and w == .timeout) {
-                if (sgtg2_backend.global.nextKey()) |k| return fixV(k);
+                if (sgtg2_backend.global.nextKey()) |k| return fixV(term.fromSurface(k));
                 if (left >= 0 and left <= ring_poll_ms) return .nil;
                 continue;
             }

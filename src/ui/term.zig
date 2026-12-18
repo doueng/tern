@@ -391,6 +391,15 @@ fn csi(b: []const u8) Key {
     return k | m;
 }
 
+/// Key K, which came from Tern's own SGTG v2 surface (its InputRing), not
+/// from a terminal's bytes: that surface is Tern's own pane, terminal 0, so
+/// src says so. Without this a pair's last key left src at 1, and keys
+/// typed in Tern's pane under Kaj counted as the pair's (T569).
+pub fn fromSurface(k: Key) Key {
+    src = 0;
+    return k;
+}
+
 /// The keys BYTES decode to, as next reads them from the terminal.
 fn decodeAll(bytes: []const u8, a: std.mem.Allocator) ![]Key {
     use(0);
@@ -400,6 +409,18 @@ fn decodeAll(bytes: []const u8, a: std.mem.Allocator) ![]Key {
     var ks: std.ArrayList(Key) = .empty;
     while (in_len > 0) try ks.append(a, next());
     return ks.toOwnedSlice(a);
+}
+
+test "a key from Tern's own surface after a key from the pair's terminal comes from terminal 0" {
+    use(1);
+    @memcpy(in_buf[0..1], "j");
+    in_len = 1;
+    in_lens[1] = 1;
+    try std.testing.expectEqual(@as(Key, 'j'), next());
+    try std.testing.expectEqual(@as(u1, 1), src);
+    try std.testing.expectEqual(@as(Key, 'k'), fromSurface('k'));
+    try std.testing.expectEqual(@as(u1, 0), src);
+    use(0);
 }
 
 test "Ctrl+j (LF) is C-j and Enter (CR) is RET; Ctrl+k and C-SPC as sent, also with bytes after them" {
