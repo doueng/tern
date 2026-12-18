@@ -91,6 +91,45 @@
                    {:path p :cursor (get cursors p 0)}))
      :current (some-> (:path cur) abs)}))
 
+(defonce ^:private facts-ring (atom nil))
+(defonce ^:private facts-ring-tried? (atom false))
+
+(defn- facts-fn [sym]
+  (when-let [ns-obj (find-ns 'snabb.facts)]
+    (ns-resolve ns-obj sym)))
+
+(defn- ensure-facts-ring! []
+  (when (and (find-ns 'snabb.facts) (not= "1" (System/getenv "VIRKE_FACTS_DISABLE")))
+    (or @facts-ring
+        (when-not @facts-ring-tried?
+          (reset! facts-ring-tried? true)
+          (try
+            (let [rh ((facts-fn 'ring-open) "tern" 6)]
+              (reset! facts-ring rh)
+              rh)
+            (catch Throwable _ nil))))))
+
+(defn- pane-entity-id []
+  (when-let [eid-fn (facts-fn 'entity-id)]
+    (eid-fn "tern/pane" (or (System/getenv "KAJ_PANE")
+                            (some-> (file) str)
+                            (str "pid-" (pid))))))
+
+(defn emit-facts-session!
+  "Emit tern session/cursor keyframe to virke.facts SPSC ring alongside resume/*.edn."
+  [s]
+  (when-let [rh (ensure-facts-ring!)]
+    (when-let [push! (facts-fn 'ring-push!)]
+      (when-let [eid (pane-entity-id)]
+        (try
+          (push! rh eid :tern/session s :keyframe)
+          (when-let [cur (:current s)]
+            (push! rh eid :tern/active-file cur :keyframe)
+            (when-let [c (some #(when (= cur (:path %)) (:cursor %)) (:files s))]
+              (push! rh eid :tern/cursor (long c) :keyframe)))
+          (push! rh eid :tern/cwd (System/getProperty "user.dir") :keyframe)
+          (catch Throwable _ nil))))))
+
 (defn save!
   "Writes the session when it changed since the last write."
   []
@@ -100,7 +139,20 @@
     (let [s (session)]
       (when (not= s (:saved @state))
         (write-private! f (pr-str s))
+        (emit-facts-session! s)
         (swap! state assoc :saved s)))))
+
+(defn resume-fact!
+  "Restore tern buffers/cursors from a virke.facts keyframe at T-NS (nil = latest)."
+  ([pane-key] (resume-fact! pane-key nil))
+  ([pane-key t-ns]
+   (when-let [open-f (facts-fn 'open)]
+     (let [h (open-f)]
+       (try
+         (let [eid ((facts-fn 'entity-id) "tern/pane" (str pane-key))
+               s ((facts-fn 'as-of) h eid :tern/session t-ns)]
+           (if (map? s) (open-session! s) 0))
+         (finally ((facts-fn 'close!) h)))))))
 
 (defn open-session!
   "Opens SESSION's files that still exist at their cursors, the current one
