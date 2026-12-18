@@ -26,9 +26,11 @@ pub const Backend = struct {
     input_ring: ?*proto.InputRing = null,
     writer: proto.SlabWriter = undefined,
     surface_id: u64 = 0,
+    sid_hi: u64 = 0x5445524E_00000000,
     cell_w: u16 = 12,
     cell_h: u16 = 24,
     base_font_px: u16 = 20,
+    asc: u16 = 19,
     scroll_y_px: f32 = 0,
     prose_mode: bool = false,
     req_seq: u64 = 1,
@@ -107,11 +109,12 @@ pub const Backend = struct {
         ring.* = .{};
 
         const pid: u64 = @intCast(@max(linux.getpid(), 1));
-        const sid: u64 = 0x5445524E_00000000 | pid;
+        const sid: u64 = self.sid_hi | pid;
         self.writer = proto.SlabWriter.init(slab, sid);
         slab.hdr.base_font_px = self.base_font_px;
         slab.hdr.cell_w = self.cell_w;
         slab.hdr.cell_h = self.cell_h;
+        slab.hdr.asc = self.asc;
 
         var payload: proto.AttachSurfacePayload = .{ .surface_id = sid, .wl_surface_id = 0, .flags = 1 };
         const tag = std.fmt.bufPrint(&payload.tag, "sgtg2-tern-{d}", .{pid}) catch "";
@@ -155,7 +158,29 @@ pub const Backend = struct {
         if (self.wake_fd >= 0) _ = linux.close(self.wake_fd);
         if (self.input_fd >= 0) _ = linux.close(self.input_fd);
         if (self.ctrl_fd >= 0) _ = linux.close(self.ctrl_fd);
-        self.* = .{ .probed = true };
+        const hi = self.sid_hi;
+        self.* = .{ .probed = true, .sid_hi = hi };
+    }
+
+    /// Match the host Kaj pane's physical cell size from TIOCGWINSZ so native
+    /// text matches adjacent VT panes (skal, jjui) pixel-for-pixel.
+    pub fn syncMetrics(self: *Backend, cw: u16, ch: u16) void {
+        if (cw < 6 or ch < 10) return;
+        if (self.cell_w == cw and self.cell_h == ch) return;
+        self.cell_w = cw;
+        self.cell_h = ch;
+        self.base_font_px = @intCast(@max((@as(u32, ch) * 74 + 50) / 100, 10));
+        self.asc = @intCast(@min(@max((@as(u32, ch) * 79 + 50) / 100, 8), ch -| 2));
+        if (self.slab) |s| {
+            s.hdr.cell_w = self.cell_w;
+            s.hdr.cell_h = self.cell_h;
+            s.hdr.base_font_px = self.base_font_px;
+            s.hdr.asc = self.asc;
+            s.hdr.ul_pos = @min(self.asc + @max(self.base_font_px / 10, 2), self.cell_h -| 1);
+            s.hdr.ul_th = @max(self.base_font_px / 14, 2);
+            s.hdr.st_pos = self.cell_h / 2;
+            s.hdr.st_th = @max(self.base_font_px / 14, 2);
+        }
     }
 
     pub fn isActive(self: *Backend) bool {
@@ -254,7 +279,28 @@ pub const Backend = struct {
         }
     }
 
-    /// Translate Tern's 128-bit Cell grid directly into an SGTG v2 FrameSlot (zero ANSI escapes).
+    /// Translate rows [row_offset .. row_offset + rows) of Tern's 128-bit Cell
+    /// grid directly into an SGTG v2 FrameSlot (zero ANSI escapes).
+    pub fn publishGridSlice(
+        self: *Backend,
+        grid: *const [draw.rows_max][draw.cols_max]draw.Cell,
+        prev: *[draw.rows_max][draw.cols_max]draw.Cell,
+        prev_valid: *bool,
+        row_offset: u16,
+        rows: u16,
+        cols: u16,
+        cy: u16,
+        cx: u16,
+        cursor_style: u8,
+        cursor_vis: bool,
+    ) void {
+        if (!self.active or self.slab == null) return;
+        const slot = self.writer.beginFrame();
+        translateGridSliceToSlot(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.prose_mode, self.glass);
+        _ = self.writer.commitFrame();
+        if (self.wake_fd >= 0) proto.signalWake(self.wake_fd);
+    }
+
     pub fn publishGrid(
         self: *Backend,
         grid: *const [draw.rows_max][draw.cols_max]draw.Cell,
@@ -267,15 +313,12 @@ pub const Backend = struct {
         cursor_style: u8,
         cursor_vis: bool,
     ) void {
-        if (!self.active or self.slab == null) return;
-        const slot = self.writer.beginFrame();
-        translateGridToSlot(slot, grid, prev, prev_valid, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.scroll_y_px, self.prose_mode, self.glass);
-        _ = self.writer.commitFrame();
-        if (self.wake_fd >= 0) proto.signalWake(self.wake_fd);
+        self.publishGridSlice(grid, prev, prev_valid, 0, rows, cols, cy, cx, cursor_style, cursor_vis);
     }
 };
 
 pub var global: Backend = .{};
+pub var pair: Backend = .{ .probed = true, .sid_hi = 0x54455250_00000000 };
 
 const scroll_lines_max: i32 = 200;
 
@@ -364,9 +407,37 @@ pub fn translateGridToSlot(
     prose_mode: bool,
     glass: bool,
 ) void {
+    const base_px: u16 = @intCast(@max((@as(u32, cell_h) * 80 + 50) / 100, 10));
+    const asc_px: u16 = @intCast(@min(@max((@as(u32, cell_h) * 79 + 50) / 100, 8), cell_h -| 1));
+    translateGridSliceToSlot(slot, grid, prev, prev_valid, 0, rows_in, cols_in, cy, cx, cursor_style, cursor_vis, cell_w, cell_h, base_px, asc_px, scroll_y_px, prose_mode, glass);
+}
+
+pub fn translateGridSliceToSlot(
+    slot: *proto.FrameSlot,
+    grid: *const [draw.rows_max][draw.cols_max]draw.Cell,
+    prev: *[draw.rows_max][draw.cols_max]draw.Cell,
+    prev_valid: *bool,
+    row_offset: u16,
+    rows_in: u16,
+    cols_in: u16,
+    cy: u16,
+    cx: u16,
+    cursor_style: u8,
+    cursor_vis: bool,
+    cell_w: u16,
+    cell_h: u16,
+    base_font_px: u16,
+    asc: u16,
+    scroll_y_px: f32,
+    prose_mode: bool,
+    glass: bool,
+) void {
+    _ = base_font_px;
+    _ = asc;
     const cw_f: f32 = @floatFromInt(@max(cell_w, 1));
     const ch_f: f32 = @floatFromInt(@max(cell_h, 1));
-    const max_r: u16 = @min(rows_in, @min(@as(u16, @intCast(proto.MAX_ROWS)), @as(u16, draw.rows_max)));
+    const avail_r: u16 = if (row_offset >= draw.rows_max) 0 else draw.rows_max - row_offset;
+    const max_r: u16 = @min(rows_in, @min(@as(u16, @intCast(proto.MAX_ROWS)), avail_r));
     const max_c: u16 = if (max_r == 0) 0 else @min(cols_in, @min(@as(u16, @intCast(proto.MAX_CELLS / max_r)), @as(u16, draw.cols_max)));
     const total_cells: u32 = @as(u32, max_r) * @as(u32, max_c);
 
@@ -392,19 +463,20 @@ pub fn translateGridToSlot(
     var img_n: u32 = 0;
 
     for (0..max_r) |r| {
-        const changed = !prev_valid.* or !std.mem.eql(u8, std.mem.sliceAsBytes(grid[r][0..max_c]), std.mem.sliceAsBytes(prev[r][0..max_c]));
+        const gr = @as(usize, row_offset) + r;
+        const changed = !prev_valid.* or !std.mem.eql(u8, std.mem.sliceAsBytes(grid[gr][0..max_c]), std.mem.sliceAsBytes(prev[gr][0..max_c]));
         if (changed) slot.meta.markRowDirty(r);
 
         // Detect Org heading rows for proportional prose rendering when prose_mode is enabled
         var emitted_prose = false;
-        if (prose_mode and max_c > 2 and grid[r][0].cp == '*' and (grid[r][1].cp == ' ' or grid[r][1].cp == '*')) {
+        if (prose_mode and max_c > 2 and grid[gr][0].cp == '*' and (grid[gr][1].cp == ' ' or grid[gr][1].cp == '*')) {
             if (span_n < proto.MAX_SPANS) {
                 const start_off = utf8_n;
                 var end_c: usize = max_c;
-                while (end_c > 0 and grid[r][end_c - 1].cp == ' ') end_c -= 1;
+                while (end_c > 0 and grid[gr][end_c - 1].cp == ' ') end_c -= 1;
                 for (0..end_c) |c| {
                     var ub: [4]u8 = undefined;
-                    const n = std.unicode.utf8Encode(grid[r][c].cp, &ub) catch continue;
+                    const n = std.unicode.utf8Encode(grid[gr][c].cp, &ub) catch continue;
                     if (utf8_n + n > proto.MAX_UTF8_BYTES) break;
                     @memcpy(slot.utf8_arena[utf8_n .. utf8_n + n], ub[0..n]);
                     utf8_n += n;
@@ -415,10 +487,10 @@ pub fn translateGridToSlot(
                         .y_px = @as(f32, @floatFromInt(r)) * ch_f + ch_f * 0.8,
                         .utf8_off = start_off,
                         .utf8_len = @intCast(utf8_n - start_off),
-                        .font_px = if (grid[r][1].cp == ' ') 26 else 22,
+                        .font_px = if (grid[gr][1].cp == ' ') 26 else 22,
                         .face_id = @intFromEnum(proto.FontFaceId.prose_bold),
                         .flags = proto.SPAN_APPLY_SCROLL,
-                        .fg_rgba = rgbToRgba(grid[r][0].fg, 255),
+                        .fg_rgba = rgbToRgba(grid[gr][0].fg, 255),
                     };
                     span_n += 1;
                     emitted_prose = true;
@@ -429,7 +501,7 @@ pub fn translateGridToSlot(
         const base = r * max_c;
         var c: usize = 0;
         while (c < max_c) : (c += 1) {
-            const cell = grid[r][c];
+            const cell = grid[gr][c];
             if (emitted_prose) {
                 slot.cells[base + c] = .{ .cp = ' ', .fg_rgba = slot.meta.fg_rgba, .bg_rgba = slot.meta.bg_rgba, .attrs = 0 };
                 continue;
@@ -437,9 +509,9 @@ pub fn translateGridToSlot(
             // Convert Kitty U+10EEEE image placeholder runs into direct GPU ImagePlacement
             if (cell.img_row == 1 and cell.img_col == 0 and cell.cp == draw.img_placeholder and img_n < proto.MAX_IMAGES) {
                 var run_cols: usize = 1;
-                while (c + run_cols < max_c and grid[r][c + run_cols].cp == draw.img_placeholder and grid[r][c + run_cols].img_row == 1) : (run_cols += 1) {}
+                while (c + run_cols < max_c and grid[gr][c + run_cols].cp == draw.img_placeholder and grid[gr][c + run_cols].img_row == 1) : (run_cols += 1) {}
                 var run_rows: usize = 1;
-                while (r + run_rows < max_r and grid[r + run_rows][c].cp == draw.img_placeholder and grid[r + run_rows][c].img_row == run_rows + 1) : (run_rows += 1) {}
+                while (r + run_rows < max_r and grid[gr + run_rows][c].cp == draw.img_placeholder and grid[gr + run_rows][c].img_row == run_rows + 1) : (run_rows += 1) {}
                 slot.images[img_n] = .{
                     .image_id = cell.fg, // Kitty encodes 24-bit image id in fg color
                     .layer = 1,
@@ -466,11 +538,12 @@ pub fn translateGridToSlot(
                 .attrs = attrs,
             };
         }
-        if (changed) @memcpy(prev[r][0..max_c], grid[r][0..max_c]);
+        if (changed) @memcpy(prev[gr][0..max_c], grid[gr][0..max_c]);
     }
     slot.meta.span_count = span_n;
     slot.meta.utf8_len = utf8_n;
     slot.meta.image_count = img_n;
+    slot.meta.rect_count = 0;
     prev_valid.* = true;
 }
 

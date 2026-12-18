@@ -107,10 +107,11 @@ fn readKey(args: []Value) E!Value {
     if (term.resized.swap(false, .acq_rel)) return fixV(keys.resize);
     if (!term.pending()) {
         if (sgtg2_backend.global.nextKey()) |k| return fixV(term.fromSurface(k));
+        if (sgtg2_backend.pair.nextKey()) |k| return fixV(term.fromSurfaceOf(1, k));
         // On an SGTG v2 surface keys also come through its InputRing, which
         // has no descriptor to wait on: wait on stdin (kaj ctl input, the
         // pane's PTY) in slices of ring_poll_ms and look at the ring between.
-        const native = sgtg2_backend.global.active;
+        const native = sgtg2_backend.global.active or sgtg2_backend.pair.active;
         const until: i64 = if (ms < 0) -1 else sys.milliTimestamp() + ms;
         while (true) {
             const left: i64 = if (until < 0) -1 else @max(until - sys.milliTimestamp(), 0);
@@ -119,6 +120,7 @@ fn readKey(args: []Value) E!Value {
             if (term.resized.swap(false, .acq_rel)) return fixV(keys.resize);
             if (native and w == .timeout) {
                 if (sgtg2_backend.global.nextKey()) |k| return fixV(term.fromSurface(k));
+                if (sgtg2_backend.pair.nextKey()) |k| return fixV(term.fromSurfaceOf(1, k));
                 if (left >= 0 and left <= ring_poll_ms) return .nil;
                 continue;
             }
@@ -512,10 +514,23 @@ fn pairAccept(args: []Value) E!Value {
     const l: std.posix.fd_t = @intCast(try int(args[0], "pair-accept!"));
     _ = try api.fiber.park(0, l, std.posix.POLL.IN, -1);
     const c = pair.accept(l) catch |e| return fail("pair-accept!: {s}", .{@errorName(e)});
-    if (in_terminal) term.attach(c.in, c.out) catch |e| {
-        _ = std.os.linux.close(c.conn);
-        return fail("pair-accept!: {s}", .{@errorName(e)});
-    };
+    if (in_terminal) {
+        if (c.native_fd) |nfd| {
+            if (sgtg2_backend.global.isActive()) {
+                sgtg2_backend.pair.deinit();
+                if (!sgtg2_backend.pair.attachSocket(nfd, true)) _ = std.os.linux.close(nfd);
+            } else {
+                _ = std.os.linux.close(nfd);
+            }
+        }
+        term.attach(c.in, c.out) catch |e| {
+            sgtg2_backend.pair.deinit();
+            _ = std.os.linux.close(c.conn);
+            return fail("pair-accept!: {s}", .{@errorName(e)});
+        };
+    } else if (c.native_fd) |nfd| {
+        _ = std.os.linux.close(nfd);
+    }
     draw.invalidate();
     _ = api.fiber.unpark(@intFromPtr(&loop_wait));
     return fixV(@intCast(c.conn));
@@ -553,6 +568,7 @@ fn pairConn(args: []Value) E!Value {
 /// connection fd (nil: none) closes, which ends its `tern --attach`.
 fn pairDetach(args: []Value) E!Value {
     try arity(args, 1, "pair-detach!");
+    sgtg2_backend.pair.deinit();
     term.detach();
     if (args[0].isFix()) _ = std.os.linux.close(@intCast(args[0].fix()));
     draw.invalidate();
@@ -949,7 +965,8 @@ fn leaveTerminal(args: []Value) E!Value {
     try arity(args, 0, "leave-terminal!");
     if (in_terminal) term.leave();
     in_terminal = false;
-    // Every clean exit comes here: give a kaj pane back its terminal.
+    // Every clean exit comes here: give kaj panes back their terminals.
+    sgtg2_backend.pair.deinit();
     sgtg2_backend.global.deinit();
     return .nil;
 }
@@ -990,7 +1007,8 @@ fn execBang(args: []Value) E!Value {
     if (in_terminal) term.leave();
     in_terminal = false;
     // The new Tern cannot bind KAJ_NATIVE_FD again (closed on exec): detach
-    // so its pane draws the terminal it will write to.
+    // so its panes draw the terminals they will write to.
+    sgtg2_backend.pair.deinit();
     sgtg2_backend.global.deinit();
     // CLOSE_RANGE_CLOEXEC (4): mark, not close, so a failed exec loses nothing.
     _ = std.os.linux.syscall3(.close_range, 3, std.math.maxInt(u32), 4);

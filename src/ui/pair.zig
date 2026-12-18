@@ -10,6 +10,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const posix = std.posix;
+const sys = @import("sys");
 
 pub const Error = error{ PathTooLong, Socket, Bind, Listen, Accept, Recv, Connect, Send, NoTerminal };
 
@@ -37,10 +38,10 @@ pub fn listen(path: []const u8) Error!posix.fd_t {
     return fd;
 }
 
-pub const Conn = struct { conn: posix.fd_t, in: posix.fd_t, out: posix.fd_t };
+pub const Conn = struct { conn: posix.fd_t, in: posix.fd_t, out: posix.fd_t, native_fd: ?posix.fd_t = null };
 
-/// One `tern --attach` from listening socket L: its connection and the two
-/// terminal descriptors it sent.
+/// One `tern --attach` from listening socket L: its connection, the two
+/// terminal descriptors it sent, and optionally its Kaj SGTG v2 control fd.
 pub fn accept(l: posix.fd_t) Error!Conn {
     const rc = linux.accept4(l, null, null, linux.SOCK.CLOEXEC);
     if (!ok(rc)) return error.Accept;
@@ -56,8 +57,9 @@ pub fn accept(l: posix.fd_t) Error!Conn {
     if (h.level != linux.SOL.SOCKET or h.type != linux.SCM.RIGHTS) return error.Recv;
     const data_len = h.len - @sizeOf(linux.cmsghdr);
     if (data_len < 2 * @sizeOf(posix.fd_t)) return error.Recv;
-    const fds: *const [2]posix.fd_t = @ptrCast(@alignCast(ctl[@sizeOf(linux.cmsghdr)..].ptr));
-    return .{ .conn = c, .in = fds[0], .out = fds[1] };
+    const fds_ptr: [*]const posix.fd_t = @ptrCast(@alignCast(ctl[@sizeOf(linux.cmsghdr)..].ptr));
+    const native_fd: ?posix.fd_t = if (data_len >= 3 * @sizeOf(posix.fd_t)) fds_ptr[2] else null;
+    return .{ .conn = c, .in = fds_ptr[0], .out = fds_ptr[1], .native_fd = native_fd };
 }
 
 /// What the connection C says, without waiting past what is there: true
@@ -108,14 +110,28 @@ fn run(path: []const u8) Error!void {
     posix.sigaction(posix.SIG.WINCH, &act, null);
     var byte = [_]u8{'t'};
     var iov = [_]posix.iovec_const{.{ .base = &byte, .len = 1 }};
-    const space = @sizeOf(linux.cmsghdr) + 2 * @sizeOf(posix.fd_t);
-    var ctl: [space]u8 align(@alignOf(linux.cmsghdr)) = undefined;
+    const native_fd: ?posix.fd_t = blk: {
+        const vt = sys.getenv("TERN_VT");
+        if (vt != null and std.mem.eql(u8, vt.?, "1")) break :blk null;
+        const s = sys.getenv("KAJ_NATIVE_FD") orelse break :blk null;
+        const nfd = std.fmt.parseInt(posix.fd_t, s, 10) catch break :blk null;
+        if (nfd < 0) break :blk null;
+        break :blk nfd;
+    };
+    const n_fds: usize = if (native_fd != null) 3 else 2;
+    const space = @sizeOf(linux.cmsghdr) + 3 * @sizeOf(posix.fd_t);
+    const used_space = @sizeOf(linux.cmsghdr) + n_fds * @sizeOf(posix.fd_t);
+    var ctl: [space]u8 align(@alignOf(linux.cmsghdr)) = @splat(0);
     const h: *linux.cmsghdr = @ptrCast(&ctl);
-    h.* = .{ .len = space, .level = linux.SOL.SOCKET, .type = linux.SCM.RIGHTS };
-    const fds: *[2]posix.fd_t = @ptrCast(@alignCast(ctl[@sizeOf(linux.cmsghdr)..].ptr));
-    fds.* = .{ 0, 1 };
-    const msg = linux.msghdr_const{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &ctl, .controllen = space, .flags = 0 };
+    h.* = .{ .len = used_space, .level = linux.SOL.SOCKET, .type = linux.SCM.RIGHTS };
+    const fds: [*]posix.fd_t = @ptrCast(@alignCast(ctl[@sizeOf(linux.cmsghdr)..].ptr));
+    fds[0] = 0;
+    fds[1] = 1;
+    if (native_fd) |nfd| fds[2] = nfd;
+    const msg = linux.msghdr_const{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &ctl, .controllen = used_space, .flags = 0 };
     if (!ok(linux.sendmsg(fd, &msg, 0))) return error.Send;
+    // Drop our copy of KAJ_NATIVE_FD once handed over, so only the main Tern holds it.
+    if (native_fd) |nfd| _ = linux.close(nfd);
     // Wait: a resize goes on to Tern; the socket's end is ours.
     while (true) {
         var p = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};

@@ -149,6 +149,21 @@ pub fn sizeOf(t: u1) ?Size {
     return .{ .rows = ws.row, .cols = ws.col };
 }
 
+pub const CellPx = struct { w: u16, h: u16 };
+
+/// Terminal T's physical cell size in pixels from TIOCGWINSZ, or null when
+/// the host does not report pixel dimensions.
+pub fn cellSizeOf(t: u1) ?CellPx {
+    if (fd_out[t] < 0) return null;
+    var ws: posix.winsize = undefined;
+    const rc = posix.system.ioctl(fd_out[t], posix.T.IOCGWINSZ, @intFromPtr(&ws));
+    if (rc != 0 or ws.row == 0 or ws.col == 0 or ws.xpixel == 0 or ws.ypixel == 0) return null;
+    const cw = ws.xpixel / ws.col;
+    const ch = ws.ypixel / ws.row;
+    if (cw < 6 or cw > 48 or ch < 10 or ch > 80) return null;
+    return .{ .w = cw, .h = ch };
+}
+
 /// Writes go to terminal T from here. Nothing is flushed: each terminal's
 /// bytes wait in its own buffer for flush.
 pub fn to(t: u1) void {
@@ -391,13 +406,17 @@ fn csi(b: []const u8) Key {
     return k | m;
 }
 
-/// Key K, which came from Tern's own SGTG v2 surface (its InputRing), not
-/// from a terminal's bytes: that surface is Tern's own pane, terminal 0, so
-/// src says so. Without this a pair's last key left src at 1, and keys
-/// typed in Tern's pane under Kaj counted as the pair's (T569).
-pub fn fromSurface(k: Key) Key {
-    src = 0;
+/// Key K, which came from an SGTG v2 surface (0 = Tern's own pane, 1 = its
+/// pair's pane), not from a terminal's bytes. Without this a pair's last key
+/// left src at 1, and keys typed in Tern's pane under Kaj counted as the
+/// pair's (T569).
+pub fn fromSurfaceOf(which: u1, k: Key) Key {
+    src = which;
     return k;
+}
+
+pub fn fromSurface(k: Key) Key {
+    return fromSurfaceOf(0, k);
 }
 
 /// The keys BYTES decode to, as next reads them from the terminal.
