@@ -101,4 +101,40 @@ pub fn build(b: *std.Build) void {
         }) }},
         .sizes = &.{.{ .name = "tern", .artifact = exe }},
     });
+
+    // Malm modules: malm emit-module compiles each .malm to the Zig module
+    // beside it, which stays checked in so a build (Guix's too) needs no malm.
+    // `zig build malm` regenerates them; `zig build malm-verify` runs Z3.
+    const malm_bin = b.option([]const u8, "malm", "the malm command (default: malm on PATH)") orelse "malm";
+    const proved_elide = b.option(bool, "proved-elide", "elide ReleaseSafe runtime checks inside unconditionally Z3-proved Malm functions") orelse false;
+    const malm_step = b.step("malm", "Regenerate the Zig modules of tern's Malm sources");
+    for (malm_modules) |m| {
+        const gen = if (proved_elide)
+            b.addSystemCommand(&.{ malm_bin, "emit-module", m[0], "-o", m[1], "--proved-elide" })
+        else
+            b.addSystemCommand(&.{ malm_bin, "emit-module", m[0], "-o", m[1] });
+        gen.setCwd(b.path("."));
+        gen.has_side_effects = true;
+        malm_step.dependOn(&gen.step);
+    }
+
+    const malm_verify_step = b.step("malm-verify", "Run Z3 formal verification + verdict manifests across tern's verified Malm modules");
+    for (verified_malm_modules) |src| {
+        const v = b.addSystemCommand(&.{ malm_bin, "verify", src, "-I", "src", "--manifest" });
+        v.setCwd(b.path("."));
+        v.has_side_effects = true;
+        malm_verify_step.dependOn(&v.step);
+    }
 }
+
+/// Core pure/verified Malm modules gated by `zig build malm-verify`.
+pub const verified_malm_modules = [_][]const u8{
+    "src/core/fold_core.malm",
+    "src/vim/motion_kernel.malm",
+};
+
+/// Each Malm source and the Zig module malm emit-module makes of it.
+pub const malm_modules = [_][2][]const u8{
+    .{ "src/core/fold_core.malm", "src/core/fold_core_malm.zig" },
+    .{ "src/vim/motion_kernel.malm", "src/vim/motion_kernel_malm.zig" },
+};

@@ -5,73 +5,28 @@
 //! range. These are pure helpers over the sorted, disjoint hidden ranges.
 const std = @import("std");
 const test_seed = @import("test_seed.zig");
+const core = @import("fold_core_malm.zig");
 
 /// Lines a..z, both hidden.
-pub const Range = struct { a: u64, z: u64 };
+pub const Range = core.Range;
 
 /// The hidden range holding line l, if any.
-pub fn at(hidden: []const Range, l: u64) ?Range {
-    var lo: usize = 0;
-    var hi: usize = hidden.len;
-    while (lo < hi) {
-        const m = (lo + hi) / 2;
-        if (hidden[m].z < l) lo = m + 1 else hi = m;
-    }
-    if (lo < hidden.len and hidden[lo].a <= l) return hidden[lo];
-    return null;
-}
+pub const at = core.at;
 
 /// The first visible line after l (l + 1 when nothing is hidden).
-pub fn next(hidden: []const Range, l: u64) u64 {
-    const n = l +| 1;
-    return if (at(hidden, n)) |r| r.z +| 1 else n;
-}
+pub const next = core.next;
 
 /// The last visible line before l, or l if no visible line precedes it.
-pub fn prev(hidden: []const Range, l: u64) u64 {
-    if (l == 0) return 0;
-    const p = l - 1;
-    if (at(hidden, p)) |r| {
-        if (r.a == 0) return l;
-        return r.a - 1;
-    }
-    return p;
-}
+pub const prev = core.prev;
 
 /// The visible line n visible lines above l (stopping at the topmost visible line).
-pub fn back(hidden: []const Range, l: u64, n: u64) u64 {
-    var x = l;
-    var k: u64 = 0;
-    while (k < n and x > 0) : (k += 1) {
-        const y = prev(hidden, x);
-        if (y == x) break;
-        x = y;
-    }
-    return x;
-}
+pub const back = core.back;
 
 /// The visible line n visible lines below l, at most last.
-pub fn forward(hidden: []const Range, l: u64, n: u64, last: u64) u64 {
-    var x = l;
-    var k: u64 = 0;
-    while (k < n) : (k += 1) {
-        const y = next(hidden, x);
-        if (y <= x or y > last) break;
-        x = y;
-    }
-    return x;
-}
+pub const forward = core.forward;
 
 /// How many visible lines lie in [a, b).
-pub fn count(hidden: []const Range, a: u64, b: u64) u64 {
-    if (b <= a) return 0;
-    var n = b - a;
-    for (hidden) |r| {
-        if (r.a > r.z or r.z < a or r.a >= b) continue;
-        n -|= @min(r.z, b - 1) - @max(r.a, a) + 1;
-    }
-    return n;
-}
+pub const count = core.count;
 
 /// Sorts ranges and merges the ones that overlap or nest, in place.
 pub fn normalize(rs: *std.ArrayList(Range)) void {

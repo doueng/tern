@@ -1,0 +1,107 @@
+;; Verified fold range helpers for Tern (src/core/fold.zig).
+;; Pure binary search and visible-line navigation over sorted, disjoint hidden
+;; ranges. Z3 proves trap-freedom, loop termination, and bounds inductively.
+
+(defconst ^u64 U64-MAX 0xffffffffffffffffu64)
+
+(defstruct Range [^u64 a ^u64 z])
+
+(defn- ^:total ^u64 sat-inc [^u64 x]
+  {:ensures {:ge-input (>= % x)}}
+  (if (= x U64-MAX) U64-MAX (+ x 1u64)))
+
+(defn ^:total ^:opaque ^(? Range) at [^(slice Range) hidden ^u64 l]
+  {:ensures {:contains-l (if-some [r %] (and (<= (. r :a) l) (<= l (. r :z))) true)}}
+  (let [total (len hidden)]
+    (loop [^usize lo 0usize ^usize hi total]
+      {:invariant {:ordered (<= lo hi)
+                   :hi-in-range (<= hi total)
+                   :hi-ge-l (or (= hi total) (>= (. (aget hidden hi) :z) l))}
+       :variant (- hi lo)}
+      (if (< lo hi)
+        (let [m (+ lo (quot (- hi lo) 2usize))
+              r (aget hidden m)]
+          (if (< (. r :z) l)
+            (recur (+ m 1usize) hi)
+            (recur lo m)))
+        (if (< lo total)
+          (let [r (aget hidden lo)]
+            (if (<= (. r :a) l)
+              (some r)
+              nil))
+          nil)))))
+
+(defn ^:total ^u64 next [^(slice Range) hidden ^u64 l]
+  {:ensures {:monotone (>= % l)
+             :advances (or (= l U64-MAX) (> % l))}}
+  (let [n (sat-inc l)]
+    (if-some [r (at hidden n)]
+      (sat-inc (. r :z))
+      n)))
+
+(defn ^:total ^u64 prev [^(slice Range) hidden ^u64 l]
+  {:ensures {:monotone (<= % l)}}
+  (if (= l 0u64)
+    0u64
+    (let [p (- l 1u64)]
+      (if-some [r (at hidden p)]
+        (if (= (. r :a) 0u64)
+          l
+          (- (. r :a) 1u64))
+        p))))
+
+(defn ^:total ^u64 back [^(slice Range) hidden ^u64 l ^u64 n]
+  {:ensures {:bounded (<= % l)
+             :zero-steps (or (not= n 0u64) (= % l))}}
+  (loop [^u64 x l ^u64 k 0u64]
+    {:invariant {:step-range (<= k n)
+                 :line-bounded (<= x l)
+                 :origin (or (> k 0u64) (= x l))}
+     :variant (- n k)}
+    (if (and (< k n) (> x 0u64))
+      (let [y (prev hidden x)]
+        (if (= y x)
+          x
+          (recur y (+ k 1u64))))
+      x)))
+
+(defn ^:total ^u64 forward [^(slice Range) hidden ^u64 l ^u64 n ^u64 last]
+  {:ensures {:at-least-start (>= % l)
+             :at-most-bound (<= % (max l last))
+             :zero-steps (or (not= n 0u64) (= % l))}}
+  (loop [^u64 x l ^u64 k 0u64]
+    {:invariant {:step-range (<= k n)
+                 :line-lower (>= x l)
+                 :line-upper (<= x (max l last))
+                 :origin (or (> k 0u64) (= x l))}
+     :variant (- n k)}
+    (if (< k n)
+      (let [y (next hidden x)]
+        (if (or (<= y x) (> y last))
+          x
+          (recur y (+ k 1u64))))
+      x)))
+
+(defn ^:total ^u64 count [^(slice Range) hidden ^u64 a ^u64 b]
+  {:ensures {:at-most-span (<= % (if (<= b a) 0u64 (- b a)))}}
+  (if (<= b a)
+    0u64
+    (let [span (- b a)
+          b-last (- b 1u64)
+          total (len hidden)]
+      (loop [^usize i 0usize ^u64 n span]
+        {:invariant {:idx-range (<= i total)
+                     :bounded (<= n span)}
+         :variant (- total i)}
+        (if (< i total)
+          (let [r (aget hidden i)
+                ra (. r :a)
+                rz (. r :z)]
+            (if (or (> ra rz) (or (< rz a) (>= ra b)))
+              (recur (+ i 1usize) n)
+              (let [hi (min rz b-last)
+                    lo (max ra a)
+                    overlap (+ (- hi lo) 1u64)
+                    next-n (if (> n overlap) (- n overlap) 0u64)]
+                (recur (+ i 1usize) next-n))))
+          n)))))
