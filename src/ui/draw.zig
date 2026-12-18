@@ -961,6 +961,14 @@ pub fn frame(ed: *Editor, v: *Vim) void {
     // A pair: the screen is Tern's terminal over the pair's, as wide as
     // the narrower.
     const two = term.sizeOf(1);
+    // A native surface (Kaj's SGTG v2) shows one terminal: with a pair its
+    // bottom rows would go into it, out of sight, and the pair's pane stay
+    // blank. A pair gives the surface back, so its pane is a terminal again
+    // and both draw as text (T582).
+    if (two != null and sgtg2_backend.global.isActive()) {
+        sgtg2_backend.global.deinit();
+        invalidate();
+    }
     const top_rows = @min(sz.rows, rows_max -| 2);
     const r = if (two) |p| @min(top_rows + p.rows, rows_max) else @min(sz.rows, rows_max);
     const c = if (two) |p| @min(@min(sz.cols, p.cols), cols_max) else @min(sz.cols, cols_max);
@@ -1009,6 +1017,7 @@ pub fn frame(ed: *Editor, v: *Vim) void {
             .cmdline => 1, // CURSOR_BAR
             else => 2, // CURSOR_UNDERLINE
         };
+        sgtg2_backend.global.glass = ed.opts.glass;
         sgtg2_backend.global.publishGrid(&grid, &prev, &prev_valid, rows, cols, cy, cx, cur_style, cur_vis);
         return;
     }
@@ -1590,6 +1599,58 @@ test "a pair's frame goes to each terminal as one write, whole inside synchroniz
     try drain(top.master, &got[0]);
     try t.expectEqual(@as(u64, 1), term.writes[0] - alone[0]);
     try t.expect(std.mem.startsWith(u8, got[0].items, "\x1b[?2026h") and std.mem.endsWith(u8, got[0].items, "\x1b[?2026l"));
+}
+
+test "a pair under a native surface gives the surface back and draws both panes as text (T582)" {
+    // Under Kaj, Tern draws on an SGTG v2 surface; a pair's pane is a
+    // terminal. Before: the frame went whole to the surface, the pair's
+    // pane stayed blank. Now: detach_surface, then text to both terminals.
+    const t = std.testing;
+    const proto = @import("sgtg2");
+    const ed = try gpa.create(Editor);
+    defer gpa.destroy(ed);
+    ed.* = .{};
+    try ed.init();
+    const h = try ed.scratch("*view*", "top line\nmiddle\nbottom line\n");
+    ed.show(h);
+    var v = engine.Vim{ .ed = ed };
+    var sv: [2]i32 = undefined;
+    try t.expectEqual(@as(usize, 0), std.os.linux.socketpair(std.os.linux.AF.UNIX, std.os.linux.SOCK.STREAM | std.os.linux.SOCK.CLOEXEC, 0, &sv));
+    defer _ = std.os.linux.close(sv[1]);
+    const saved_backend = sgtg2_backend.global;
+    defer {
+        sgtg2_backend.global.deinit();
+        sgtg2_backend.global = saved_backend;
+    }
+    sgtg2_backend.global = .{ .probed = true };
+    try t.expect(sgtg2_backend.global.attachSocket(sv[0], true));
+    var buf: [256]u8 = undefined;
+    var fds: [proto.MAX_CTRL_FDS]i32 = @splat(-1);
+    const bind = try proto.recvMsgWithFds(sv[1], &buf, &fds);
+    for (fds[0..bind.fd_count]) |fd| _ = std.os.linux.close(fd);
+    try t.expectEqual(@intFromEnum(proto.KajOp.native_bind), bind.hdr.opcode);
+
+    const top = try testPty(8, 40);
+    const bot = try testPty(6, 40);
+    defer for ([_]std.posix.fd_t{ top.master, top.slave, bot.master, bot.slave }) |fd| sys.close(fd);
+    const saved = term.fd_out;
+    defer term.fd_out = saved;
+    term.fd_out = .{ top.slave, bot.slave };
+    defer invalidate();
+    invalidate();
+    frame(ed, &v);
+
+    try t.expect(!sgtg2_backend.global.active);
+    const det = try proto.recvMsgWithFds(sv[1], &buf, &fds);
+    try t.expectEqual(@intFromEnum(proto.KajOp.detach_surface), det.hdr.opcode);
+    var got: [2]std.ArrayList(u8) = .{ .empty, .empty };
+    defer for (&got) |*g| g.deinit(t.allocator);
+    try drain(top.master, &got[0]);
+    try drain(bot.master, &got[1]);
+    try t.expect(std.mem.indexOf(u8, got[0].items, "top line") != null);
+    // The pair's pane gets its rows: the bottom of the screen, the command line.
+    try t.expect(got[1].items.len > 0);
+    try t.expect(std.mem.startsWith(u8, got[1].items, "\x1b[?2026h"));
 }
 
 test "a pair attached shows no blank screen before its first frame, and its first frame is whole (T470)" {

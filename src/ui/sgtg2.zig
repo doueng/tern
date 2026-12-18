@@ -34,6 +34,9 @@ pub const Backend = struct {
     req_seq: u64 = 1,
     /// Whole lines of InputRing scroll not yet handed out as keys (nextKey).
     scroll_lines: i32 = 0,
+    /// Glass (Tern's :glass): frames are not opaque, and a clear cell shows
+    /// the host's translucent background, as a terminal pane under Kaj does.
+    glass: bool = false,
 
     pub fn probe(self: *Backend) bool {
         if (self.probed) return self.active;
@@ -77,7 +80,7 @@ pub const Backend = struct {
         return false;
     }
 
-    fn attachSocket(self: *Backend, ctrl_fd: i32, via_kaj: bool) bool {
+    pub fn attachSocket(self: *Backend, ctrl_fd: i32, via_kaj: bool) bool {
         const slab_fd = proto.createSealedMemfd("tern-sgtg2", @sizeOf(proto.Sgtg2Slab)) catch return false;
         const wake_fd = proto.createWakeEventfd() catch {
             _ = linux.close(slab_fd);
@@ -266,7 +269,7 @@ pub const Backend = struct {
     ) void {
         if (!self.active or self.slab == null) return;
         const slot = self.writer.beginFrame();
-        translateGridToSlot(slot, grid, prev, prev_valid, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.scroll_y_px, self.prose_mode);
+        translateGridToSlot(slot, grid, prev, prev_valid, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.scroll_y_px, self.prose_mode, self.glass);
         _ = self.writer.commitFrame();
         if (self.wake_fd >= 0) proto.signalWake(self.wake_fd);
     }
@@ -328,6 +331,11 @@ pub fn keyOf(ev: proto.InputEvent) ?keys.Key {
     return cp | m;
 }
 
+/// The background a glass frame shows under clear cells: Kaj's own pane
+/// background, Catppuccin Mocha #1e1e2e at 55% (kaj vt_pane.mocha_bg_rgba),
+/// so a native Tern pane is as translucent as the terminal panes beside it.
+pub const glass_bg_rgba: u32 = 0x8C2E1E1E;
+
 pub fn rgbToRgba(rgb: draw.Rgb, alpha: u8) u32 {
     const r: u32 = (rgb >> 16) & 0xFF;
     const g: u32 = (rgb >> 8) & 0xFF;
@@ -354,6 +362,7 @@ pub fn translateGridToSlot(
     cell_h: u16,
     scroll_y_px: f32,
     prose_mode: bool,
+    glass: bool,
 ) void {
     const cw_f: f32 = @floatFromInt(@max(cell_w, 1));
     const ch_f: f32 = @floatFromInt(@max(cell_h, 1));
@@ -361,7 +370,7 @@ pub fn translateGridToSlot(
     const max_c: u16 = if (max_r == 0) 0 else @min(cols_in, @min(@as(u16, @intCast(proto.MAX_CELLS / max_r)), @as(u16, draw.cols_max)));
     const total_cells: u32 = @as(u32, max_r) * @as(u32, max_c);
 
-    slot.meta.flags = proto.FLAG_READY | proto.FLAG_FOCUSED | proto.FLAG_OPAQUE |
+    slot.meta.flags = proto.FLAG_READY | proto.FLAG_FOCUSED | (if (glass) 0 else proto.FLAG_OPAQUE) |
         (if (cursor_vis) proto.FLAG_CURSOR_VIS else 0) |
         (if (!prev_valid.*) proto.FLAG_FULL_DAMAGE else 0);
     slot.meta.cols = max_c;
@@ -373,7 +382,7 @@ pub fn translateGridToSlot(
     slot.meta.cursor_h_px = ch_f;
     slot.meta.cursor_style = cursor_style;
     slot.meta.scroll_y_px = scroll_y_px;
-    slot.meta.bg_rgba = rgbToRgba(0x282c34, 255);
+    slot.meta.bg_rgba = if (glass) glass_bg_rgba else rgbToRgba(0x282c34, 255);
     slot.meta.fg_rgba = rgbToRgba(0xbbc2cf, 255);
     slot.meta.cursor_rgba = rgbToRgba(0x51afef, 255);
     slot.meta.cursor_text_rgba = rgbToRgba(0x282c34, 255);
@@ -497,7 +506,7 @@ test "tern SGTG v2 translates packed 128-bit cells, prose headings, image placeh
     }
 
     var pv = false;
-    translateGridToSlot(slot, grid, prev, &pv, 4, 16, 1, 0, proto.CURSOR_BAR, true, 12, 24, 4.0, true);
+    translateGridToSlot(slot, grid, prev, &pv, 4, 16, 1, 0, proto.CURSOR_BAR, true, 12, 24, 4.0, true, false);
     try std.testing.expect(pv);
     try std.testing.expectEqual(@as(u32, 1), slot.meta.span_count);
     try std.testing.expectEqual(@as(u8, @intFromEnum(proto.FontFaceId.prose_bold)), slot.spans[0].face_id);
@@ -591,7 +600,7 @@ test "property: translateGridToSlot respects draw.rows_max/cols_max and proto sl
         for (col_cases) |ci| {
             var pv = r.boolean();
             slot.meta = .{};
-            translateGridToSlot(slot, grid, prev, &pv, ri, ci, 0, 0, proto.CURSOR_BLOCK, r.boolean(), 12, 24, 0.0, r.boolean());
+            translateGridToSlot(slot, grid, prev, &pv, ri, ci, 0, 0, proto.CURSOR_BLOCK, r.boolean(), 12, 24, 0.0, r.boolean(), r.boolean());
             try std.testing.expect(pv);
             try std.testing.expect(slot.meta.rows <= draw.rows_max);
             try std.testing.expect(slot.meta.rows <= proto.MAX_ROWS);
@@ -602,6 +611,31 @@ test "property: translateGridToSlot respects draw.rows_max/cols_max and proto sl
             try std.testing.expect(slot.meta.utf8_len <= proto.MAX_UTF8_BYTES);
             try std.testing.expect(slot.meta.image_count <= proto.MAX_IMAGES);
         }
+    }
+}
+
+test "a glass frame is translucent: no FLAG_OPAQUE, Kaj's glass under clear cells; noglass is opaque (T582)" {
+    const grid = try std.heap.page_allocator.create([draw.rows_max][draw.cols_max]draw.Cell);
+    defer std.heap.page_allocator.destroy(grid);
+    const prev = try std.heap.page_allocator.create([draw.rows_max][draw.cols_max]draw.Cell);
+    defer std.heap.page_allocator.destroy(prev);
+    const slot = try std.heap.page_allocator.create(proto.FrameSlot);
+    defer std.heap.page_allocator.destroy(slot);
+    for (0..2) |r| @memset(grid[r][0..8], .{ .clear = true });
+    for ([_]bool{ true, false }) |glass| {
+        var pv = false;
+        slot.meta = .{};
+        translateGridToSlot(slot, grid, prev, &pv, 2, 8, 0, 0, proto.CURSOR_BAR, true, 12, 24, 0.0, false, glass);
+        const opaque_flag = slot.meta.flags & proto.FLAG_OPAQUE != 0;
+        const alpha: u32 = slot.meta.bg_rgba >> 24;
+        try std.testing.expectEqual(!glass, opaque_flag);
+        if (glass) {
+            try std.testing.expectEqual(glass_bg_rgba, slot.meta.bg_rgba);
+            try std.testing.expect(alpha < 255);
+        } else try std.testing.expectEqual(@as(u32, 255), alpha);
+        // A clear cell carries no colour of its own: the frame's background shows.
+        try std.testing.expectEqual(@as(u32, 0), slot.cells[0].bg_rgba);
+        try std.testing.expectEqual(@as(u32, 0), slot.cells[0].attrs & proto.ATTR_BG_CUSTOM);
     }
 }
 
