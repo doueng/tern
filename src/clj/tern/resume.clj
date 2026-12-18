@@ -142,18 +142,6 @@
         (emit-facts-session! s)
         (swap! state assoc :saved s)))))
 
-(defn resume-fact!
-  "Restore tern buffers/cursors from a virke.facts keyframe at T-NS (nil = latest)."
-  ([pane-key] (resume-fact! pane-key nil))
-  ([pane-key t-ns]
-   (when-let [open-f (facts-fn 'open)]
-     (let [h (open-f)]
-       (try
-         (let [eid ((facts-fn 'entity-id) "tern/pane" (str pane-key))
-               s ((facts-fn 'as-of) h eid :tern/session t-ns)]
-           (if (map? s) (open-session! s) 0))
-         (finally ((facts-fn 'close!) h)))))))
-
 (defn open-session!
   "Opens SESSION's files that still exist at their cursors, the current one
   last. Returns how many opened."
@@ -221,3 +209,15 @@
     (when s (try (.setLastModified (java.io.File. (str f)) (System/currentTimeMillis)) (catch Throwable _ nil)))
     (when (pos? n) (t/message (str "resumed: " n " file" (when (not= 1 n) "s") " back")))
     n))
+
+(defn resume-fact!
+  "Restore tern buffers/cursors from a virke.facts keyframe at T-NS (nil = latest)."
+  ([pane-key] (resume-fact! pane-key nil))
+  ([pane-key t-ns]
+   (when-let [open-f (facts-fn 'open)]
+     (let [h (open-f)]
+       (try
+         (let [eid ((facts-fn 'entity-id) "tern/pane" (str pane-key))
+               s ((facts-fn 'as-of) h eid :tern/session t-ns)]
+           (if (map? s) (open-session! s) 0))
+         (finally ((facts-fn 'close!) h)))))))
