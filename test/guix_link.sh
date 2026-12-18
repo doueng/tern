@@ -25,6 +25,9 @@ if [ -n "$virke" ]; then
   virke=$(realpath "$virke")
   mkdir -p "$work/deps/virke"
   cp -r "$virke/build.zig" "$virke/build.zig.zon" "$virke/src" "$virke/LICENSE" "$work/deps/virke/"
+  # snabb's own build imports virke too (deps/virke beside its build.zig).
+  mkdir -p "$work/deps/snabb/deps"
+  ln -sfn ../../virke "$work/deps/snabb/deps/virke"
 fi
 if [ -n "${ZIG:-}" ]; then zig() { "$ZIG" "$@"; }
 elif command -v guix >/dev/null; then zig() { guix shell -e "(load \"$snabb/zig.scm\")" -- zig "$@"; }

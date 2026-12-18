@@ -44,11 +44,14 @@ pub const Cell = packed struct(u128) {
     /// glass buffer's plain cells, which a translucent terminal shows
     /// the desktop through.
     clear: bool = false,
+    /// The cursor, drawn as this cell's underline in the cursor face:
+    /// for a terminal that shows no cursor of its own (TERN_CELL_CURSOR).
+    caret: bool = false,
     /// A Kitty image placeholder: row + 1 (0: not one) and column of the
     /// picture this cell shows, written out as diacritics.
     img_row: u16 = 0,
     img_col: u16 = 0,
-    _pad: u21 = 0,
+    _pad: u20 = 0,
 };
 
 /// The Kitty protocol's row and column marks: the Nth names row or column N.
@@ -65,7 +68,7 @@ pub const img_diacritics = [_]u21{
 pub const img_placeholder: u21 = 0x10EEEE;
 
 /// Faces, as Doom One. Config sets them with (tern.core/set-face! ...).
-pub const Face = enum(u8) { text, comment, string, number, keyword, constant, def, type_, builtin, punct, paren1, paren2, paren3, heading, link, code, bg, cursorline, linenr, linenr_cur, status, status_inactive, status_mode, visual, search, popup, popup_sel, err, warn, info, added, changed, removed, message, which_key, nontext, jump_lead, jump_lead0, jump_lead2, h2, h3, h4, todo, done, tag, date, strong, emph, under, strike, verbatim, orgcode, table, meta, hide };
+pub const Face = enum(u8) { text, comment, string, number, keyword, constant, def, type_, builtin, punct, paren1, paren2, paren3, heading, link, code, bg, cursorline, linenr, linenr_cur, status, status_inactive, status_mode, visual, search, popup, popup_sel, err, warn, info, added, changed, removed, message, which_key, nontext, jump_lead, jump_lead0, jump_lead2, h2, h3, h4, todo, done, tag, date, strong, emph, under, strike, verbatim, orgcode, table, meta, hide, cursor };
 pub var faces = [_]Rgb{
     0xbbc2cf, 0x5b6268, 0x98be65, 0xda8548, 0x51afef, 0xa9a1e1, 0xc678dd, 0xecbe7b, 0x46d9ff, 0x9ca0a4, 0x51afef, 0xc678dd, 0x98be65, 0x51afef, 0x46d9ff, 0x98be65,
     0x282c34, 0x2c323c, 0x3f444a, 0xbbc2cf, 0x1c1f24, 0x21242b, 0x51afef, 0x3e4451, 0x387aa7, 0x21242b, 0x3e4451, 0xff6c6b, 0xecbe7b, 0x46d9ff, 0x98be65, 0xda8548,
@@ -77,6 +80,8 @@ pub var faces = [_]Rgb{
     // org-verbatim, org-code, org-table, org-meta-line, org-hide.
     0xc678dd, 0xa9a1e1, 0x7cc3f3, 0x98be65, 0x5b6268, 0x83898d, 0xecbe7b, 0xbbc2cf, 0xbbc2cf,
     0xbbc2cf, 0xbbc2cf, 0x98be65, 0xda8548, 0xa9a1e1, 0x5b6268, 0x282c34,
+    // The cursor TERN_CELL_CURSOR draws: doom-one's cursor.
+    0x51afef,
 };
 pub fn face(f: Face) Rgb {
     return faces[@backingInt(f)];
@@ -114,6 +119,17 @@ fn rowOn(r: u16) u16 {
 /// test driver that reads a screen per completed synchronized frame and so
 /// needs one frame per key (Bombadil 0.8.0, test/bombadil/run.sh).
 var sync_output: ?bool = null;
+
+/// TERN_CELL_CURSOR=1: the terminal's own cursor stays hidden and Tern
+/// draws the cursor as a cell, so a terminal that paints before Tern's first
+/// frame shows no cursor of its own (the Cmd+I popup, whose Ghostty starts
+/// with cursor-opacity=0, T579).
+pub var cell_cursor: ?bool = null;
+
+fn cellCursor() bool {
+    if (cell_cursor == null) cell_cursor = std.mem.eql(u8, sys.getenv("TERN_CELL_CURSOR") orelse "0", "1");
+    return cell_cursor.?;
+}
 
 fn syncOutput() bool {
     if (sync_output == null) sync_output = !std.mem.eql(u8, sys.getenv("TERN_SYNC_OUTPUT") orelse "1", "0");
@@ -1023,11 +1039,18 @@ pub fn frame(ed: *Editor, v: *Vim) void {
     }
     began = false;
     began_on = .{ false, false };
+    // The cursor: an underscore, hidden while inserting; a bar on the
+    // command line. With TERN_CELL_CURSOR, an underscore drawn in the cell
+    // and the terminal's own cursor hidden throughout.
+    const own = cellCursor();
+    if (own and cy < rows and cx < cols and !grid[cy][cx].cont) grid[cy][cx].caret = switch (v.mode) {
+        .insert, .replace => false,
+        .cmdline => true,
+        else => ed.local(ed.curSlot(), "cursor"),
+    };
     if (prev_valid) scrollBands(ed);
     flushGrid();
-    // The cursor: an underscore, hidden while
-    // inserting; a bar on the command line.
-    const mode: []const u8 = switch (v.mode) {
+    const mode: []const u8 = if (own) "\x1b[?25l" else switch (v.mode) {
         .insert, .replace => "\x1b[4 q\x1b[?25l",
         .cmdline => "\x1b[6 q\x1b[?25h",
         // nocursor: hidden; the cursor line marks the place.
@@ -1059,10 +1082,13 @@ pub fn frame(ed: *Editor, v: *Vim) void {
 fn sgr(cell: Cell) void {
     term.print("\x1b[0;38;2;{d};{d};{d};", .{ cell.fg >> 16, (cell.fg >> 8) & 0xff, cell.fg & 0xff });
     sgrBg(cell);
-    term.print("{s}{s}{s}{s}m", .{
-        if (cell.bold) ";1" else "",  if (cell.under) ";4:3" else "", if (cell.italic) ";3" else "",
+    term.print("{s}{s}{s}{s}", .{
+        if (cell.bold) ";1" else "",  if (cell.caret) ";4:1" else if (cell.under) ";4:3" else "", if (cell.italic) ";3" else "",
         if (cell.strike) ";9" else "",
     });
+    const k = face(.cursor);
+    if (cell.caret) term.print(";58:2::{d}:{d}:{d}", .{ k >> 16, (k >> 8) & 0xff, k & 0xff });
+    term.write("m");
 }
 
 /// The background's SGR parameters: the terminal's default (49) for a
@@ -1082,7 +1108,7 @@ const unknown = Cell{ .cp = std.math.maxInt(u21), .cont = true };
 fn rowHash(row: []const Cell) u64 {
     var h = std.hash.Wyhash.init(0);
     for (row) |c| {
-        const flags: u8 = @as(u8, @intFromBool(c.bold)) | @as(u8, @intFromBool(c.under)) << 1 | @as(u8, @intFromBool(c.italic)) << 2 | @as(u8, @intFromBool(c.strike)) << 3 | @as(u8, @intFromBool(c.cont)) << 4 | @as(u8, @intFromBool(c.clear)) << 5;
+        const flags: u8 = @as(u8, @intFromBool(c.bold)) | @as(u8, @intFromBool(c.under)) << 1 | @as(u8, @intFromBool(c.italic)) << 2 | @as(u8, @intFromBool(c.strike)) << 3 | @as(u8, @intFromBool(c.cont)) << 4 | @as(u8, @intFromBool(c.clear)) << 5 | @as(u8, @intFromBool(c.caret)) << 6;
         const v = [_]u64{ c.cp, c.fg, c.bg, flags, c.img_row, c.img_col };
         h.update(std.mem.asBytes(&v));
     }
@@ -1177,7 +1203,7 @@ fn flushGrid() void {
             beginOn(ttyOf(r));
             if (at == null or at.? != c) term.print("\x1b[{d};{d}H", .{ rowOn(r) + 1, c + 1 });
             if (last) |l| {
-                if (l.bold != cell.bold or l.under != cell.under or l.italic != cell.italic or l.strike != cell.strike) {
+                if (l.bold != cell.bold or l.under != cell.under or l.italic != cell.italic or l.strike != cell.strike or l.caret != cell.caret) {
                     sgr(cell);
                 } else if (l.fg != cell.fg and (l.bg != cell.bg or l.clear != cell.clear)) {
                     term.print("\x1b[38;2;{d};{d};{d};", .{ cell.fg >> 16, (cell.fg >> 8) & 0xff, cell.fg & 0xff });
@@ -1544,6 +1570,58 @@ fn drain(m: std.posix.fd_t, out: *std.ArrayList(u8)) !void {
 
 fn countOf(hay: []const u8, needle: []const u8) usize {
     return std.mem.count(u8, hay, needle);
+}
+
+test "with TERN_CELL_CURSOR no frame shows the terminal's cursor; normal mode draws it as the cursor cell's underline (T579)" {
+    // The Cmd+I popup's Ghostty starts with its cursor invisible, so it
+    // has nothing to flash before Tern's first frame: Tern draws the cursor.
+    const t = std.testing;
+    const ed = try gpa.create(Editor);
+    defer gpa.destroy(ed);
+    ed.* = .{};
+    try ed.init();
+    const h = try ed.scratch("*input*", "one\ntwo\n");
+    ed.show(h);
+    var v = engine.Vim{ .ed = ed };
+    const tty = try testPty(8, 40);
+    defer for ([_]std.posix.fd_t{ tty.master, tty.slave }) |fd| sys.close(fd);
+    const saved = term.fd_out;
+    defer term.fd_out = saved;
+    term.fd_out = .{ tty.slave, -1 };
+    const saved_own = cell_cursor;
+    defer cell_cursor = saved_own;
+    defer invalidate();
+    var got: std.ArrayList(u8) = .empty;
+    defer got.deinit(t.allocator);
+    const caret_sgr = "4:1;58:2::";
+    for ([_]bool{ true, false }) |own| {
+        cell_cursor = own;
+        invalidate();
+        // The popup's first frame is in insert mode; then normal on line 2,
+        // the command line, insert again.
+        const steps = [_]engine.Mode{ .insert, .normal, .cmdline, .insert };
+        for (steps, 0..) |m, i| {
+            v.mode = m;
+            if (i == 1) ed.win().cursor = text.start(ed.curBuf(), 1) + 1;
+            frame(ed, &v);
+            try drain(tty.master, &got);
+            var carets: usize = 0;
+            for (grid[0..rows]) |row| for (row[0..cols]) |c| {
+                if (c.caret) carets += 1;
+            };
+            if (own) {
+                try t.expectEqual(@as(usize, 0), countOf(got.items, "\x1b[?25h"));
+                try t.expectEqual(@as(usize, if (m == .insert) 0 else 1), carets);
+                // A caret appears with its underline and goes when it moves off.
+                if (m == .normal) try t.expect(countOf(got.items, caret_sgr) == 1);
+                if (m == .normal) try t.expect(grid[1][1 + ed.gutter(ed.curSlot())].caret);
+            } else {
+                try t.expectEqual(@as(usize, 0), carets);
+                try t.expectEqual(@as(usize, 0), countOf(got.items, caret_sgr));
+                if (m == .normal) try t.expect(countOf(got.items, "\x1b[?25h") == 1);
+            }
+        }
+    }
 }
 
 test "a pair's frame goes to each terminal as one write, whole inside synchronized output (T470)" {

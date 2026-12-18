@@ -1446,7 +1446,7 @@
   {"text" :text "message" :text "linenr_cur" :text
    "comment" :text-faint "nontext" :text-faint "linenr" :text-faint
    "keyword" :current "heading" :current "link" :current
-   "def" :accent "which_key" :accent
+   "def" :accent "which_key" :accent "cursor" :accent
    "string" :ok "added" :ok
    "err" :danger "removed" :danger
    "warn" :warn "changed" :warn
