@@ -602,9 +602,76 @@ pub fn colour(s: []const u8, st: lex.State, cls: []lex.Class) lex.State {
             inline_(s, b, s.len, cls);
         },
         .blank => {},
-        .paragraph => inline_(s, 0, s.len, cls),
+        .paragraph => {
+            if (!colourVarvList(s, cls)) inline_(s, 0, s.len, cls);
+        },
     }
     return if (st >= block_base) 0 else st;
+}
+
+fn glyphPrefix(s: []const u8) ?struct { len: usize, class: lex.Class, quiet: bool } {
+    if (std.mem.startsWith(u8, s, "●")) return .{ .len = "●".len, .class = .date, .quiet = false };
+    if (std.mem.startsWith(u8, s, "◐")) return .{ .len = "◐".len, .class = .heading, .quiet = false };
+    if (std.mem.startsWith(u8, s, "✖")) return .{ .len = "✖".len, .class = .orgcode, .quiet = false };
+    if (std.mem.startsWith(u8, s, "✓")) return .{ .len = "✓".len, .class = .done, .quiet = false };
+    if (std.mem.startsWith(u8, s, "▪")) return .{ .len = "▪".len, .class = .meta, .quiet = true };
+    if (std.mem.startsWith(u8, s, "·")) return .{ .len = "·".len, .class = .meta, .quiet = true };
+    return null;
+}
+
+/// Semantic colouring for varv's `*varv threads*` rows and legend on VT/PTY
+/// fallback (mirrors inbox_sgtg2.zig's Mocha roles).
+fn colourVarvList(s: []const u8, cls: []lex.Class) bool {
+    const tr = std.mem.trimStart(u8, s, " ");
+    if ((std.mem.startsWith(u8, tr, "▸ ") or std.mem.startsWith(u8, tr, "▾ ")) and std.mem.indexOf(u8, tr, " archived") != null) {
+        @memset(cls[0..s.len], .meta);
+        return true;
+    }
+    if (std.mem.startsWith(u8, tr, "● you") and std.mem.indexOf(u8, tr, "working") != null) {
+        @memset(cls[0..s.len], .meta);
+        var i: usize = 0;
+        while (i < s.len) {
+            if (glyphPrefix(s[i..])) |g| {
+                @memset(cls[i .. i + g.len], g.class);
+                i += g.len;
+            } else if (std.mem.startsWith(u8, s[i..], "•")) {
+                @memset(cls[i .. i + "•".len], .h2);
+                i += "•".len;
+            } else i += 1;
+        }
+        return true;
+    }
+    var i: usize = 0;
+    var unseen = false;
+    if (std.mem.startsWith(u8, s, "•")) {
+        unseen = true;
+        i = "•".len;
+    } else if (s.len > 0 and s[0] == ' ') {
+        i = 1;
+    } else return false;
+    const g = glyphPrefix(s[i..]) orelse return false;
+    const after_g = i + g.len;
+    if (after_g + 2 >= s.len or s[after_g] != ' ' or s[after_g + 1] != 'T' or !std.ascii.isDigit(s[after_g + 2])) return false;
+
+    @memset(cls[0..s.len], if (g.quiet) .meta else if (unseen) .strong else .text);
+    if (unseen) @memset(cls[0.."•".len], .h2);
+    @memset(cls[i..after_g], g.class);
+    var id_end = after_g + 2;
+    while (id_end < s.len and std.ascii.isDigit(s[id_end])) id_end += 1;
+    @memset(cls[after_g + 1 .. id_end], .meta);
+    if (std.mem.lastIndexOf(u8, s[id_end..], "  ")) |gap| {
+        const meta_start = id_end + gap + 2;
+        @memset(cls[meta_start..s.len], .meta);
+        var m = meta_start;
+        while (m < s.len) : (m += 1) {
+            if ((s[m] == '?' or s[m] == 'f') and m > meta_start and std.ascii.isDigit(s[m - 1])) {
+                var a = m - 1;
+                while (a > meta_start and std.ascii.isDigit(s[a - 1])) a -= 1;
+                @memset(cls[a .. m + 1], if (s[m] == '?') .todo else .h2);
+            }
+        }
+    }
+    return true;
 }
 
 const pre_chars = " \t-('\"{";

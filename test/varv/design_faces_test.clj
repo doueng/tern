@@ -8,13 +8,16 @@
 (defn check [what ok & [info]]
   (if ok (swap! passes inc) (swap! fails conj [what info])))
 
-(let [colors {:text "#cdd6f4" :text-faint "#6c7086" :accent "#cba6f7" :current "#89b4fa"
+(let [colors {:text "#cdd6f4" :text-dim "#a6adc8" :text-faint "#6c7086" :accent "#cba6f7" :current "#89b4fa"
               :danger "#f38ba8" :warn "#f9e2af" :ok "#a6e3a1" :bg "#1e1e2e" :raised "#313244"}
       faces (into {} (varv/token-face-values colors))]
   (check "text is the tokens' text" (= 0xcdd6f4 (faces "text")) faces)
   (check "comments are faint" (= 0x6c7086 (faces "comment")) faces)
   (check "keywords are where you are, definitions the accent"
          (and (= 0x89b4fa (faces "keyword")) (= 0xcba6f7 (faces "def"))) faces)
+  (check "org faces follow the tokens, and hide matches bg for glass"
+         (and (= 0x1e1e2e (faces "hide")) (= 0xcba6f7 (faces "h2")) (= 0x89b4fa (faces "h3"))
+              (= 0xa6adc8 (faces "table")) (= 0x6c7086 (faces "meta")) (= 0xf9e2af (faces "orgcode"))) faces)
   (check "the cursor line and selection are raised"
          (and (= 0x313244 (faces "cursorline")) (= 0x313244 (faces "visual"))) faces)
   (check "every mapped face is one Tern has"

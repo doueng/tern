@@ -249,12 +249,11 @@
 (defn text-cols-of
   "The columns Workers' Markdown wraps to (tern.varv.md) in a window W
   wide: its text area (less the sign column and line numbers, as draw.zig
-  lays it out), less one so a line never touches the edge, where soft wrap
-  would break it again."
+  lays it out), capped at 86 columns for a comfortable reading measure."
   [w]
   (let [gutter (+ (if (tern.core/option "signcolumn") 2 0)
                   (if (or (tern.core/option "number") (tern.core/option "relativenumber")) 5 0))]
-    (max 20 (- w gutter 1))))
+    (max 20 (min 86 (- w gutter 1)))))
 
 (defn text-cols
   "text-cols-of the window showing the Inbox's text, else the widest."
@@ -327,9 +326,9 @@
           latest (or (:latest entry)
                      (:latest (some #(when (= id (:id %)) %) (rows (:sections st)))))]
       (vec (concat sub
-                   ["** Progress"]
+                   ["" "** Progress"]
                    (let [p (get progress id)] (cond (nil? p) ["   …"] (empty? p) ["   nothing yet"] :else p))
-                   ["** Worker"
+                   ["" "** Worker"
                     (str "   " (if latest (str latest "'s transcript") "its Worker's transcript"))])))))
 
 (defn header-status
@@ -1667,13 +1666,16 @@
 (def token-faces
   "Each Tern face a design token colour role draws."
   {"text" :text "message" :text "linenr_cur" :text
+   "strong" :text "emph" :text "under" :text
    "comment" :text-faint "nontext" :text-faint "linenr" :text-faint
-   "keyword" :current "heading" :current "link" :current
-   "def" :accent "which_key" :accent "cursor" :accent
-   "string" :ok "added" :ok
+   "meta" :text-faint "tag" :text-faint "strike" :text-faint
+   "h4" :text-dim "table" :text-dim
+   "keyword" :current "heading" :current "link" :current "h3" :current
+   "def" :accent "which_key" :accent "cursor" :accent "h2" :accent
+   "string" :ok "added" :ok "done" :ok "verbatim" :ok
    "err" :danger "removed" :danger
-   "warn" :warn "changed" :warn
-   "bg" :bg "cursorline" :raised "visual" :raised})
+   "warn" :warn "changed" :warn "todo" :warn "date" :warn "orgcode" :warn
+   "bg" :bg "hide" :bg "cursorline" :raised "visual" :raised})
 
 (defn token-face-values
   "The faces COLORS (the tokens' :color map) sets, as [face rgb]."
