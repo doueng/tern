@@ -13,6 +13,7 @@ const linux = std.os.linux;
 const sys = @import("sys");
 const proto = @import("sgtg2");
 const draw = @import("draw.zig");
+const inbox_sgtg2 = @import("inbox_sgtg2.zig");
 const keys = @import("../keys.zig");
 
 pub const Backend = struct {
@@ -33,6 +34,8 @@ pub const Backend = struct {
     asc: u16 = 19,
     scroll_y_px: f32 = 0,
     prose_mode: bool = false,
+    inbox_mode: bool = false,
+    inbox_override: bool = false,
     req_seq: u64 = 1,
     /// Whole lines of InputRing scroll not yet handed out as keys (nextKey).
     scroll_lines: i32 = 0,
@@ -296,7 +299,11 @@ pub const Backend = struct {
     ) void {
         if (!self.active or self.slab == null) return;
         const slot = self.writer.beginFrame();
-        translateGridSliceToSlot(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.prose_mode, self.glass);
+        if (self.inbox_mode) {
+            inbox_sgtg2.translateInboxSlice(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.glass);
+        } else {
+            translateGridSliceToSlot(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.prose_mode, self.glass);
+        }
         _ = self.writer.commitFrame();
         if (self.wake_fd >= 0) proto.signalWake(self.wake_fd);
     }

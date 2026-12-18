@@ -799,6 +799,14 @@ fn sgtg2Prose(args: []Value) E!Value {
     return .nil;
 }
 
+/// (sgtg2-inbox-mode! on?): force 4C Hybrid Reader + Glass Cards mode on SGTG v2.
+fn sgtg2InboxMode(args: []Value) E!Value {
+    try arity(args, 1, "sgtg2-inbox-mode!");
+    sgtg2_backend.global.inbox_override = args[0].truthy();
+    draw.invalidate();
+    return .nil;
+}
+
 /// (sgtg2-attach-image! id w h rgba-bytes): upload decoded RGBA image via sealed memfd.
 fn sgtg2AttachImage(args: []Value) E!Value {
     try arity(args, 4, "sgtg2-attach-image!");
@@ -1338,6 +1346,7 @@ const entries = [_]Entry{
     .{ .name = "term-write!", .f = termWrite },
     .{ .name = "sgtg2-active?", .f = sgtg2Active },
     .{ .name = "sgtg2-prose!", .f = sgtg2Prose },
+    .{ .name = "sgtg2-inbox-mode!", .f = sgtg2InboxMode },
     .{ .name = "sgtg2-attach-image!", .f = sgtg2AttachImage },
     .{ .name = "set-lang!", .f = setLang },
     .{ .name = "windows", .f = windowList },
