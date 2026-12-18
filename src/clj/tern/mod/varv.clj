@@ -13,7 +13,7 @@
             [tern.control :as control]
             [tern.pair :as pair]))
 
-(declare transcript-keys! open-worker! draw-list! refresh! compose! composer! compose-buf goto! select! jump! tell-selection! redraw! other-pane!)
+(declare transcript-keys! open-worker! draw-list! refresh! compose! composer! compose-buf goto! select! jump! tell-selection! redraw! other-pane! ensure-detail! here)
 
 ;;; varv's code, loaded from its checkout the first time it is needed.
 
@@ -112,6 +112,12 @@
   [& {:keys [cursor]}]
   (t/ex! (str "setlocal " glass-style (if cursor " cursor nocursorline" " nocursor cursorline"))))
 
+(defn- buf-text
+  "The text currently in buffer NAME when it is shown in a window, else nil."
+  [name]
+  (cond (current? name) (tern.core/text 0 (tern.core/buf-len))
+        (window-of name) (in-window (window-of name) #(tern.core/text 0 (tern.core/buf-len)))))
+
 (defn show!
   "Buffer NAME with TEXT, read-only, in language LANG: redrawn in place when
   a window shows it, else shown in this window. With :wrap, a new buffer
@@ -120,7 +126,8 @@
   a new buffer is in varv's glass-style, with no cursor."
   [name text lang & {:keys [wrap glass]}]
   (if-let [h (handle-of name)]
-    (tern.core/set-text! h text)
+    (when (not= text (buf-text name))
+      (tern.core/set-text! h text))
     (do (tern.core/scratch! name text)
         (tern.core/readonly! true)
         (tern.core/set-lang! lang)
@@ -168,7 +175,19 @@
          :seen-keys #{}    ; headings already given their default fold
          :selected nil
          :show-archived false
-         :progress {}}))
+         :progress {}
+         :details {}       ; {id {:final :final-from :stamp :loaded? :stale?}}
+         :threads-by-id {} ; {id {:section :row :latest :stamp}}
+         :loaded? false}))
+
+(defn- thread-stamp [t]
+  [(:updated-at t) (:milestone-seq t) (:execution t) (:worker t) (:final-from t) (:asks-version t) (:draft t)])
+
+(defn- index-threads [{:keys [sections]}]
+  (into {}
+        (for [{:keys [section threads]} sections
+              {:keys [id worker history] :as t} threads]
+          [id {:section section :row t :latest (or worker (last history)) :stamp (thread-stamp t)}])))
 
 (defn rows
   "The threads of SECTIONS as list rows."
@@ -195,20 +214,35 @@
 
 (defn fetch
   "What the Inbox shows, from the controller: {:sections :header :lines}.
-  The outline is varv's own (varv.super.pane/org-view), so both frontends
-  read the same text."
+  In split view, fetches lightweight :sections without every thread's full
+  last message (:final :none, :lines nil), so only the selected thread is
+  fetched and Markdown-rendered. In outline view, fetches the full outline."
   []
-  (let [s (call! {:command :sections :args {:final :full}})
+  (let [outline? (= :outline (:view @inbox))
+        s (call! {:command :sections :args {:final (if outline? :full :none)}})
         stale (stale-names)]
     {:sections s
      :header ((pane 'header) s stale)
-     :lines (vec (str/split-lines ((pane 'org-view) s)))}))
+     :lines (when outline? (vec (str/split-lines ((pane 'org-view) s))))}))
+
+(defn- format-progress [id events]
+  (vec (for [l ((pane 'split-progress) id events 8)
+             :let [[_ time kind text] (str/split (subs l (count "#+progress: ")) #"\t" 4)]]
+         (format "   %s  %-9s %s" time kind text))))
 
 (defn fetch-progress [id]
   (when id
-    (vec (for [l ((pane 'split-progress) id (call! {:command :events :args {:thread id}}) 8)
-               :let [[_ time kind text] (str/split (subs l (count "#+progress: ")) #"\t" 4)]]
-           (format "   %s  %-9s %s" time kind text)))))
+    (format-progress id (call! {:command :events :args {:thread id}}))))
+
+(defn fetch-detail
+  "Fetch thread ID's full detail (:final, :final-from) and recent :progress
+  in one controller round-trip."
+  [id]
+  (when id
+    (let [t (call! {:command :thread :args {:id id :events true}})
+          events (:events t)
+          progress (if (some? events) (format-progress id events) (fetch-progress id))]
+      {:id id :final (:final t) :final-from (:final-from t) :progress progress})))
 
 ;;; Drawing.
 
@@ -235,26 +269,68 @@
   [st cols rendered]
   (assoc st :lines rendered :cols cols))
 
+(defn- with-default-folds-for
+  "FOLDS with the default fold of each heading in LINES not seen before."
+  [st lines]
+  (if (seq lines)
+    (let [keys (set (map :key (v/outline lines)))
+          new (remove (:seen-keys st) keys)
+          defaults (when (seq new) (v/default-folds lines (= :split (:view st))))]
+      (if (seq new)
+        (-> st
+            (update :folds #(into (or % #{}) (filter defaults new)))
+            (update :seen-keys into new))
+        st))
+    st))
+
 (defn- with-default-folds
   "FOLDS with the default fold of each heading not seen before."
-  [{:keys [lines view] :as st}]
-  (let [keys (set (map :key (v/outline lines)))
-        new (remove (:seen-keys st) keys)
-        defaults (v/default-folds lines (= :split view))]
-    (-> st
-        (update :folds #(into (or % #{}) (filter defaults new)))
-        (update :seen-keys into new))))
+  [{:keys [lines] :as st}]
+  (with-default-folds-for st lines))
+
+(defn- thread-org-lines
+  "One thread's Org lines (rendered with Markdown wrapped to COLS)."
+  [section row cols]
+  (let [f (try (pane 'org-thread) (catch Throwable _ nil))
+        raw (if f
+              (vec (str/split-lines (f section row)))
+              (let [row (if (= :loading (:final row)) (assoc row :final "…") row)]
+                (vec (str/split-lines ((pane 'org-view) {:sections [{:section section :threads [row]}]})))))]
+    (md/render raw cols)))
+
+(defn- split-thread-subtree
+  "Thread ID's rendered Org subtree in split mode (on-demand for just ID),
+  keeping a placeholder under Last message while its detail loads."
+  [{:keys [threads-by-id details cols]} id]
+  (when-let [{:keys [section row]} (get threads-by-id id)]
+    (let [d (get details id)
+          merged (cond
+                   (string? (:final row)) row
+                   (:loaded? d) (if-not (str/blank? (:final d))
+                                  (assoc row :final (:final d) :final-from (or (:final-from d) (:final-from row)))
+                                  (dissoc row :final :final-preview :final-from))
+                   (or (:final-from row) (:final-preview row)) (assoc row :final :loading)
+                   :else row)]
+      (thread-org-lines section merged (or cols (text-cols))))))
 
 (defn thread-lines
   "The right side for thread ID: its subtree, its progress, its Worker."
-  [{:keys [lines progress]} id]
-  (let [sub (or (v/subtree lines id) [(str "* GONE " id)])
-        rows (some #(when (= id (:id %)) %) (rows (:sections @inbox)))]
-    (vec (concat sub
-                 ["** Progress"]
-                 (let [p (get progress id)] (cond (nil? p) ["   …"] (empty? p) ["   nothing yet"] :else p))
-                 ["** Worker"
-                  (str "   " (if-let [w (:latest rows)] (str w "'s transcript") "its Worker's transcript"))]))))
+  [{:keys [lines progress threads-by-id loaded?] :as st} id]
+  (cond
+    (nil? id) [(if loaded? "No threads" "Loading…")]
+    :else
+    (let [entry (get threads-by-id id)
+          sub (or (when (seq lines) (v/subtree lines id))
+                  (when (nil? lines) (split-thread-subtree st id))
+                  (when (and (not loaded?) (nil? entry)) [(str "* LOADING " id) "   …"])
+                  [(str "* GONE " id)])
+          latest (or (:latest entry)
+                     (:latest (some #(when (= id (:id %)) %) (rows (:sections st)))))]
+      (vec (concat sub
+                   ["** Progress"]
+                   (let [p (get progress id)] (cond (nil? p) ["   …"] (empty? p) ["   nothing yet"] :else p))
+                   ["** Worker"
+                    (str "   " (if latest (str latest "'s transcript") "its Worker's transcript"))])))))
 
 (defn header-status
   "varv's Inbox header as a quiet status for g?, the Inbox showing no header
@@ -284,11 +360,15 @@
 (defn draw-thread!
   "The selected thread, folded, in *varv thread*; the cursor keeps its place."
   []
-  (let [{:keys [selected lines folds] :as st} @inbox
-        tl (if selected (thread-lines st selected) [])
+  (let [{:keys [selected] :as st} @inbox
+        tl (thread-lines st selected)
+        st' (if (and selected (nil? (:lines st))) (with-default-folds-for st tl) st)
+        folds (:folds st')
         {vl :lines src :src} (v/fold-view tl folds)
         before (when (= selected (:thread-shown st)) (place (:thread-lines st) (:thread-src st) (cursor-line thread-buf)))]
-    (swap! inbox assoc :thread-lines tl :thread-src src :thread-view vl :thread-shown selected)
+    (swap! inbox (fn [cur]
+                   (-> (if (and selected (nil? (:lines cur))) (with-default-folds-for cur tl) cur)
+                       (assoc :thread-lines tl :thread-src src :thread-view vl :thread-shown selected))))
     (when (or (window-of thread-buf) (current? thread-buf))
       (show! thread-buf (str/join "\n" vl) "org" :wrap true :glass true)
       (goto-line! thread-buf (if before
@@ -296,9 +376,11 @@
                                (or (some (fn [[i l]] (when (re-find #"^\*\* [af]\d+" l) i)) (map-indexed vector vl)) 0))))))
 
 (defn draw-list! []
-  (let [{:keys [sections selected show-archived]} @inbox
+  (let [{:keys [sections selected show-archived loaded?]} @inbox
         w (or (some-> (window-of list-buf) :w) 60)
-        {:keys [lines ids]} (v/list-lines (map #(assoc % :age (or (age (:updated-at %)) "")) (rows sections)) (max 30 (- w 2)) show-archived)]
+        {:keys [lines ids]} (if (and (not loaded?) (nil? sections))
+                              {:lines ["Loading…"] :ids [nil]}
+                              (v/list-lines (map #(assoc % :age (or (age (:updated-at %)) "")) (rows sections)) (max 30 (- w 2)) show-archived))]
     (swap! inbox assoc :list-ids (vec ids))
     (show! list-buf (str/join "\n" lines) "org" :glass true)
     (when selected
@@ -306,7 +388,8 @@
         (when (not= i (cursor-line list-buf)) (goto-line! list-buf i))))))
 
 (defn draw-outline! []
-  (let [{:keys [lines folds] :as st} @inbox
+  (let [{:keys [lines folds loaded?] :as st} @inbox
+        lines (or lines (if loaded? ["No threads"] ["Loading…"]))
         {vl :lines src :src} (v/fold-view lines folds)
         before (when (:outline-src st) (place (:outline-lines st) (:outline-src st) (cursor-line outline-buf)))]
     (swap! inbox assoc :outline-lines lines :outline-src src :outline-view vl)
@@ -325,25 +408,29 @@
 
 (defn rewrap!
   "Once the Inbox's window changes width, its Workers' text wraps again
-  (to COLS, else the window's). The follow timer calls it: the wrap runs on
-  a fiber (a large Inbox takes longer than the timer's 200 ms) and lands on
-  the main loop, unless a fetch brought other text meanwhile. One at a time;
-  a wrap stopped midway is tried again on the next tick, quietly."
+  (to COLS, else the window's). In split mode without full :raw-lines, only
+  the selected thread wraps immediately; with :raw-lines (outline or tests),
+  the wrap runs on a fiber and lands on the main loop."
   ([] (when (or (window-of thread-buf) (window-of outline-buf)) (rewrap! (text-cols))))
   ([cols]
    (let [{raw :raw-lines :as st} @inbox]
-     (when (and raw (not= cols (:cols st)) (not (:wrapping st)))
-       (swap! inbox assoc :wrapping cols)
-       (future
-         (let [r (try (md/render raw cols) (catch Throwable e e))]
-           (t/post! (fn []
-                      (swap! inbox dissoc :wrapping)
-                      (cond (instance? InterruptedException r) nil
-                            (instance? Throwable r) (do (swap! inbox assoc :cols cols)
-                                                        (t/error-message (str "varv: wrap: " (or (ex-message r) r))))
-                            (identical? raw (:raw-lines @inbox))
-                            (do (swap! inbox #(with-default-folds (with-markdown % cols r)))
-                                (redraw!)))))))))))
+     (cond
+       (and (nil? raw) (not= cols (:cols st)))
+       (do (swap! inbox assoc :cols cols)
+           (when (or (window-of thread-buf) (current? thread-buf)) (draw-thread!)))
+
+       (and raw (not= cols (:cols st)) (not (:wrapping st)))
+       (do (swap! inbox assoc :wrapping cols)
+           (future
+             (let [r (try (md/render raw cols) (catch Throwable e e))]
+               (t/post! (fn []
+                          (swap! inbox dissoc :wrapping)
+                          (cond (instance? InterruptedException r) nil
+                                (instance? Throwable r) (do (swap! inbox assoc :cols cols)
+                                                            (t/error-message (str "varv: wrap: " (or (ex-message r) r))))
+                                (identical? raw (:raw-lines @inbox))
+                                (do (swap! inbox #(with-default-folds (with-markdown % cols r)))
+                                    (redraw!))))))))))))
 
 (defn- shown-ids
   "The threads Inbox state ST lists, in order: the archived only when shown."
@@ -364,15 +451,93 @@
   (atom 0))
 
 (defn- selection
-  "The thread to select in Inbox state ST' fetched after ST: a goto's
-  thread once the fetch shows it; after an action at the cursor, the thread
-  now on the row it was on (act-in-place!); else as v/choose."
-  [st st']
+  "The thread to select in Inbox state ST' fetched after ST at generation GEN:
+  a goto's thread once the fetch shows it; after an action at the cursor, the
+  thread now on the row it was on (act-in-place!), only once a fetch started
+  after the action; else as v/choose."
+  [st st' gen]
   (let [now (shown-ids st')
-        {:keys [pos]} (:anchor st)]
+        {:keys [pos] anchor-gen :gen} (:anchor st)]
     (or (some #{(:thread (:jump st))} now)
-        (when (and pos (seq now)) (get now (min pos (dec (count now)))))
+        (when (and pos (< (or anchor-gen 0) gen) (seq now)) (get now (min pos (dec (count now)))))
         (v/choose (:selected st) (shown-ids st) now (set (waiting-ids-of st'))))))
+
+(defn- detail-needed?
+  "Whether thread ID in Inbox state ST needs a detail/progress fetch."
+  [{:keys [raw-lines details progress threads-by-id]} id]
+  (when id
+    (if (nil? raw-lines)
+      (let [d (get details id)
+            stamp (get-in threads-by-id [id :stamp])]
+        (or (nil? d) (not (:loaded? d)) (:stale? d) (and stamp (not= stamp (:stamp d))) (nil? (get progress id))))
+      (nil? (get progress id)))))
+
+(defn- mark-stale-details
+  "Keep cached details whose thread stamp still matches BY-ID; mark changed
+  ones stale so the viewed thread does not flicker while refreshing."
+  [details by-id]
+  (into {}
+        (for [[id d] details
+              :let [stamp (get-in by-id [id :stamp])]
+              :when stamp]
+          [id (if (= stamp (:stamp d)) d (assoc d :stale? true))])))
+
+(defn- store-detail!
+  "Record fetched DETAIL for its own thread ID (never another selected thread)
+  and redraw if ID is still selected."
+  [id {:keys [final final-from progress]} stamp]
+  (swap! inbox (fn [st]
+                 (let [stamp (or stamp (get-in st [:threads-by-id id :stamp]))]
+                   (cond-> st
+                     (some? progress) (assoc-in [:progress id] progress)
+                     (nil? (:raw-lines st))
+                     (assoc-in [:details id] {:final final :final-from final-from :stamp stamp :loaded? true :stale? false})))))
+  (when (= id (:selected @inbox))
+    (draw-thread!)))
+
+(defonce ^:private detail-loader
+  ;; Single-flight latest-wins detail fetcher: {:running bool :wanted id}.
+  ;; Rapid j/k skips intermediate threads and fetches the landed one at once.
+  (atom {:running false :wanted nil}))
+
+(defn- neighbor-to-prefetch
+  "An uncached thread beside :selected in :list-ids to prefetch quietly."
+  [{:keys [raw-lines selected list-ids] :as st}]
+  (when (and (nil? raw-lines) selected (seq list-ids))
+    (when-let [i (some (fn [[idx x]] (when (= x selected) idx)) (map-indexed vector list-ids))]
+      (let [next-id (some #(when (string? %) %) (subvec list-ids (inc i)))
+            prev-id (some #(when (string? %) %) (rseq (subvec list-ids 0 i)))]
+        (some #(when (and % (detail-needed? st %)) %) [next-id prev-id])))))
+
+(defn- run-detail-loader! []
+  (when-let [id (let [st @inbox
+                      {:keys [running wanted]} @detail-loader]
+                  (when-not running
+                    (or (when wanted (swap! detail-loader assoc :running true :wanted nil) wanted)
+                        (when-let [p (neighbor-to-prefetch st)]
+                          (swap! detail-loader assoc :running true)
+                          p))))]
+    (let [st @inbox
+          split? (nil? (:raw-lines st))
+          stamp (get-in st [:threads-by-id id :stamp])]
+      (async! (fn []
+                (if split?
+                  (fetch-detail id)
+                  {:id id :progress (fetch-progress id)}))
+              (fn [d]
+                (swap! detail-loader assoc :running false)
+                (when d (store-detail! id d stamp))
+                (run-detail-loader!))
+              (fn [_]
+                (swap! detail-loader assoc :running false)
+                (when (:wanted @detail-loader) (run-detail-loader!)))))))
+
+(defn ensure-detail!
+  "Ensure thread ID's detail and progress are fetched, coalescing rapid moves."
+  [id & {:keys [force]}]
+  (when (and id (or force (detail-needed? @inbox id)))
+    (swap! detail-loader assoc :wanted id)
+    (run-detail-loader!)))
 
 (defn refresh!
   "Fetch the Inbox from the controller, then redraw what shows it. One fetch
@@ -384,25 +549,62 @@
     (reset! refreshing :again)
     (do (reset! refreshing :running)
         (async! (let [gen (swap! fetches inc)
-                      cols (text-cols)]
-                  (fn [] (try (let [r (fetch)]
-                                (assoc r :progress (fetch-progress (:selected @inbox)) ::gen gen
-                                       ::cols cols ::rendered (md/render (:lines r) cols)))
-                              (catch Throwable e {::failed e}))))
-                (fn [{:keys [progress] ::keys [failed gen cols rendered] :as r}]
+                      cols (text-cols)
+                      sel0 (:selected @inbox)]
+                  (fn []
+                    (try
+                      (let [r (fetch)
+                            ls (:lines r)
+                            by-id (index-threads (:sections r))
+                            stamp0 (get-in by-id [sel0 :stamp])]
+                        (if (some? ls)
+                          (assoc r ::gen gen ::cols cols ::by-id by-id
+                                 ::rendered (md/render ls cols)
+                                 ::progress-id sel0
+                                 ::progress (when sel0 (fetch-progress sel0)))
+                          (assoc r ::gen gen ::cols cols ::by-id by-id
+                                 ::detail-id sel0 ::detail-stamp stamp0
+                                 ::detail (when (and sel0 (get by-id sel0)) (fetch-detail sel0)))))
+                      (catch Throwable e {::failed e}))))
+                (fn [{::keys [failed gen cols rendered by-id progress-id progress detail-id detail detail-stamp] :as r}]
                   (let [again (= :again @refreshing)]
                     (reset! refreshing :idle)
                     (if failed
                       (t/error-message (str "varv: " (or (ex-message failed) failed)))
-                      (let [was (:selected @inbox)]
-                        (swap! inbox (fn [st] (let [st' (with-default-folds (cond-> (with-markdown (merge st (-> r (dissoc :progress ::gen ::cols ::rendered :lines) (assoc :raw-lines (:lines r)))) cols rendered)
-                                                                               (:selected st) (assoc-in [:progress (:selected st)] progress)))]
-                                                (cond-> (assoc st' :selected (selection st st'))
-                                                  (some-> (:anchor st) :gen (< gen)) (dissoc :anchor)))))
-                        (redraw!)
-                        (let [now (:selected @inbox)]
-                          (when (and now (not= now was)) (select! now)))
-                        (jump! again)))
+                      (do
+                        ;; Sync selection from list cursor first if the user moved while refresh ran.
+                        (when (current? list-buf)
+                          (let [{:keys [thread]} (here)]
+                            (when (and thread (not= thread (:selected @inbox)))
+                              (swap! inbox #(-> % (assoc :selected thread) (dissoc :anchor))))))
+                        (let [was (:selected @inbox)
+                              ls (:lines r)]
+                          (swap! inbox
+                                 (fn [st]
+                                   (let [base (-> (merge st (dissoc r ::failed ::gen ::cols ::rendered ::by-id
+                                                                    ::progress-id ::progress ::detail-id ::detail ::detail-stamp :lines))
+                                                  (assoc :raw-lines ls :threads-by-id by-id :loaded? true)
+                                                  (update :details mark-stale-details by-id))
+                                         st' (if (some? ls)
+                                               (with-default-folds (with-markdown base cols rendered))
+                                               (assoc base :lines nil :cols cols))
+                                         st' (cond-> st'
+                                               (and progress-id (some? progress))
+                                               (assoc-in [:progress progress-id] progress)
+                                               (and detail-id detail)
+                                               (-> (assoc-in [:details detail-id]
+                                                             {:final (:final detail) :final-from (:final-from detail)
+                                                              :stamp (or detail-stamp (get-in by-id [detail-id :stamp]))
+                                                              :loaded? true :stale? false})
+                                                   (cond-> (some? (:progress detail)) (assoc-in [:progress detail-id] (:progress detail)))))
+                                         sel (selection st st' gen)]
+                                     (cond-> (assoc st' :selected sel)
+                                       (some-> (:anchor st) :gen (< gen)) (dissoc :anchor)))))
+                          (redraw!)
+                          (let [now (:selected @inbox)]
+                            (when (and now (or (not= now was) (detail-needed? @inbox now)))
+                              (ensure-detail! now)))
+                          (jump! again))))
                     (when again (refresh!))))))))
 
 ;;; Push: the controller connects to a registered port after each commit
@@ -479,23 +681,41 @@
 
 (defonce last-selected (atom nil))
 
+(defonce ^:private tell-state (atom {:running false :wanted nil}))
+
+(defn- flush-selection! []
+  (when-let [[thread ask] (let [{:keys [running wanted]} @tell-state]
+                            (when (and (not running) wanted)
+                              (swap! tell-state assoc :running true :wanted nil)
+                              wanted))]
+    (async! #((pane 'select!) thread ask)
+            (fn [_] (swap! tell-state assoc :running false) (flush-selection!))
+            (fn [_] (swap! tell-state assoc :running false) (flush-selection!)))))
+
 (defn tell-selection!
   "After a command in the Inbox: tell varv which thread and ask the cursor is
-  on, as the Emacs Inbox does, so voice answers there."
+  on, as the Emacs Inbox does, so voice answers there. Coalesced so rapid
+  navigation writes only the latest place."
   []
   (when (#{list-buf thread-buf outline-buf} (:name (t/buffer)))
     (let [{:keys [thread ask]} (here)]
       (when (and thread (not= [thread ask] @last-selected))
         (reset! last-selected [thread ask])
-        (async! #((pane 'select!) thread ask))))))
+        (swap! tell-state assoc :wanted [thread ask])
+        (flush-selection!)))))
 
 (defn select!
   "Thread ID becomes the selected one: the list's cursor goes to it and the
-  pane under the list shows it, its progress fetched."
+  pane above the list shows it immediately (with a placeholder while detail
+  loads), then fetches its detail and progress."
   [id]
-  (swap! inbox assoc :selected id)
+  (swap! inbox #(-> % (assoc :selected id) (dissoc :anchor)))
+  (when-let [ids (:list-ids @inbox)]
+    (when-let [i (some (fn [[idx x]] (when (= x id) idx)) (map-indexed vector ids))]
+      (when (not= i (cursor-line list-buf))
+        (goto-line! list-buf i))))
   (draw-thread!)
-  (async! #(fetch-progress id) (fn [p] (swap! inbox assoc-in [:progress id] p) (when (= id (:selected @inbox)) (draw-thread!)))))
+  (ensure-detail! id))
 
 (defn follow-list!
   "In the thread list: whatever moved its cursor (j, k, gg, G, a search,
@@ -591,9 +811,11 @@
 (defn- step-list! [n]
   (let [ids (:list-ids @inbox)
         [l _] (tern.core/line-col)
-        nxt (loop [i (+ l n)] (cond (or (< i 0) (>= i (count ids))) l (string? (get ids i)) i :else (recur (+ i n))))]
-    (goto-line! list-buf nxt)
-    (when-let [id (get ids nxt)] (when (string? id) (select! id)))))
+        nxt (loop [i (+ l n)] (cond (or (< i 0) (>= i (count ids))) l (string? (get ids i)) i :else (recur (+ i n))))
+        id (get ids nxt)]
+    (when (not= nxt l) (goto-line! list-buf nxt))
+    (when (and (string? id) (or (not= nxt l) (not= id (:selected @inbox))))
+      (select! id))))
 
 (defcommand varv-threads-next "Next thread." [] (step-list! 1))
 (defcommand varv-threads-previous "Previous thread." [] (step-list! -1))
@@ -632,8 +854,9 @@
       (redraw!))))
 
 (defcommand varv-inbox-fold-all "Fold every heading, or unfold them all (S-TAB)." []
-  (swap! inbox (fn [{:keys [lines folds] :as st}]
-                 (let [all (set (map :key (v/outline lines)))]
+  (swap! inbox (fn [{:keys [view lines thread-lines folds] :as st}]
+                 (let [src (if (and (= :split view) (nil? lines)) thread-lines lines)
+                       all (set (map :key (v/outline (or src []))))]
                    (assoc st :folds (if (seq folds) #{} (set (filter #(str/includes? % "/") all)))))))
   (redraw!))
 
@@ -1419,7 +1642,7 @@
   varv-inbox starts has drawn it."
   [thread ask]
   (when thread
-    (swap! inbox assoc :selected thread :jump {:thread thread :ask ask})
+    (swap! inbox #(-> % (assoc :selected thread :jump {:thread thread :ask ask}) (dissoc :anchor)))
     (t/run-command "varv-inbox")
     (select! thread)))
 

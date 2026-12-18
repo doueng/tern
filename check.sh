@@ -142,6 +142,9 @@ TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/markdown_e2e.clj")'
 echo '== varv inbox cursor (r, M and the other verbs that re-sort the list keep the cursor on its row; a push keeps the thread)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/inbox_cursor_test.clj")'
 
+echo '== varv inbox sync (split on-demand detail + placeholder, no cross-thread progress/detail race, instant engine-motion follow, prefetch)'
+TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/inbox_sync_test.clj")'
+
 echo '== varv follow deadline (a large Inbox rewraps on a fiber; slow or stopped varv: the follow timer never reaches its deadline)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/follow_deadline_test.clj")'
 

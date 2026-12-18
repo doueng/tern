@@ -336,13 +336,22 @@
   [body k]
   (mapv #(if (frame-line? %) % (subs % (min k (lead %)))) body))
 
+(def ^:private memo-limit 4096)
+
 (defonce ^:private memo (atom {}))
 
 (defn- convert-body [body level cols]
   (let [k [body level cols]]
     (or (@memo k)
         (let [v (convert (dedent body (inc level)) {:level level :cols cols})]
-          (swap! memo #(assoc (if (> (count %) 512) {} %) k v))
+          (swap! memo (fn [m]
+                        (let [m (if (>= (count m) memo-limit)
+                                  (let [same-width (into {} (filter #(= cols (nth (key %) 2))) m)]
+                                    (if (< (count same-width) memo-limit)
+                                      same-width
+                                      (into {} (drop (quot memo-limit 2) m))))
+                                  m)]
+                          (assoc m k v))))
           v))))
 
 (defn render

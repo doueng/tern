@@ -281,5 +281,17 @@
     (is (= out1 out2) "cached render returns identical lines")
     (is (= out1 (md/render out1 100)) "large message render is idempotent")))
 
+(deftest memo-does-not-thrash-over-600-threads
+  (let [lines (vec (mapcat (fn [i]
+                             [(str "* QUIET T" i " thread " i)
+                              "** Last message from W1"
+                              (str "   Report **#" i "** with `code-" i "`")])
+                           (range 600)))
+        out1 (md/render lines 100)
+        cache-after-1 (count @@#'md/memo)
+        out2 (md/render lines 100)]
+    (is (= out1 out2))
+    (is (>= cache-after-1 600) "cache holds >512 bodies without wiping itself")))
+
 (let [{:keys [fail error]} (run-tests 'md-test)]
   (when-not (System/getProperty "md-test.repl") (System/exit (if (zero? (+ fail error)) 0 1))))
