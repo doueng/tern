@@ -1834,22 +1834,19 @@
   the Tern that shows varv (not the popup), when :panes is on."
   []
   (when (and (:panes @config) (frontend?) (pair/available?))
-    (let [rows (pane-rows)]
-      (cond (nil? rows) (when (pair/attached?) (pair/stop!))
-            (pair/attached?) (pair/want-rows! rows)
-            :else (pair/start! rows)))))
+    (pair/sync! :varv (pane-rows))))
 
 (defn panes!
   "Whether the views' bottom part shows in a Rex pane of its own: true by
   default under Rex. In init.clj, (tern.mod.varv/panes! false)."
   [on]
   (swap! config assoc :panes (boolean on))
-  (when-not on (pair/stop!)))
+  (when-not on (pair/sync! :varv nil)))
 
 (defn init! []
   (bind-keys!)
   ;; Closing the bottom pane closes the view, as closing its window would.
-  (t/add-hook! :pair-closed ::panes #(when (frontend?) (t/ex! "qa!")))
+  (t/add-hook! :pair-closed ::panes (fn [owner] (when (and (= :varv owner) (frontend?)) (t/ex! "qa!"))))
   (t/every! ::panes 200 sync-pane!)
   (t/add-hook! :after-command ::follow follow-list!)
   (t/every! ::follow 150 #(do (follow-list!) (tell-selection!) (rewrap!)))

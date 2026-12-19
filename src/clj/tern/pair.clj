@@ -16,17 +16,20 @@
   brings blocks back as bare shells); this Tern closes such a leftover of
   its own before it splits again. Closing either pane closes the other: Tern's exit
   ends the attach, and the attach's end runs the :pair-closed hook (the
-  Inbox quits on it).
+  Inbox quits on it). A view opens its pane with sync!, which names it the
+  pane's owner, and leaves any other owner's alone.
 
   Outside Rex, or when the split fails, nothing changes: the view keeps
   its in-process split."
   (:require [clojure.string :as str]
             [tern.api :as t]
+            [tern.pair.owner :as owner]
             [tern.reload :as reload]))
 
 (defonce state
   ;; nil, or {:listen fd :path socket :conn fd :block the pane's Rex block
-  ;; :rows the rows asked for :focused the terminal (0, 1) Rex last focused}.
+  ;; :rows the rows asked for :focused the terminal (0, 1) Rex last focused
+  ;; :owner the view that opened it (:varv, :utkik), nil for :pair}.
   (atom nil))
 
 (defn info "tern.core/pair: nil, or {:rows :split :screen :key-from}." [] (tern.core/pair))
@@ -102,8 +105,9 @@
 (defn start!
   "Split a pane of ROWS rows below this one in Rex or Kaj and draw into it. Does
   nothing outside Rex/Kaj or when a pair is already there; ON-DONE runs on the
-  main loop with true once the pane attached, false when it failed."
-  [rows & [on-done]]
+  main loop with true once the pane attached, false when it failed. OWNER
+  names the view it is for (see sync!)."
+  [rows & [on-done owner]]
   (let [done (fn [ok] (when on-done (t/post! #(on-done ok))))]
     (cond
       (attached?) (done true)
@@ -113,7 +117,7 @@
             path (str (reload/run-dir) "/pair-" (or (:pid @reload/me) (rand-int 1000000)) ".sock")
             _ (.mkdirs (java.io.File. (reload/run-dir)))
             l (tern.core/pair-listen! path)]
-        (reset! state {:listen l :path path :rows rows :focused 0 :backend backend})
+        (reset! state {:listen l :path path :rows rows :focused 0 :backend backend :owner owner})
         (serve! l)
         (future
           (let [{:keys [exit out err]}
@@ -153,11 +157,12 @@
 
 (defn- closed!
   "The attach on connection C ended (its pane closed): the screen is one
-  terminal again, and :pair-closed runs."
+  terminal again, and :pair-closed runs with the pane's owner."
   [c]
   (when (= c (:conn @state))
-    (stop!)
-    (t/run-hook :pair-closed)))
+    (let [owner (:owner @state)]
+      (stop!)
+      (t/run-hook :pair-closed owner))))
 
 (defn want-rows!
   "Ask for a bottom pane ROWS high (its mode line and the command line
@@ -169,6 +174,19 @@
       (if (= :kaj backend)
         (future (kaj! "pair.rows" block (str rows)))
         (future (apply rex! (in-session ["block" "rename" block (label rows (rex-block))])))))))
+
+(defn sync!
+  "The pane as view OWNER wants it: ROWS high, or none when ROWS is nil.
+  A pane another owner opened is left alone, so two views in one Tern (the
+  varv Inbox and utkik's) never close or resize each other's: one closes
+  its own when it goes, then the other opens its own."
+  [who rows]
+  (let [st @state]
+    (case (owner/step (when st (or (:owner st) ::pair)) who rows)
+      :stop (stop!)
+      :start (start! rows nil who)
+      :resize (want-rows! rows)
+      nil)))
 
 (defn- focus-pane!
   "Ask Rex or Kaj to focus terminal T's pane: 0 this Tern's, 1 the pair's."

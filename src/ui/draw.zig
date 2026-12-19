@@ -982,6 +982,17 @@ fn isInboxName(name: []const u8) bool {
     return false;
 }
 
+/// Whether any window covering rows [r0..r1) shows one of utkik's inbox
+/// buffers, which SGTG v2 draws all in JetBrains Mono.
+fn isUtkikSlice(ed: *Editor, r0: u16, r1: u16) bool {
+    for (&ed.wins) |*w| {
+        if (!w.used) continue;
+        if (w.y >= r1 or w.y + w.h <= r0) continue;
+        if (std.mem.startsWith(u8, ed.bufName(w.buf), "*utkik ")) return true;
+    }
+    return false;
+}
+
 fn isInboxSlice(ed: *Editor, r0: u16, r1: u16) bool {
     for (&ed.wins) |*w| {
         if (!w.used) continue;
@@ -1067,10 +1078,13 @@ pub fn frame(ed: *Editor, v: *Vim) void {
             sgtg2_backend.pair.glass = ed.opts.glass;
             sgtg2_backend.global.inbox_mode = !editing_text and (sgtg2_backend.global.inbox_override or isInboxSlice(ed, 0, top_r));
             sgtg2_backend.pair.inbox_mode = !editing_text and (sgtg2_backend.global.inbox_override or isInboxSlice(ed, top_r, rows));
+            sgtg2_backend.global.inbox_mono = isUtkikSlice(ed, 0, top_r);
+            sgtg2_backend.pair.inbox_mono = isUtkikSlice(ed, top_r, rows);
             sgtg2_backend.global.publishGridSlice(&grid, &prev, &prev_valid, 0, top_r, cols, cy, cx, cur_style, cur_vis and cy < top_r);
             sgtg2_backend.pair.publishGridSlice(&grid, &prev, &prev_pair_valid, top_r, bot_r, cols, cy -| top_r, cx, cur_style, cur_vis and cy >= top_r);
         } else {
             sgtg2_backend.global.inbox_mode = !editing_text and (sgtg2_backend.global.inbox_override or isInboxSlice(ed, 0, rows));
+            sgtg2_backend.global.inbox_mono = isUtkikSlice(ed, 0, rows);
             sgtg2_backend.global.publishGridSlice(&grid, &prev, &prev_valid, 0, rows, cols, cy, cx, cur_style, cur_vis);
         }
         return;

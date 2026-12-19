@@ -1,6 +1,7 @@
 ;; Utkik's decision inbox in Tern: every source's threads (varv, agy, local
 ;; and any later connector) with their open decision cards, the selected
-;; thread over the thread list (gv: every thread in one outline). It talks
+;; thread over the thread list, under Kaj a pane of its own (tern.pair) as in
+;; varv's Inbox (gv: every thread in one outline). It talks
 ;; only to `utkik serve`'s loopback EDN socket (tern.utkik.client) and never
 ;; loads varv's code; tern.utkik.view holds the pure parts. On a varv thread
 ;; RET and J reach into tern.mod.varv when it is loaded.
@@ -8,6 +9,7 @@
   (:require [clojure.string :as str]
             [tern.api :as t :refer [defcommand]]
             [tern.control :as control]
+            [tern.pair :as pair]
             [tern.utkik.client :as client]
             [tern.utkik.view :as v]))
 
@@ -93,7 +95,12 @@
 
 ;;; State.
 
-(defonce config (atom {:list-rows 10}))
+(defonce config
+  ;; :list-rows, the thread list's height under the selected thread. :panes,
+  ;; whether the list shows in a Kaj pane of its own under the thread
+  ;; (tern.pair), as varv's Inbox does: TERN_UTKIK_PANES=0 or (panes! false)
+  ;; turns that off.
+  (atom {:list-rows 10 :panes (not= "0" (System/getenv "TERN_UTKIK_PANES"))}))
 
 (defonce inbox
   (atom {:view :split        ; or :outline (gv)
@@ -689,8 +696,36 @@
   (doseq [[k c] compose-keys] (t/bind! [:buffer compose-buf] k c))
   (t/bind! [:normal] "SPC o u" "utkik-inbox" "Utkik inbox"))
 
+;;; Panes: the thread list in a Kaj pane of its own under the thread's
+;;; (tern.pair), which segel stacks with a gap, each pane its own glass.
+
+(defn pane-rows
+  "The rows the list's pane wants, the command line included; nil unless the
+  split view shows."
+  []
+  (when (and (window-of list-buf) (window-of thread-buf))
+    (inc (:list-rows @config))))
+
+(defn sync-pane!
+  "The list's pane as the view wants it: made, sized, or closed. Only in the
+  Tern that shows utkik, when :panes is on; a varv Inbox's pane in the same
+  Tern is left alone (pair/sync!)."
+  []
+  (when (and (:panes @config) (frontend?) (pair/available?))
+    (pair/sync! :utkik (pane-rows))))
+
+(defn panes!
+  "Whether the thread list shows in a Kaj pane of its own: true by default
+  under Kaj. In init.clj, (tern.mod.utkik/panes! false)."
+  [on]
+  (swap! config assoc :panes (boolean on))
+  (when-not on (pair/sync! :utkik nil)))
+
 (defn init! []
   (bind-keys!)
+  ;; Closing the list's pane closes the view, as closing its window would.
+  (t/add-hook! :pair-closed ::panes (fn [owner] (when (and (= :utkik owner) (frontend?)) (t/ex! "qa!"))))
+  (t/every! ::panes 200 sync-pane!)
   (t/add-hook! :after-command ::follow follow-list!)
   (t/every! ::follow 150 follow-list!)
   (t/add-hook! :startup ::env start-from-env!)

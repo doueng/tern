@@ -36,6 +36,8 @@ pub const Backend = struct {
     prose_mode: bool = false,
     inbox_mode: bool = false,
     inbox_override: bool = false,
+    /// Inbox spans all in JetBrains Mono (a slice showing utkik's panes).
+    inbox_mono: bool = false,
     req_seq: u64 = 1,
     /// Whole lines of InputRing scroll not yet handed out as keys (nextKey).
     scroll_lines: i32 = 0,
@@ -323,7 +325,7 @@ pub const Backend = struct {
         if (!self.active or self.slab == null) return;
         const slot = self.writer.beginFrame();
         if (self.inbox_mode) {
-            inbox_sgtg2.translateInboxSlice(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.glass);
+            inbox_sgtg2.translateInboxSlice(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.glass, self.inbox_mono);
         } else {
             translateGridSliceToSlot(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.prose_mode, self.glass);
         }

@@ -25,6 +25,7 @@ const libs = [_]snabb.Lib{
     .{ .name = "tern.reload", .src = @embedFile("clj/tern/reload.clj") },
     .{ .name = "tern.resume", .src = @embedFile("clj/tern/resume.clj") },
     .{ .name = "tern.control", .src = @embedFile("clj/tern/control.clj") },
+    .{ .name = "tern.pair.owner", .src = @embedFile("clj/tern/pair/owner.clj") },
     .{ .name = "tern.pair", .src = @embedFile("clj/tern/pair.clj") },
     .{ .name = "tern.main", .src = @embedFile("clj/tern/main.clj") },
     .{ .name = "tern.default", .src = @embedFile("clj/tern/default.clj") },

@@ -17,6 +17,9 @@
 //!   - Thread list (`*varv threads*`): crisp JetBrains Mono with semantic Catppuccin Mocha column
 //!     colours, rounded glass selection pill, and hairline group separators
 //!
+//! Utkik's panes (`mono`) draw every span in JetBrains Mono, as the varv web
+//! Inbox does: a proportional face becomes its mono twin.
+//!
 //! Zero heap allocations on the frame path.
 const std = @import("std");
 const proto = @import("sgtg2");
@@ -135,12 +138,26 @@ const RowInfo = struct {
     accent: draw.Rgb = col_accent,
 };
 
+/// FACE's JetBrains Mono twin: a prose face's mono counterpart, else FACE.
+fn monoTwin(face: proto.FontFaceId) proto.FontFaceId {
+    return switch (face) {
+        .prose_regular => .mono_regular,
+        .prose_bold => .mono_bold,
+        .prose_italic => .mono_italic,
+        .prose_bold_italic => .mono_bold_italic,
+        else => face,
+    };
+}
+
 const Arena = struct {
     slot: *proto.FrameSlot,
     span_n: u32 = 0,
     utf8_n: u32 = 0,
     rect_n: u32 = 0,
     img_n: u32 = 0,
+    /// Every span in JetBrains Mono: a proportional face becomes its mono twin
+    /// (utkik's panes, like the varv web Inbox since T595).
+    mono: bool = false,
 
     fn addRect(self: *Arena, rc: proto.LayerRect) void {
         if (self.rect_n >= proto.MAX_RECTS) return;
@@ -184,7 +201,7 @@ const Arena = struct {
             .utf8_off = off,
             .utf8_len = @intCast(len),
             .font_px = @max(font_px, 8),
-            .face_id = @intFromEnum(face_id),
+            .face_id = @intFromEnum(if (self.mono) monoTwin(face_id) else face_id),
             .flags = proto.SPAN_APPLY_SCROLL,
             .fg_rgba = sgtg2_backend.rgbToRgba(fg, alpha),
         };
@@ -539,6 +556,7 @@ pub fn translateInboxSlice(
     asc: u16,
     scroll_y_px: f32,
     glass: bool,
+    mono: bool,
 ) void {
     const cw_f: f32 = @floatFromInt(@max(cell_w, 1));
     const ch_f: f32 = @floatFromInt(@max(cell_h, 1));
@@ -577,7 +595,7 @@ pub fn translateInboxSlice(
     const curline_bg = draw.face(.cursorline);
 
     var info: [proto.MAX_ROWS]RowInfo = undefined;
-    var arena = Arena{ .slot = slot };
+    var arena = Arena{ .slot = slot, .mono = mono };
     var in_code = false;
     var in_card = false;
     var card_accent: draw.Rgb = col_accent;
@@ -1283,7 +1301,7 @@ test "4C inbox renderer emits title spans, ask glass card with accent stripe, pr
     fillRow(grid, 13, " ✓ T577 factd disabled after crashing         1h", col_text, false, null);
 
     var pv = false;
-    translateInboxSlice(slot, grid, prev, &pv, 0, 14, 90, 11, 0, proto.CURSOR_UNDERLINE, false, 15, 34, 25, 27, 0.0, true);
+    translateInboxSlice(slot, grid, prev, &pv, 0, 14, 90, 11, 0, proto.CURSOR_UNDERLINE, false, 15, 34, 25, 27, 0.0, true, false);
 
     try t.expect(pv);
     // Rects: ask card + left accent stripe + picked option pill + code frame + title divider + Last message divider + list group divider + list selection pill + title status pill
@@ -1375,7 +1393,8 @@ test "property: translateInboxSlice respects proto FrameSlot bounds across sizes
             }
             var pv = r.boolean();
             slot.meta = .{};
-            translateInboxSlice(slot, grid, prev, &pv, 0, ri, ci, if (ri > 0) r.uintLessThan(u16, ri) else 0, 0, proto.CURSOR_UNDERLINE, r.boolean(), 15, 34, 25, 27, 0.0, r.boolean());
+            const mono = r.boolean();
+            translateInboxSlice(slot, grid, prev, &pv, 0, ri, ci, if (ri > 0) r.uintLessThan(u16, ri) else 0, 0, proto.CURSOR_UNDERLINE, r.boolean(), 15, 34, 25, 27, 0.0, r.boolean(), mono);
             try t.expect(pv);
             try t.expect(slot.meta.rows <= proto.MAX_ROWS);
             try t.expect(slot.meta.cols <= draw.cols_max);
@@ -1387,6 +1406,8 @@ test "property: translateInboxSlice respects proto FrameSlot bounds across sizes
             try t.expect(slot.meta.image_count <= proto.MAX_IMAGES);
             for (slot.spans[0..slot.meta.span_count]) |*sp| {
                 try t.expect(proto.spanText(slot, &slot.meta, sp) != null);
+                // Mono (utkik's panes): no span is in a proportional face.
+                if (mono) try t.expect(sp.face_id < @intFromEnum(proto.FontFaceId.prose_regular) or sp.face_id > @intFromEnum(proto.FontFaceId.prose_bold_italic));
             }
         }
     }
@@ -1428,7 +1449,7 @@ const UtkikFixture = struct {
     }
     fn render(f: UtkikFixture, rows: u16) void {
         var pv = false;
-        translateInboxSlice(f.slot, f.grid, f.prev, &pv, 0, rows, 100, 0, 0, proto.CURSOR_UNDERLINE, false, 15, 34, 25, 27, 0.0, true);
+        translateInboxSlice(f.slot, f.grid, f.prev, &pv, 0, rows, 100, 0, 0, proto.CURSOR_UNDERLINE, false, 15, 34, 25, 27, 0.0, true, true);
     }
     fn hasSpan(f: UtkikFixture, text: []const u8, fg: ?draw.Rgb) bool {
         for (f.slot.spans[0..f.slot.meta.span_count]) |*sp| {

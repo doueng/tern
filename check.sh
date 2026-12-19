@@ -128,6 +128,8 @@ snabb "$snabb_dir/test/libc_exports.bb" "$libc_s" src bench "$snabb_dir/runtime"
 
 echo '== varv view (tern.varv.view: folds, transcripts, images, selection, a thread'\''s Workers)'
 snabb -cp src/clj test/varv/view_test.clj
+echo '== pair owner (T607: neither the varv Inbox nor utkik closes or resizes a pane the other opened; no flapping)'
+snabb -cp src/clj test/pair_owner_test.clj 500
 
 # After the release build, so these test this checkout's varv module, not the last build's.
 echo '== varv keys (M-j and M-k page the views, from the composer and the list too, in normal and insert; Cmd+V in a transcript pastes into its composer; r in the Inbox marks the thread read; C-j and C-k between a transcript and its box)'
