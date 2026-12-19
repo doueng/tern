@@ -5,11 +5,8 @@
 ;; UTKIK_DATA_DIR must name a running daemon seeded by the caller (see
 ;; the verify evidence of T599); run it as
 ;;   UTKIK_DATA_DIR=... TERN_LEADER=/dev/null build/tern --eval '(load-file "test/utkik/inbox_e2e.clj")'
-(require '[clojure.string :as str] '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.org])
-(load-file "src/clj/tern/utkik/client.clj")
-(load-file "src/clj/tern/utkik/view.clj")
-(load-file "src/clj/tern/mod/utkik.clj") ; this checkout's module, not the build's
-(require '[tern.mod.utkik :as u] '[tern.utkik.client :as client])
+(require '[clojure.string :as str] '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.org]
+         '[tern.mod.utkik :as u] '[tern.utkik.client :as client])
 (tern.default/init!)
 (t/modules! :org :utkik)
 (u/bind-keys!)
