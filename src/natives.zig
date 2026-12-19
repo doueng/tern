@@ -108,9 +108,10 @@ fn readKey(args: []Value) E!Value {
     if (!term.pending()) {
         if (sgtg2_backend.global.nextKey()) |k| return fixV(term.fromSurface(k));
         if (sgtg2_backend.pair.nextKey()) |k| return fixV(term.fromSurfaceOf(1, k));
-        // On an SGTG v2 surface keys also come through its InputRing, which
-        // has no descriptor to wait on: wait on stdin (kaj ctl input, the
-        // pane's PTY) in slices of ring_poll_ms and look at the ring between.
+        // An SGTG v2 surface's InputRing (scroll; keys too on a standalone
+        // segel surface, under Kaj the PTY carries them: T602) has no
+        // descriptor to wait on: wait on stdin (the pane's PTY) in slices of
+        // ring_poll_ms and look at the ring between.
         const native = sgtg2_backend.global.active or sgtg2_backend.pair.active;
         const until: i64 = if (ms < 0) -1 else sys.milliTimestamp() + ms;
         while (true) {

@@ -42,6 +42,12 @@ pub const Backend = struct {
     /// Glass (Tern's :glass): frames are not opaque, and a clear cell shows
     /// the host's translucent background, as a terminal pane under Kaj does.
     glass: bool = false,
+    /// Whether key events in the InputRing are keys to take (T602). Under Kaj
+    /// they are not: segel copies every key it sends Kaj into the pane's ring,
+    /// and Kaj writes the same key to the PTY, the one key channel it promises
+    /// (kaj T544/T550), so taking both typed each key twice. A standalone
+    /// segel surface has no terminal in front of it and takes them.
+    ring_keys: bool = true,
 
     pub fn probe(self: *Backend) bool {
         if (self.probed) return self.active;
@@ -146,6 +152,7 @@ pub const Backend = struct {
         self.slab = slab;
         self.input_ring = ring;
         self.surface_id = sid;
+        self.ring_keys = !via_kaj;
         self.active = true;
         return true;
     }
@@ -270,9 +277,10 @@ pub const Backend = struct {
     }
 
     /// The next Tern key from the InputRing, or null when it is empty: a key
-    /// press or repeat as keyOf reads it, a scroll as one C-e (down) or C-y
-    /// (up) per whole line. Releases, pointer motion and buttons, focus and
-    /// resize are drained and give no key.
+    /// press or repeat as keyOf reads it (unless ring_keys is off: under Kaj
+    /// keys come through the PTY), a scroll as one C-e (down) or C-y (up) per
+    /// whole line. Releases, pointer motion and buttons, focus and resize are
+    /// drained and give no key.
     pub fn nextKey(self: *Backend) ?keys.Key {
         while (true) {
             if (self.scroll_lines > 0) {
@@ -285,7 +293,9 @@ pub const Backend = struct {
             }
             const ev = self.pollInput() orelse return null;
             switch (ev.kind) {
-                @intFromEnum(proto.InputKind.key) => if (keyOf(ev)) |k| return k,
+                @intFromEnum(proto.InputKind.key) => if (self.ring_keys) {
+                    if (keyOf(ev)) |k| return k;
+                },
                 @intFromEnum(proto.InputKind.pointer_scroll) => {
                     // A flung touchpad must not queue minutes of scrolling.
                     self.scroll_lines = std.math.clamp(self.applyScrollDelta(ev.dy_px), -scroll_lines_max, scroll_lines_max);
@@ -730,6 +740,76 @@ test "a glass frame is translucent: no FLAG_OPAQUE, Kaj's glass under clear cell
         try std.testing.expectEqual(@as(u32, 0), slot.cells[0].bg_rgba);
         try std.testing.expectEqual(@as(u32, 0), slot.cells[0].attrs & proto.ATTR_BG_CUSTOM);
     }
+}
+
+/// Drain B's keys into OUT; how many.
+fn drainKeys(b: *Backend, out: []keys.Key) usize {
+    var n: usize = 0;
+    while (b.nextKey()) |k| : (n += 1) out[n] = k;
+    return n;
+}
+
+test "property: under Kaj the InputRing gives no keys, only scroll, so a typed key lands once (T602)" {
+    // segel copies each key it sends Kaj into the pane's ring while Kaj writes
+    // it to the PTY. Oracle (metamorphic): a Kaj-bound backend's keys from a
+    // stream are a standalone backend's keys from the same stream with its key
+    // events removed; standalone, key events still give keys.
+    const seed = test_seed.get(703);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const key = @intFromEnum(proto.InputKind.key);
+    const syms = [_]u32{ 'a', 'x', 'i', ':', '!', ' ', 0xe9, 0xff1b, 0xff0d, 0xff08, 0xff09, 0xff52, 0xffbe, 0xffe1, 0xffe3, 0x20ac, 0 };
+    const kinds = [_]u8{ key, @intFromEnum(proto.InputKind.pointer_scroll), @intFromEnum(proto.InputKind.pointer_motion), @intFromEnum(proto.InputKind.pointer_button) };
+    var ends: [3][2]i32 = undefined;
+    var bs: [3]Backend = .{ .{}, .{}, .{} };
+    // 0: under Kaj, 1: standalone, 2: standalone fed the stream without keys.
+    for (&bs, &ends, [_]bool{ true, false, false }) |*b, *sv, via_kaj| {
+        try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, sv));
+        try std.testing.expect(b.attachSocket(sv[0], via_kaj));
+        b.cell_h = 20;
+    }
+    defer for (&bs, &ends) |*b, sv| {
+        b.deinit();
+        _ = linux.close(sv[1]);
+    };
+    var got: [3][4096]keys.Key = undefined;
+    var typed: usize = 0;
+    var took: usize = 0;
+    var scrolled: usize = 0;
+    for (0..test_seed.scale(300)) |_| {
+        // Swarm: each case draws which kinds it sends and how many events.
+        var active: [kinds.len]bool = undefined;
+        for (&active) |*a| a.* = r.boolean();
+        active[r.uintLessThan(usize, kinds.len)] = true;
+        const len = switch (r.uintLessThan(u8, 3)) {
+            0 => r.uintAtMost(usize, 3),
+            1 => r.intRangeAtMost(usize, 4, 40),
+            else => r.intRangeAtMost(usize, 41, 400),
+        };
+        for (0..len) |_| {
+            var kind = kinds[r.uintLessThan(usize, kinds.len)];
+            while (!active[std.mem.indexOfScalar(u8, &kinds, kind).?]) kind = kinds[r.uintLessThan(usize, kinds.len)];
+            var ev: proto.InputEvent = .{ .kind = kind, .state = r.uintAtMost(u8, 2), .mods = r.int(u8) & 0x0f };
+            if (kind == key) ev.keysym = syms[r.uintLessThan(usize, syms.len)];
+            if (kind == kinds[1]) ev.dy_px = @floatFromInt(r.intRangeAtMost(i32, -120, 120));
+            for (&bs, 0..) |*b, i| {
+                if (i == 2 and kind == key) continue;
+                try std.testing.expect(b.input_ring.?.push(ev));
+            }
+            if (kind == key and keyOf(ev) != null) typed += 1;
+        }
+        var n: [3]usize = undefined;
+        for (&bs, &got, &n) |*b, *g, *c| c.* = drainKeys(b, g);
+        try std.testing.expectEqualSlices(keys.Key, got[2][0..n[2]], got[0][0..n[0]]);
+        try std.testing.expect(n[1] >= n[0]);
+        if (n[1] > n[2]) took += 1;
+        if (n[0] > 0) scrolled += 1;
+    }
+    // Reach: cases typed keys the standalone backend took, and scrolled under Kaj.
+    try std.testing.expect(typed > 0);
+    try std.testing.expect(took > 0);
+    try std.testing.expect(scrolled > 0);
 }
 
 test "deinit sends detach_surface for its surface, then closes the socket" {
