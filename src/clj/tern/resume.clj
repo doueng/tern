@@ -10,7 +10,8 @@
   dies with its terminal (SIGHUP) sends nothing, so it comes back.
 
   Nothing happens without a well-formed token, in a pair's bottom pane
-  (tern --attach) or in varv's views (TERN_VARV: varv reports for them)."
+  (tern --attach) or in varv's or utkik's views (TERN_VARV, TERN_UTKIK:
+  they report for them)."
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
             [tern.api :as t]))
@@ -190,7 +191,7 @@
   supports resume, take FILE (or a new one) as this Tern's state file,
   report, and save the session every second it changes."
   [f]
-  (when-let [tok (and (not (System/getenv "TERN_VARV")) (not (System/getenv "TERN_BBH"))
+  (when-let [tok (and (not (System/getenv "TERN_VARV")) (not (System/getenv "TERN_BBH")) (not (System/getenv "TERN_UTKIK"))
                       (token (System/getenv)))]
     (let [f (or (when (and f (str/starts-with? (str f) (str (dir) "/"))) (str f)) (new-file))]
       (private-dir! (dir))

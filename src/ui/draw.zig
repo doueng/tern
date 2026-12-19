@@ -970,20 +970,24 @@ fn drawSeparators(ed: *Editor) void {
     }
 }
 
-/// Whether any window covering rows [r0..r1) shows a varv Inbox buffer
-/// (*varv thread*, *varv threads*, or *varv inbox*), so SGTG v2 draws it in
-/// 4C Hybrid Reader + Glass Cards mode.
+/// Whether any window covering rows [r0..r1) shows an inbox buffer, varv's
+/// (*varv thread*, *varv threads*, *varv inbox*) or utkik's (*utkik thread*,
+/// *utkik threads*, *utkik inbox*), so SGTG v2 draws it in 4C Hybrid Reader +
+/// Glass Cards mode.
+fn isInboxName(name: []const u8) bool {
+    const names = [_][]const u8{ "*varv thread*", "*varv threads*", "*varv inbox*", "*utkik thread*", "*utkik threads*", "*utkik inbox*" };
+    for (names) |n| {
+        if (std.mem.eql(u8, name, n)) return true;
+    }
+    return false;
+}
+
 fn isInboxSlice(ed: *Editor, r0: u16, r1: u16) bool {
     for (&ed.wins) |*w| {
         if (!w.used) continue;
         if (w.y >= r1 or w.y + w.h <= r0) continue;
         const name = ed.bufName(w.buf);
-        if (std.mem.eql(u8, name, "*varv thread*") or
-            std.mem.eql(u8, name, "*varv threads*") or
-            std.mem.eql(u8, name, "*varv inbox*"))
-        {
-            return true;
-        }
+        if (isInboxName(name)) return true;
     }
     return false;
 }

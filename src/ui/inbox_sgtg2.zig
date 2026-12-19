@@ -1,7 +1,13 @@
-//! 4C Hybrid Reader + Mono Terminal renderer for varv's Inbox on SGTG v2.
+//! 4C Hybrid Reader + Mono Terminal renderer for varv's and utkik's inboxes on SGTG v2.
 //!
 //! Translates Tern's packed Cell grid for Inbox panes (`*varv thread*`,
-//! `*varv threads*`, `*varv inbox*`) into a mixed SGTG v2 FrameSlot:
+//! `*varv threads*`, `*varv inbox*`, and utkik's `*utkik thread*`,
+//! `*utkik threads*`, `*utkik inbox*`) into a mixed SGTG v2 FrameSlot:
+//!   - Utkik threads (`* BUCKET [source] handle Title`) and list rows carry a
+//!     colour-coded source pill (varv mauve, agy teal, local peach, other sky)
+//!   - Universal decision cards (`** <id> <text>  [choice|approval|triage|draft]`):
+//!     glass LayerRect with a kind accent stripe (approval yellow, choice mauve,
+//!     triage blue, draft green)
 //!   - Thread titles: mono blue `T###` + larger proportional bold headline + right-aligned status pill
 //!   - Open asks & follow-ups: translucent Mocha glass LayerRect card with 3px left accent bar,
 //!     proportional bold question, crisp mono options with `★ rec` / `✓ picked` & rounded selection pill
@@ -30,11 +36,79 @@ const col_danger: draw.Rgb = 0xf38ba8;
 const col_raised: draw.Rgb = 0x313244;
 const col_deep: draw.Rgb = 0x11111b;
 const col_outline: draw.Rgb = 0x45475a;
+const col_teal: draw.Rgb = 0x94e2d5;
+const col_peach: draw.Rgb = 0xfab387;
+const col_sky: draw.Rgb = 0x89dceb;
+
+/// A thread source's pill colour: varv mauve, agy teal, local peach, any other sky.
+fn sourceColor(src: []const u8) draw.Rgb {
+    if (std.mem.eql(u8, src, "varv")) return col_accent;
+    if (std.mem.eql(u8, src, "agy")) return col_teal;
+    if (std.mem.eql(u8, src, "local")) return col_peach;
+    return col_sky;
+}
+
+const CardKind = enum { choice, approval, triage, draft };
+
+/// A decision card kind's accent: approval yellow, choice mauve, triage blue, draft green.
+fn cardAccent(k: CardKind) draw.Rgb {
+    return switch (k) {
+        .approval => col_warn,
+        .choice => col_accent,
+        .triage => col_current,
+        .draft => col_ok,
+    };
+}
+
+fn cardLabel(k: CardKind) []const u8 {
+    return switch (k) {
+        .approval => "● APPROVAL ",
+        .choice => "● CHOICE ",
+        .triage => "● TRIAGE ",
+        .draft => "● DRAFT ",
+    };
+}
+
+const CardHead = struct { id: []const u8, text: []const u8, kind: CardKind };
+
+/// Parse a universal decision card heading `<id> <text>  [kind]` (after `** `),
+/// a trailing ` …` (folded) allowed.
+fn parseCardHeading(s: []const u8) ?CardHead {
+    var rest = std.mem.trimEnd(u8, s, " ");
+    if (std.mem.endsWith(u8, rest, " …")) rest = std.mem.trimEnd(u8, rest[0 .. rest.len - " …".len], " ");
+    if (rest.len < 4 or rest[rest.len - 1] != ']') return null;
+    const open = std.mem.lastIndexOf(u8, rest, "  [") orelse return null;
+    const word = rest[open + 3 .. rest.len - 1];
+    const kind: CardKind = if (std.mem.eql(u8, word, "choice")) .choice else if (std.mem.eql(u8, word, "approval")) .approval else if (std.mem.eql(u8, word, "triage")) .triage else if (std.mem.eql(u8, word, "draft")) .draft else return null;
+    const head = std.mem.trimEnd(u8, rest[0..open], " ");
+    const sp = std.mem.indexOfScalar(u8, head, ' ') orelse return null;
+    if (sp == 0 or sp > 24) return null;
+    return .{ .id = head[0..sp], .text = std.mem.trimStart(u8, head[sp + 1 ..], " "), .kind = kind };
+}
+
+/// The `[source]` badge of a thread-list row: its columns and name, when the
+/// first token after the status glyph is one.
+fn listBadge(row: []const draw.Cell, from: usize, end_col: usize, name_buf: []u8) ?struct { start: usize, end: usize, name: []const u8 } {
+    var s = from;
+    while (s < end_col and row[s].cp == ' ') s += 1;
+    if (s >= end_col or row[s].cp != '[') return null;
+    var e = s + 1;
+    var n: usize = 0;
+    while (e < end_col and e < s + 12 and row[e].cp != ']') : (e += 1) {
+        const cp = row[e].cp;
+        if (cp == ' ' or cp > 0x7f or n >= name_buf.len) return null;
+        name_buf[n] = @intCast(cp);
+        n += 1;
+    }
+    if (e >= end_col or row[e].cp != ']' or n == 0) return null;
+    return .{ .start = s, .end = e + 1, .name = name_buf[0..n] };
+}
 
 const RowKind = enum(u8) {
     blank,
     thread_title,
     ask_head,
+    card_head,
     followup_head,
     sub_section,
     disclosure,
@@ -168,7 +242,7 @@ fn detectHeading(row: []const draw.Cell, end_col: usize) struct { level: u8, sta
 }
 
 fn isStatusGlyph(cp: u21) bool {
-    return cp == 0x25CF or cp == 0x25D0 or cp == 0x2716 or cp == 0x2713 or cp == 0x25AA or cp == 0x00B7;
+    return cp == 0x25CF or cp == 0x25D0 or cp == 0x2716 or cp == 0x2713 or cp == 0x25AA or cp == 0x00B7 or cp == 0x25F7;
 }
 
 fn statusGlyphColor(cp: u21) draw.Rgb {
@@ -177,6 +251,7 @@ fn statusGlyphColor(cp: u21) draw.Rgb {
         0x25D0 => col_current, // ◐ working
         0x2716 => col_danger, // ✖ stuck
         0x2713 => col_ok, // ✓ done
+        0x25F7 => col_dim, // ◷ snoozed
         else => col_faint, // ▪ archived, · quiet
     };
 }
@@ -257,7 +332,7 @@ fn parseLabeledBullet(trimmed: []const u8) ?struct { label: []const u8, rest: []
 }
 
 fn isSectionWord(w: []const u8) bool {
-    if (w.len == 0 or w.len > 12) return false;
+    if (w.len == 0 or w.len > 16) return false;
     for (w) |c| {
         if (!((c >= 'A' and c <= 'Z') or c == '-')) return false;
     }
@@ -265,6 +340,7 @@ fn isSectionWord(w: []const u8) bool {
 }
 
 const ParsedTitle = struct {
+    source: []const u8,
     id: []const u8,
     title: []const u8,
     tail: []const u8,
@@ -272,7 +348,8 @@ const ParsedTitle = struct {
     folded: bool,
 };
 
-/// Parse `* NEW T581 segel: ...  done · 57m` (after stripping `* `).
+/// Parse `* NEW T581 segel: ...  done · 57m` or utkik's
+/// `* NEEDS-DECISION [agy] af1f477c Title  on-you · tern · 5m` (after stripping `* `).
 fn parseThreadTitle(s: []const u8) ParsedTitle {
     var rest = std.mem.trim(u8, s, " ");
     var folded = false;
@@ -288,8 +365,22 @@ fn parseThreadTitle(s: []const u8) ParsedTitle {
             rest = std.mem.trimStart(u8, rest[sp + 1 ..], " ");
         }
     }
+    var source: []const u8 = "";
     var id: []const u8 = "";
-    const id_len = startsWithId(rest, 'T');
+    if (rest.len > 2 and rest[0] == '[') {
+        if (std.mem.indexOfScalar(u8, rest, ']')) |close| {
+            if (close > 1 and close <= 12 and std.mem.indexOfScalar(u8, rest[1..close], ' ') == null) {
+                source = rest[1..close];
+                rest = std.mem.trimStart(u8, rest[close + 1 ..], " ");
+                const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len;
+                if (sp > 0 and sp <= 24) {
+                    id = rest[0..sp];
+                    rest = std.mem.trimStart(u8, rest[sp..], " ");
+                }
+            }
+        }
+    }
+    const id_len = if (source.len == 0) startsWithId(rest, 'T') else 0;
     if (id_len > 0) {
         id = rest[0..id_len];
         rest = std.mem.trimStart(u8, rest[id_len..], " ");
@@ -303,14 +394,15 @@ fn parseThreadTitle(s: []const u8) ParsedTitle {
             tail = cand;
         }
     }
-    return .{ .id = id, .title = title, .tail = tail, .archived = archived, .folded = folded };
+    return .{ .source = source, .id = id, .title = title, .tail = tail, .archived = archived, .folded = folded };
 }
 
 fn pillStyleForTail(tail: []const u8) struct { fg: draw.Rgb, fill: draw.Rgb, icon: []const u8 } {
     if (std.mem.startsWith(u8, tail, "done")) return .{ .fg = col_ok, .fill = col_ok, .icon = "✓ " };
     if (std.mem.startsWith(u8, tail, "working")) return .{ .fg = col_current, .fill = col_current, .icon = "◐ " };
     if (std.mem.startsWith(u8, tail, "stuck")) return .{ .fg = col_danger, .fill = col_danger, .icon = "✖ " };
-    if (std.mem.startsWith(u8, tail, "waiting") or std.mem.startsWith(u8, tail, "stopped")) return .{ .fg = col_warn, .fill = col_warn, .icon = "● " };
+    if (std.mem.startsWith(u8, tail, "waiting") or std.mem.startsWith(u8, tail, "stopped") or std.mem.startsWith(u8, tail, "on-you")) return .{ .fg = col_warn, .fill = col_warn, .icon = "● " };
+    if (std.mem.startsWith(u8, tail, "snoozed")) return .{ .fg = col_dim, .fill = col_raised, .icon = "◷ " };
     return .{ .fg = col_dim, .fill = col_raised, .icon = "" };
 }
 
@@ -330,11 +422,16 @@ fn colorListRow(cells: []proto.TermCell, row: []const draw.Cell, end_col: usize,
     const status_col_idx: usize = if (end_col > 1 and isStatusGlyph(row[1].cp)) 1 else 0;
     const quiet = (status_cp == 0x00B7 or status_cp == 0x25AA); // · or ▪
 
-    // Locate id column (`T\d+`) and trailing metadata (`1?`, `1f`, `57m`).
-    var id_start: usize = status_col_idx + 1;
+    // Locate the source badge (`[agy]`, utkik), the id column (`T\d+`, or any
+    // handle after a badge) and trailing metadata (`1?`, `1f`, `1t`, `57m`).
+    var name_buf: [12]u8 = undefined;
+    const badge = listBadge(row, status_col_idx + 1, end_col, &name_buf);
+    var id_start: usize = if (badge) |b| b.end else status_col_idx + 1;
     while (id_start < end_col and row[id_start].cp == ' ') id_start += 1;
     var id_end = id_start;
-    if (id_start < end_col and row[id_start].cp == 'T') {
+    if (badge != null) {
+        while (id_end < end_col and row[id_end].cp != ' ') id_end += 1;
+    } else if (id_start < end_col and row[id_start].cp == 'T') {
         id_end += 1;
         while (id_end < end_col and row[id_end].cp >= '0' and row[id_end].cp <= '9') id_end += 1;
     }
@@ -367,6 +464,9 @@ fn colorListRow(cells: []proto.TermCell, row: []const draw.Cell, end_col: usize,
             cells[c].attrs |= proto.ATTR_BOLD;
         } else if (c == status_col_idx and status_cp != 0) {
             cells[c].fg_rgba = sgtg2_backend.rgbToRgba(statusGlyphColor(status_cp), 255);
+        } else if (badge != null and c >= badge.?.start and c < badge.?.end) {
+            cells[c].fg_rgba = sgtg2_backend.rgbToRgba(sourceColor(badge.?.name), if (quiet and !selected) 170 else 255);
+            cells[c].attrs |= proto.ATTR_BOLD;
         } else if (c >= id_start and c < id_end) {
             cells[c].fg_rgba = sgtg2_backend.rgbToRgba(id_fg, 255);
             if (selected) cells[c].attrs |= proto.ATTR_BOLD;
@@ -378,11 +478,11 @@ fn colorListRow(cells: []proto.TermCell, row: []const draw.Cell, end_col: usize,
         }
     }
 
-    // Highlight `N?` (asks) in warn and `Nf` (follow-ups) in danger inside the right column.
+    // Highlight `N?` (asks, decisions) in warn and `Nf` / `Nt` (follow-ups, triage) in danger inside the right column.
     var m = meta_start;
     while (m < end_col) : (m += 1) {
         const cp = row[m].cp;
-        if (cp == '?' or cp == 'f') {
+        if (cp == '?' or cp == 'f' or cp == 't') {
             if (m > meta_start and row[m - 1].cp >= '0' and row[m - 1].cp <= '9') {
                 var a = m - 1;
                 while (a > meta_start and row[a - 1].cp >= '0' and row[a - 1].cp <= '9') a -= 1;
@@ -407,6 +507,10 @@ fn colorLegendRow(cells: []proto.TermCell, row: []const draw.Cell, end_col: usiz
             cells[c].fg_rgba = sgtg2_backend.rgbToRgba(col_faint, 255);
         }
     }
+}
+
+fn isCardHead(k: RowKind) bool {
+    return k == .ask_head or k == .followup_head or k == .card_head;
 }
 
 fn blankRowCells(cells: []proto.TermCell) void {
@@ -530,7 +634,7 @@ pub fn translateInboxSlice(
         }
 
         // Thread list legend or rows (`*varv threads*`)
-        if (std.mem.startsWith(u8, trimmed, "● you") and std.mem.indexOf(u8, trimmed, "working") != null) {
+        if ((std.mem.startsWith(u8, trimmed, "● you") or std.mem.startsWith(u8, trimmed, "● on you")) and std.mem.indexOf(u8, trimmed, "working") != null) {
             in_card = false;
             ri.kind = .list_legend;
             info[r] = ri;
@@ -560,7 +664,13 @@ pub fn translateInboxSlice(
                 in_card = false;
                 ri.kind = .thread_title;
             } else if (hd.level == 2) {
-                if (startsWithId(htxt, 'a') > 0) {
+                if (parseCardHeading(htxt)) |card| {
+                    in_card = true;
+                    card_accent = cardAccent(card.kind);
+                    ri.kind = .card_head;
+                    ri.in_card = true;
+                    ri.accent = card_accent;
+                } else if (startsWithId(htxt, 'a') > 0) {
                     in_card = true;
                     card_accent = if (std.mem.indexOf(u8, htxt, "[review]") != null) col_warn else col_accent;
                     ri.kind = .ask_head;
@@ -610,12 +720,12 @@ pub fn translateInboxSlice(
     {
         var r: usize = 0;
         while (r < max_r) {
-            if (info[r].kind == .ask_head or info[r].kind == .followup_head) {
+            if (isCardHead(info[r].kind)) {
                 const start_r = r;
                 const accent = info[r].accent;
                 var end_r = r;
                 r += 1;
-                while (r < max_r and info[r].in_card and info[r].kind != .ask_head and info[r].kind != .followup_head) : (r += 1) {
+                while (r < max_r and info[r].in_card and !isCardHead(info[r].kind)) : (r += 1) {
                     if (info[r].kind != .blank) end_r = r;
                 }
                 const cy0 = pad_y_f + @as(f32, @floatFromInt(start_r)) * ch_f - 4.0;
@@ -729,6 +839,25 @@ pub fn translateInboxSlice(
             });
         }
 
+        if (ri.kind == .list_row) {
+            var nb: [12]u8 = undefined;
+            const from: usize = if (ri.end_col > 1 and isStatusGlyph(row[1].cp)) 2 else 1;
+            if (listBadge(row, from, ri.end_col, &nb)) |b| {
+                const sc = sourceColor(b.name);
+                arena.addRect(.{
+                    .x_px = pad_x_f + @as(f32, @floatFromInt(b.start)) * cw_f - 2.0,
+                    .y_px = ry + 2.0,
+                    .w_px = @as(f32, @floatFromInt(b.end - b.start)) * cw_f + 4.0,
+                    .h_px = @max(ch_f - 4.0, 4.0),
+                    .radius_px = 4.0,
+                    .border_w_px = 1.0,
+                    .fill_rgba = sgtg2_backend.rgbToRgba(sc, 30),
+                    .border_rgba = sgtg2_backend.rgbToRgba(sc, 70),
+                    .layer = 0,
+                    .flags = proto.RECT_APPLY_SCROLL,
+                });
+            }
+        }
         if (ri.kind == .list_row and ri.selected) {
             arena.addRect(.{
                 .x_px = @max(pad_x_f - 6.0, 2.0),
@@ -804,6 +933,25 @@ pub fn translateInboxSlice(
                 const raw = rowToUtf8(row, ri.content_start, ri.end_col, &line_buf);
                 const pt = parseThreadTitle(raw);
                 var x = pad_x_f;
+                if (pt.source.len > 0) {
+                    // Source pill: `agy` in its colour on a translucent rounded rect.
+                    const sc = sourceColor(pt.source);
+                    const src_w: f32 = @as(f32, @floatFromInt(pt.source.len)) * cw_f * 0.86 + 12.0;
+                    arena.addRect(.{
+                        .x_px = x,
+                        .y_px = ry + 3.0,
+                        .w_px = src_w,
+                        .h_px = @max(ch_f - 6.0, 12.0),
+                        .radius_px = 5.0,
+                        .border_w_px = 1.0,
+                        .fill_rgba = sgtg2_backend.rgbToRgba(sc, if (pt.archived) 18 else 40),
+                        .border_rgba = sgtg2_backend.rgbToRgba(sc, 90),
+                        .layer = 0,
+                        .flags = proto.RECT_APPLY_SCROLL,
+                    });
+                    arena.addSpan(x + 6.0, baseline_y - 1.0, pt.source, meta_px, .mono_bold, if (pt.archived) col_faint else sc, 255, 0, 0, 0, 0);
+                    x += src_w + cw_f;
+                }
                 if (pt.id.len > 0) {
                     arena.addSpan(x, baseline_y, pt.id, badge_px, .mono_bold, if (pt.archived) col_faint else col_current, 255, 0, 0, 0, 0);
                     x += @as(f32, @floatFromInt(pt.id.len + 2)) * cw_f;
@@ -890,6 +1038,23 @@ pub fn translateInboxSlice(
                 handled_by_spans = true;
             },
 
+            .card_head => {
+                const raw = rowToUtf8(row, ri.content_start, ri.end_col, &line_buf);
+                if (parseCardHeading(raw)) |card| {
+                    const badge = std.fmt.bufPrint(&fmt_buf, "{s}{s}", .{ cardLabel(card.kind), card.id }) catch card.id;
+                    const bx = pad_x_f + 4.0;
+                    arena.addSpan(bx, baseline_y, badge, meta_px, .mono_bold, ri.accent, 255, 0, 0, 0, 0);
+                    // `●` is 3 UTF-8 bytes but one display cell.
+                    const badge_cells: usize = badge.len - 2 + 1;
+                    const qx = bx + @as(f32, @floatFromInt(badge_cells)) * cw_f * 0.88;
+                    const q_max_w = @max(card_w_f - (qx - pad_x_f), cw_f * 10.0);
+                    const folded = std.mem.endsWith(u8, std.mem.trimEnd(u8, raw, " "), "…");
+                    const q_txt = if (folded) (std.fmt.bufPrint(&clean_buf, "{s} …", .{card.text}) catch card.text) else card.text;
+                    arena.addSpan(qx, baseline_y, q_txt, ask_px, .prose_bold, col_title, 255, @intFromFloat(qx), clip_y_i, @intFromFloat(q_max_w), clip_h_u);
+                }
+                handled_by_spans = true;
+            },
+
             .ask_option => {
                 const raw = std.mem.trim(u8, rowToUtf8(row, 0, ri.end_col, &line_buf), " ");
                 const picked = std.mem.indexOf(u8, raw, "<- picked") != null;
@@ -940,6 +1105,9 @@ pub fn translateInboxSlice(
                     var who = raw["Last message from ".len..];
                     if (folded) who = std.mem.trimEnd(u8, who[0 .. who.len - "…".len], " ");
                     const lbl = std.fmt.bufPrint(&fmt_buf, "{s}LAST MESSAGE · {s}", .{ if (folded) "▸ " else "", who }) catch raw;
+                    arena.addSpan(pad_x_f, baseline_y, lbl, meta_px, .mono_bold, col_dim, 255, 0, 0, 0, 0);
+                } else if (ri.heading_level == 2 and std.mem.startsWith(u8, raw, "Last message")) {
+                    const lbl: []const u8 = if (folded) "▸ LAST MESSAGE" else "LAST MESSAGE";
                     arena.addSpan(pad_x_f, baseline_y, lbl, meta_px, .mono_bold, col_dim, 255, 0, 0, 0, 0);
                 } else if (ri.heading_level == 2 and (std.mem.startsWith(u8, raw, "Progress") or std.mem.startsWith(u8, raw, "Worker"))) {
                     const base_name: []const u8 = if (std.mem.startsWith(u8, raw, "Progress")) "PROGRESS" else "WORKER";
@@ -1179,6 +1347,18 @@ test "property: translateInboxSlice respects proto FrameSlot bounds across sizes
         " ✓ T577 factd disabled after crashing           1h",
         "  ▸ 67 archived",
         "● you  ◐ working  ✖ stuck  ✓ done  · quiet  • new",
+        "* NEEDS-DECISION [agy] af1f477c Resume the agy session  on-you · tern · 5m",
+        " * 1 Keep the host?  [choice]",
+        " * 2 Land the change  [approval] …",
+        "   revision abc123  evidence /tmp/verify.html  A approve",
+        " * 3 Check flaky test  [triage]",
+        "   Why: flakes  severity high  a accept  d defer  x dismiss",
+        " * 4 Reply  [draft]",
+        " * Last message",
+        "•● [varv]  T542     Use Tern for the inbox            2? 1t 5m",
+        " ◷ [local] L1       remember milk                        2d",
+        " ◐ [gmail] 1a2b3c4d mail thread                          now",
+        "● you  ◐ working  ✖ stuck  ✓ done  ◷ snoozed  · quiet  • new",
         "",
     };
 
@@ -1210,4 +1390,242 @@ test "property: translateInboxSlice respects proto FrameSlot bounds across sizes
             }
         }
     }
+}
+
+/// The brief's colour contract, written out as literals so the tests do not
+/// reuse the renderer's own tables: varv mauve, agy teal, local peach, other sky;
+/// approval yellow, choice mauve, triage blue, draft green.
+fn expectedSourceRgb(src: []const u8) draw.Rgb {
+    if (std.mem.eql(u8, src, "varv")) return 0xcba6f7;
+    if (std.mem.eql(u8, src, "agy")) return 0x94e2d5;
+    if (std.mem.eql(u8, src, "local")) return 0xfab387;
+    return 0x89dceb;
+}
+
+const UtkikFixture = struct {
+    grid: *[draw.rows_max][draw.cols_max]draw.Cell,
+    prev: *[draw.rows_max][draw.cols_max]draw.Cell,
+    slot: *proto.FrameSlot,
+
+    fn init() !UtkikFixture {
+        const a = std.heap.page_allocator;
+        return .{
+            .grid = try a.create([draw.rows_max][draw.cols_max]draw.Cell),
+            .prev = try a.create([draw.rows_max][draw.cols_max]draw.Cell),
+            .slot = try a.create(proto.FrameSlot),
+        };
+    }
+    fn deinit(f: UtkikFixture) void {
+        const a = std.heap.page_allocator;
+        a.destroy(f.grid);
+        a.destroy(f.prev);
+        a.destroy(f.slot);
+    }
+    fn clear(f: UtkikFixture) void {
+        @memset(std.mem.sliceAsBytes(f.grid), 0);
+        @memset(std.mem.sliceAsBytes(f.prev), 0);
+        f.slot.meta = .{};
+    }
+    fn render(f: UtkikFixture, rows: u16) void {
+        var pv = false;
+        translateInboxSlice(f.slot, f.grid, f.prev, &pv, 0, rows, 100, 0, 0, proto.CURSOR_UNDERLINE, false, 15, 34, 25, 27, 0.0, true);
+    }
+    fn hasSpan(f: UtkikFixture, text: []const u8, fg: ?draw.Rgb) bool {
+        for (f.slot.spans[0..f.slot.meta.span_count]) |*sp| {
+            const s = proto.spanText(f.slot, &f.slot.meta, sp) orelse continue;
+            if (!std.mem.eql(u8, s, text)) continue;
+            if (fg) |c| {
+                if (sp.fg_rgba != sgtg2_backend.rgbToRgba(c, 255)) continue;
+            }
+            return true;
+        }
+        return false;
+    }
+    fn spanContaining(f: UtkikFixture, needle: []const u8) ?*const proto.TextSpan {
+        for (f.slot.spans[0..f.slot.meta.span_count]) |*sp| {
+            const s = proto.spanText(f.slot, &f.slot.meta, sp) orelse continue;
+            if (std.mem.indexOf(u8, s, needle) != null) return sp;
+        }
+        return null;
+    }
+    fn rectsFilled(f: UtkikFixture, rgb: draw.Rgb, alpha: u8) usize {
+        var n: usize = 0;
+        for (f.slot.rects[0..f.slot.meta.rect_count]) |rc| {
+            if (rc.fill_rgba == sgtg2_backend.rgbToRgba(rgb, alpha)) n += 1;
+        }
+        return n;
+    }
+};
+
+const utkik_sources = [_][]const u8{ "varv", "agy", "local", "gmail", "slack", "x", "linear" };
+const utkik_buckets = [_][]const u8{ "NEEDS-DECISION", "STUCK", "WORKING", "WAITING-EXTERNAL", "UNREAD", "QUIET", "SNOOZED" };
+const utkik_tails = [_][]const u8{ "on-you · tern · 5m", "working · 3h", "snoozed · 2d", "done · now", "stuck · utkik · 12m" };
+const utkik_words = [_][]const u8{ "Use", "Tern", "för", "inbox", "🦀", "fix", "Kaj", "tab", "x" };
+
+fn genHandle(r: std.Random, buf: []u8) []const u8 {
+    return switch (r.uintLessThan(u8, 3)) {
+        0 => std.fmt.bufPrint(buf, "T{d}", .{r.uintLessThan(u32, 100000)}) catch "T1",
+        1 => std.fmt.bufPrint(buf, "L{d}", .{r.uintLessThan(u32, 1000)}) catch "L1",
+        else => std.fmt.bufPrint(buf, "{x:0>8}", .{r.int(u32)}) catch "af1f477c",
+    };
+}
+
+fn genTitle(r: std.Random, buf: []u8) []const u8 {
+    var n: usize = 0;
+    const words = 1 + r.uintLessThan(usize, 6);
+    for (0..words) |i| {
+        const w = utkik_words[r.uintLessThan(usize, utkik_words.len)];
+        if (n + w.len + 1 >= buf.len) break;
+        if (i > 0) {
+            buf[n] = ' ';
+            n += 1;
+        }
+        @memcpy(buf[n .. n + w.len], w);
+        n += w.len;
+    }
+    return buf[0..n];
+}
+
+test "property: utkik thread titles carry a source pill in the source's colour and keep the handle and title" {
+    const t = std.testing;
+    const test_seed = @import("../core/test_seed.zig");
+    const seed = test_seed.get(829);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const f = try UtkikFixture.init();
+    defer f.deinit();
+    var reached_generic = false;
+    var reached_named = false;
+    for (0..200) |_| {
+        f.clear();
+        const src = utkik_sources[r.uintLessThan(usize, utkik_sources.len)];
+        var hb: [16]u8 = undefined;
+        var tb: [96]u8 = undefined;
+        var line: [256]u8 = undefined;
+        const handle = genHandle(r, &hb);
+        const title = genTitle(r, &tb);
+        const folded = r.uintLessThan(u8, 4) == 0;
+        const txt = std.fmt.bufPrint(&line, "* {s} [{s}] {s} {s}  {s}{s}", .{
+            utkik_buckets[r.uintLessThan(usize, utkik_buckets.len)], src, handle, title,
+            utkik_tails[r.uintLessThan(usize, utkik_tails.len)], if (folded) " …" else "",
+        }) catch unreachable;
+        fillRow(f.grid, 0, txt, col_current, true, null);
+        f.render(1);
+        const want = expectedSourceRgb(src);
+        if (want == 0x89dceb) reached_generic = true else reached_named = true;
+        // The source name as a pill: its span in the source's colour over a rect of that colour.
+        try t.expect(f.hasSpan(src, want));
+        try t.expectEqual(@as(usize, 1), f.rectsFilled(want, 40));
+        // The handle stays a mono span of its own, the headline holds the title.
+        try t.expect(f.hasSpan(handle, null));
+        try t.expect(f.spanContaining(title) != null);
+    }
+    try t.expect(reached_generic and reached_named);
+}
+
+test "property: universal decision cards get a glass card and a stripe in their kind's colour, legacy tags stay asks" {
+    const t = std.testing;
+    const test_seed = @import("../core/test_seed.zig");
+    const seed = test_seed.get(830);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const f = try UtkikFixture.init();
+    defer f.deinit();
+    const kinds = [_][]const u8{ "choice", "approval", "triage", "draft", "review", "follow-up", "choices" };
+    const accents = [_]?draw.Rgb{ 0xcba6f7, 0xf9e2af, 0x89b4fa, 0xa6e3a1, null, null, null };
+    const labels = [_][]const u8{ "CHOICE", "APPROVAL", "TRIAGE", "DRAFT", "", "", "" };
+    var seen: [kinds.len]bool = @splat(false);
+    for (0..300) |_| {
+        f.clear();
+        const k = r.uintLessThan(usize, kinds.len);
+        seen[k] = true;
+        var tb: [96]u8 = undefined;
+        var line: [256]u8 = undefined;
+        const title = genTitle(r, &tb);
+        const sid = r.uintLessThan(u32, 40);
+        const hidden_stars = r.boolean();
+        const txt = std.fmt.bufPrint(&line, "{s} {d} {s}  [{s}]{s}", .{
+            if (hidden_stars) " *" else "**", sid, title, kinds[k], if (r.uintLessThan(u8, 4) == 0) " …" else "",
+        }) catch unreachable;
+        fillRow(f.grid, 0, "* NEEDS-DECISION [varv] T1 Thread  on-you · 1m", col_current, true, null);
+        fillRow(f.grid, 1, txt, col_accent, true, null);
+        const n_opts = r.uintLessThan(usize, 4);
+        for (0..n_opts) |o| {
+            var ob: [64]u8 = undefined;
+            fillRow(f.grid, 2 + o, std.fmt.bufPrint(&ob, "   {d}. option{s}", .{ o + 1, if (o == 0) "  (recommended)" else "" }) catch unreachable, col_text, false, null);
+        }
+        f.render(@intCast(2 + n_opts));
+        if (accents[k]) |acc| {
+            // One stripe in the kind's accent, and the card's badge names the kind and id.
+            try t.expectEqual(@as(usize, 1), f.rectsFilled(acc, 235));
+            var lb: [32]u8 = undefined;
+            const want = std.fmt.bufPrint(&lb, "● {s} {d}", .{ labels[k], sid }) catch unreachable;
+            try t.expect(f.hasSpan(want, acc));
+            try t.expect(f.spanContaining(title) != null);
+            // Its options are drawn inside the card.
+            if (n_opts > 0) try t.expect(f.spanContaining("1. option") != null);
+        } else {
+            // Not a card kind: no kind badge on this heading.
+            try t.expect(f.spanContaining("● CHOICE") == null and f.spanContaining("● APPROVAL") == null and
+                f.spanContaining("● TRIAGE") == null and f.spanContaining("● DRAFT") == null);
+        }
+    }
+    for (seen) |s| try t.expect(s);
+}
+
+test "property: utkik list rows colour the [source] badge in its colour behind a pill and keep the status glyph's" {
+    const t = std.testing;
+    const test_seed = @import("../core/test_seed.zig");
+    const seed = test_seed.get(831);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const f = try UtkikFixture.init();
+    defer f.deinit();
+    const glyphs = [_][]const u8{ "●", "◐", "✖", "✓", "◷", "·", "▪" };
+    const glyph_rgb = [_]draw.Rgb{ 0xf9e2af, 0x89b4fa, 0xf38ba8, 0xa6e3a1, 0xa6adc8, 0x6c7086, 0x6c7086 };
+    var reached_snoozed = false;
+    for (0..200) |_| {
+        f.clear();
+        const n_rows = 1 + r.uintLessThan(usize, 8);
+        var srcs: [8][]const u8 = undefined;
+        var gl: [8]usize = undefined;
+        var sel: [8]bool = undefined;
+        for (0..n_rows) |i| {
+            srcs[i] = utkik_sources[r.uintLessThan(usize, utkik_sources.len)];
+            gl[i] = r.uintLessThan(usize, glyphs.len);
+            if (gl[i] == 4) reached_snoozed = true;
+            sel[i] = r.uintLessThan(u8, 5) == 0;
+            var hb: [16]u8 = undefined;
+            var tb: [96]u8 = undefined;
+            var tag: [16]u8 = undefined;
+            var line: [256]u8 = undefined;
+            const txt = std.fmt.bufPrint(&line, "{s}{s} {s: <7} {s: <8} {s: <40} 2? 1t 5m", .{
+                if (r.boolean()) "•" else " ", glyphs[gl[i]],
+                std.fmt.bufPrint(&tag, "[{s}]", .{srcs[i]}) catch unreachable, genHandle(r, &hb), genTitle(r, &tb),
+            }) catch unreachable;
+            fillRow(f.grid, i, txt, col_text, false, if (sel[i]) draw.face(.cursorline) else null);
+        }
+        f.render(@intCast(n_rows));
+        for (0..n_rows) |i| {
+            const base = i * 100;
+            try t.expectEqual(sgtg2_backend.rgbToRgba(glyph_rgb[gl[i]], 255), f.slot.cells[base + 1].fg_rgba);
+            const quiet_dim = (gl[i] == 5 or gl[i] == 6) and !sel[i];
+            const want = sgtg2_backend.rgbToRgba(expectedSourceRgb(srcs[i]), if (quiet_dim) 170 else 255);
+            // The badge, brackets included, is in the source's colour.
+            for (3..3 + srcs[i].len + 2) |c| try t.expectEqual(want, f.slot.cells[base + c].fg_rgba);
+            // The badge's first cell is followed by the source name, as typed.
+            try t.expectEqual(@as(u32, '['), f.slot.cells[base + 3].cp);
+        }
+        // One translucent pill per row's badge.
+        var pills: usize = 0;
+        for (utkik_sources) |s| {
+            if (std.mem.eql(u8, s, "slack") or std.mem.eql(u8, s, "x") or std.mem.eql(u8, s, "linear")) continue;
+            pills += f.rectsFilled(expectedSourceRgb(s), 30);
+        }
+        try t.expect(pills == n_rows);
+    }
+    try t.expect(reached_snoozed);
 }
