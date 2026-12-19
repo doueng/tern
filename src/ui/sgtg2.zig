@@ -114,10 +114,16 @@ pub const Backend = struct {
         const pid: u64 = @intCast(@max(linux.getpid(), 1));
         const sid: u64 = self.sid_hi | pid;
         self.writer = proto.SlabWriter.init(slab, sid);
-        slab.hdr.base_font_px = self.base_font_px;
-        slab.hdr.cell_w = self.cell_w;
-        slab.hdr.cell_h = self.cell_h;
-        slab.hdr.asc = self.asc;
+        const init_metrics = self.currentMetrics();
+        slab.hdr.base_font_px = init_metrics.base_font_px;
+        slab.hdr.cell_w = init_metrics.cell_w;
+        slab.hdr.cell_h = init_metrics.cell_h;
+        slab.hdr.asc = init_metrics.asc;
+        slab.hdr.ul_pos = init_metrics.ul_pos;
+        slab.hdr.ul_th = init_metrics.ul_th;
+        slab.hdr.st_pos = init_metrics.st_pos;
+        slab.hdr.st_th = init_metrics.st_th;
+        self.writer.setMetrics(init_metrics);
 
         var payload: proto.AttachSurfacePayload = .{ .surface_id = sid, .wl_surface_id = 0, .flags = 1 };
         const tag = std.fmt.bufPrint(&payload.tag, "sgtg2-tern-{d}", .{pid}) catch "";
@@ -165,8 +171,22 @@ pub const Backend = struct {
         self.* = .{ .probed = true, .sid_hi = hi };
     }
 
+    fn currentMetrics(self: *const Backend) proto.FrameMetrics {
+        return .{
+            .base_font_px = self.base_font_px,
+            .cell_w = self.cell_w,
+            .cell_h = self.cell_h,
+            .asc = self.asc,
+            .ul_pos = @min(self.asc + @max(self.base_font_px / 10, 2), self.cell_h -| 1),
+            .ul_th = @max(self.base_font_px / 14, 2),
+            .st_pos = self.cell_h / 2,
+            .st_th = @max(self.base_font_px / 14, 2),
+        };
+    }
+
     /// Match the host Kaj pane's physical cell size from TIOCGWINSZ so native
     /// text matches adjacent VT panes (skal, jjui) pixel-for-pixel.
+    /// Published inside the seqlock window via FrameMeta (never mutating slab.hdr).
     pub fn syncMetrics(self: *Backend, cw: u16, ch: u16) void {
         if (cw < 6 or ch < 10) return;
         if (self.cell_w == cw and self.cell_h == ch) return;
@@ -174,15 +194,8 @@ pub const Backend = struct {
         self.cell_h = ch;
         self.base_font_px = @intCast(@max((@as(u32, ch) * 74 + 50) / 100, 10));
         self.asc = @intCast(@min(@max((@as(u32, ch) * 79 + 50) / 100, 8), ch -| 2));
-        if (self.slab) |s| {
-            s.hdr.cell_w = self.cell_w;
-            s.hdr.cell_h = self.cell_h;
-            s.hdr.base_font_px = self.base_font_px;
-            s.hdr.asc = self.asc;
-            s.hdr.ul_pos = @min(self.asc + @max(self.base_font_px / 10, 2), self.cell_h -| 1);
-            s.hdr.ul_th = @max(self.base_font_px / 14, 2);
-            s.hdr.st_pos = self.cell_h / 2;
-            s.hdr.st_th = @max(self.base_font_px / 14, 2);
+        if (self.slab != null) {
+            self.writer.setMetrics(self.currentMetrics());
         }
     }
 
