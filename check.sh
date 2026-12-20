@@ -220,15 +220,15 @@ echo '== file colours (T643: the tree and the file picker draw names in GNU ls c
 snabb test/screen.clj filecolor rel/tern
 snabb -cp src/clj test/lscolors_test.clj 100
 
-echo '== Rex pane: the wrap walk (goldens in test/rex/golden), Ctrl+j and Ctrl+k move focus, not Enter, the file tree (SPC e, rename, delete to the Trash, open, Ctrl+h into it and Ctrl+l back to the file), and k and j typed fast, scrolled by the Rex emulator (DECSTBM, SD/SU) to the right screen'
-# Tern in panes of a throwaway Rex server, as rexdrive scenarios (guix's
-# desktop/build/rexdrive). Exit 2 means no rexdrive was found: skipped.
-status=0; snabb test/rex_screen.clj rel/tern || status=$?
-if [ $status = 2 ]; then echo 'skip: no rexdrive (REXDRIVE)'; elif [ $status != 0 ]; then exit $status; fi
+echo '== Kaj pane: the wrap walk (goldens in test/kaj/golden), Ctrl+j and Ctrl+k move focus, not Enter, the file tree (SPC e, rename, delete to the Trash, open, Ctrl+h into it and Ctrl+l back to the file), and k and j typed fast, scrolled by the Kaj emulator (DECSTBM, SD/SU) to the right screen'
+# Tern in panes of throwaway headless Kaj daemons, as kajdrive scenarios (kaj's
+# drive/kajdrive.clj). Exit 2 means no kajdrive was found: skipped.
+status=0; snabb test/kaj_screen.clj rel/tern || status=$?
+if [ $status = 2 ]; then echo 'skip: no kajdrive (KAJDRIVE)'; elif [ $status != 0 ]; then exit $status; fi
 
-echo '== pair (T415): the bottom windows in a Rex pane of their own: order, label, keys from either pane, C-j and C-k move Rex focus, closing the pane'
+echo '== pair (T415): the bottom windows in a Kaj pair pane of their own: rows, keys from either pane, C-j and C-k move Kaj focus, closing the pane'
 status=0; snabb test/pair_e2e.clj rel/tern || status=$?
-if [ $status = 2 ]; then echo 'skip: no rexdrive (REXDRIVE)'; elif [ $status != 0 ]; then exit $status; fi
+if [ $status = 2 ]; then echo 'skip: no kajdrive (KAJDRIVE)'; elif [ $status != 0 ]; then exit $status; fi
 
 echo '== file tree planner (properties: apply then re-read is the edited buffer, no text lost, undo restores)'
 snabb -cp src/clj test/tree/plan_test.clj 300

@@ -1,8 +1,8 @@
 ;; Tern in a pty, read back as a screen: a small terminal emulator over
 ;; what Tern writes (cursor moves, SGR colours, text), so tests can check the
 ;; cells, their colours and the cursor. Run a named check (wrap, reload,
-;; clipboard, popup); test/rex_screen.clj has the wrap walk and Ctrl+j in a
-;; real Rex pane:
+;; clipboard, popup); test/kaj_screen.clj has the wrap walk and Ctrl+j in a
+;; real Kaj pane:
 ;;     snabb test/screen.clj wrap rel/tern
 ;; Each check prints what it saw and exits 1 on a failure.
 (ns screen

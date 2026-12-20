@@ -1,33 +1,35 @@
-(ns rex-screen
-  "Tern in real Rex panes on a throwaway Rex server (never your own), run as
-  rexdrive scenarios: steps are data, run inside Rex's Lua engine with Rex's
-  own key encoder and terminal emulator, and every wait is for a state, never
-  a fixed sleep. Both run at once, each in its own session:
+(ns kaj-screen
+  "Tern in panes of throwaway headless Kaj daemons (never your own), run as
+  kajdrive scenarios (kaj's drive/kajdrive.clj): steps are data, keys are sent
+  as a terminal sends them, Kaj's own emulator draws the screen, and every
+  wait is for a state, never a fixed sleep. All run at once, each in its own
+  Kaj:
 
   - wrap: SPC t w wraps line 2 between words, j moves
     by screen row, $ on a 15,000-byte line, dj stays linewise, numbers on a
     wrapped line's first row only, SPC t w again unwraps. Each
     [:expect name] waits for the exact screen and cursor in
-    test/rex/golden/wrap.<name>.txt and checks it holds 30 ms.
+    test/kaj/golden/wrap.<name>.txt and checks it holds 30 ms.
   - tree: SPC e, rename, delete, open; Ctrl+h (BS) focuses the tree and
     Ctrl+l the file again.
   - ctrlj: Ctrl+j and
-    Ctrl+k, as Rex encodes them, move focus between split windows in normal
+    Ctrl+k, as a terminal encodes them, move focus between split windows in normal
     and insert mode, and Enter still breaks the line; each :w is awaited by
     the file's contents.
 
-  Run: bb test/rex_screen.clj [rel/tern]. rexdrive comes from REXDRIVE, else
-  ~/guix's desktop/build/rexdrive/src; exits 2 when there is none.
-  REXDRIVE_UPDATE=1 rewrites the goldens."
+  Run: snabb test/kaj_screen.clj [rel/tern]. kajdrive comes from KAJDRIVE, else
+  ~/projects/kaj/drive; exits 2 when there is none. KAJ_BIN picks kaj (else
+  that checkout's zig-out/bin/kaj, else kaj on PATH). KAJDRIVE_UPDATE=1
+  rewrites the goldens."
   (:require [babashka.classpath :as cp]
             [babashka.fs :as fs]
             [clojure.string :as str]))
 
 (def root (str (fs/parent (fs/parent (fs/absolutize *file*)))))
-(cp/add-classpath (or (System/getenv "REXDRIVE")
-                      (let [d (str (fs/path (fs/home) "guix" "desktop" "build" "rexdrive" "src"))] (when (fs/exists? d) d))
-                      (do (println "rex_screen: no rexdrive; set REXDRIVE to guix's desktop/build/rexdrive/src") (System/exit 2))))
-(require '[rexdrive :as rd])
+(cp/add-classpath (or (System/getenv "KAJDRIVE")
+                      (let [d (str (fs/path (fs/home) "projects" "kaj" "drive"))] (when (fs/exists? (str d "/kajdrive.clj")) d))
+                      (do (println "kaj_screen: no kajdrive; set KAJDRIVE to kaj's drive/") (System/exit 2))))
+(require '[kajdrive :as kd])
 
 (def tern (str (fs/absolutize (or (first *command-line-args*) (str root "/rel/tern")))))
 
@@ -37,8 +39,8 @@
 (defn wrap [d]
   (let [doc (str/join " " (repeat 6 "the quick brown fox jumps over the lazy dog"))]
     (spit (str d "/sample.txt") (str "(ns sample)\n" doc "\nshort\n" (apply str (repeat 3000 "word ")) "\nlast line\n"))
-    {:name "wrap" :cmd [tern "sample.txt"] :cwd d :size [60 16] :env (env d) :golden (str root "/test/rex/golden")
-     :steps [[:raw] [:screen "(ns sample)"] [:expect "start"]
+    {:name "wrap" :cmd [tern "sample.txt"] :cwd d :size [60 16] :env (env d) :golden (str root "/test/kaj/golden")
+     :steps [[:screen "(ns sample)"] [:expect "start"]
              [:type " tw"] [:expect "wrapped"]
              [:type "jj"] [:expect "jj-line-2-row-2"]
              [:type "j"] [:expect "j-line-2-row-3"]
@@ -51,14 +53,14 @@
 
 (defn scroll
   "k and j typed fast over an Org file: Tern scrolls the window with DECSTBM
-  and SD/SU inside synchronized output (T407), and Rex's own emulator must
+  and SD/SU inside synchronized output (T407), and Kaj's emulator must
   end on the same screen a full redraw draws."
   [d]
   (spit (str d "/t.org") (apply str (for [i (range 300)]
                                         (str (if (zero? (mod i 7)) (str "* Heading " i "\n") "")
                                              "  - line " i " with *bold* and ~code~ 漢字\n"))))
-  {:name "scroll" :cmd [tern "t.org"] :cwd d :size [60 16] :env (env d) :golden (str root "/test/rex/golden")
-   :steps [[:raw] [:screen "* Heading 0"] [:type "G"] [:visible "line 299"]
+  {:name "scroll" :cmd [tern "t.org"] :cwd d :size [60 16] :env (env d) :golden (str root "/test/kaj/golden")
+   :steps [[:screen "* Heading 0"] [:type "G"] [:visible "line 299"]
            [:type (apply str (repeat 40 "k"))] [:expect "k40"]
            [:type (apply str (repeat 25 "j"))] [:expect "j25"]]})
 
@@ -72,7 +74,7 @@
         esc [[:key "escape"] [:visible "NORMAL"]]]
     {:name "ctrlj" :cmd [tern "a.txt"] :cwd d :size [80 24] :env (env d)
      :steps (vec (concat
-                  [[:raw] [:screen "a1"]]
+                  [[:screen "a1"]]
                   (cmd ":split") (cmd ":e b.txt") [[:screen "b1"]]
                   ;; b.txt shows on top, a.txt below.
                   [[:key "ctrl+j"] [:type "ix"]] esc (cmd ":w")
@@ -97,9 +99,9 @@
     (spit (str p "/docs/guide.md") "# Guide\n")
     (spit (str p "/README.md") "R\n")
     {:name "tree" :cmd [tern "src/a.clj"] :cwd p :size [70 14]
-     :env (assoc (env d) "XDG_DATA_HOME" (str d "/data")) :golden (str root "/test/rex/golden")
+     :env (assoc (env d) "XDG_DATA_HOME" (str d "/data")) :golden (str root "/test/kaj/golden")
      :steps (vec (concat
-                  [[:raw] [:screen "(ns a)"]
+                  [[:screen "(ns a)"]
                    ;; SPC e: the tree at the left edge, src/ open to show a.clj.
                    [:type " e"] [:visible "proj/"] [:expect "open"]
                    ;; cw renames; :w shows the plan; y applies it.
@@ -113,24 +115,18 @@
                    ;; l opens docs/, RET opens guide.md beside the tree.
                    [:type "ggj"] [:type "l"] [:visible "guide.md"] [:type "j"] [:key "enter"]
                    [:visible "# Guide"] [:expect "opened"]
-                   ;; Ctrl+h (BS as Rex sends it) back into the tree, Ctrl+l to the file.
+                   ;; Ctrl+h (BS, as a terminal sends it) back into the tree, Ctrl+l to the file.
                    [:key "ctrl+h"] [:expect "ctrl-h"]
                    [:key "ctrl+l"] [:expect "ctrl-l"]
                    ;; SPC e again: the tree goes.
                    [:type " e"] [:expect "closed"]]))}))
 
 (defn -main []
-  (let [dirs (vec (repeatedly 4 #(str (fs/create-temp-dir {:prefix "tern-rex-"}))))
-        _ (doseq [d dirs] (fs/create-dirs (str d "/home")) (fs/create-dirs (str d "/run")))
-        srv (rd/server!)]
+  (let [dirs (vec (repeatedly 4 #(str (fs/create-temp-dir {:prefix "tern-kaj-"}))))
+        _ (doseq [d dirs] (fs/create-dirs (str d "/home")) (fs/create-dirs (str d "/run")))]
     (System/exit
      (try
-       (let [results (rd/run-all! srv [(wrap (dirs 0)) (ctrlj (dirs 1)) (tree (dirs 2)) (scroll (dirs 3))] :parallel 4)
-             golden (mapcat #(rd/golden! (str root "/test/rex/golden") %) results)
-             ok (every? rd/report results)]
-         (doseq [{:keys [file want got]} golden]
-           (println "FAIL golden" file) (println "want:") (print want) (println "got:") (print got))
-         (if (and ok (empty? golden)) 0 1))
-       (finally (rd/stop! srv) (doseq [d dirs] (fs/delete-tree d)))))))
+       (if (every? kd/report (kd/run-all! [(wrap (dirs 0)) (ctrlj (dirs 1)) (tree (dirs 2)) (scroll (dirs 3))])) 0 1)
+       (finally (doseq [d dirs] (fs/delete-tree d)))))))
 
 (-main)

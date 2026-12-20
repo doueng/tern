@@ -2,8 +2,8 @@
 # Ctrl+j and Ctrl+k move focus down and up in Tern, end to end, through a
 # real Ghostty with keys typed by wtype. It sends Ctrl+j as LF (0x0a), the
 # byte Tern used to read as Enter. A Cmd-key remapper such as roder or kanata
-# passes Ctrl+j through as it is. Rex's half, key events through Rex's own
-# encoder, is test/rex_screen.clj.
+# passes Ctrl+j through as it is. The multiplexer's half, the bytes sent
+# into a Kaj pane, is test/kaj_screen.clj.
 #
 # The Ghostty part types into whatever Wayland display it runs on, so run it
 # on a throwaway headless compositor, never your desktop:
