@@ -216,10 +216,14 @@
   "What the Inbox shows, from the controller: {:sections :header :lines}.
   In split view, fetches lightweight :sections without every thread's full
   last message (:final :none, :lines nil), so only the selected thread is
-  fetched and Markdown-rendered. In outline view, fetches the full outline."
+  fetched and Markdown-rendered. In outline view, fetches the full outline.
+  While the list is :held ([[id section] ...]), the controller keeps each
+  shown thread in its place (varv.super.model/hold) and counts new ones in
+  :fresh."
   []
-  (let [outline? (= :outline (:view @inbox))
-        s (call! {:command :sections :args {:final (if outline? :full :none)}})
+  (let [{:keys [view held]} @inbox
+        outline? (= :outline view)
+        s (call! {:command :sections :args (cond-> {:final (if outline? :full :none)} (seq held) (assoc :shown held))})
         stale (stale-names)]
     {:sections s
      :header ((pane 'header) s stale)
@@ -566,7 +570,8 @@
                                  ::detail (when (and sel0 (get by-id sel0)) (fetch-detail sel0)))))
                       (catch Throwable e {::failed e}))))
                 (fn [{::keys [failed gen cols rendered by-id progress-id progress detail-id detail detail-stamp] :as r}]
-                  (let [again (= :again @refreshing)]
+                  (let [again (= :again @refreshing)
+                        release (volatile! false)]
                     (reset! refreshing :idle)
                     (if failed
                       (t/error-message (str "varv: " (or (ex-message failed) failed)))
@@ -603,8 +608,13 @@
                           (let [now (:selected @inbox)]
                             (when (and now (or (not= now was) (detail-needed? @inbox now)))
                               (ensure-detail! now)))
-                          (jump! again))))
-                    (when again (refresh!))))))))
+                          (jump! again)
+                          ;; A thread the held list has not shown: let the
+                          ;; list take its current order, so new work shows.
+                          (when (and (:held @inbox) (pos? (get-in @inbox [:sections :fresh] 0)))
+                            (swap! inbox dissoc :held)
+                            (vreset! release true)))))
+                    (when (or again @release) (refresh!))))))))
 
 ;;; Push: the controller connects to a registered port after each commit
 ;;; that changes what views show. The same port takes "goto T12 a3" from a
@@ -767,6 +777,7 @@
 
 (defcommand varv-inbox "varv's Inbox: the selected thread over the thread list (gv: one outline)." []
   (listen!)
+  (swap! inbox dissoc :held)
   (if (= :split (:view @inbox))
     (layout-split!)
     (do (t/ex! "only") (show! outline-buf "" "org" :wrap true :glass true) (display! outline-buf)))
@@ -793,15 +804,27 @@
   (swap! inbox (fn [st] (-> st (update :view {:split :outline :outline :split}) (assoc :seen-keys #{} :folds nil) with-default-folds)))
   (t/run-command "varv-inbox"))
 
-(defcommand varv-inbox-refresh "Reload the Inbox now; pushed changes reload by themselves." [] (refresh!))
+(defcommand varv-inbox-refresh "Reload the Inbox now, in its current order; pushed changes reload by themselves." []
+  (swap! inbox dissoc :held)
+  (refresh!))
+
+(defn- shown-order
+  "The order Inbox state ST's list shows, as [[id section] ...]."
+  [st]
+  (vec (for [{:keys [section threads]} (get-in st [:sections :sections]) t threads] [(:id t) section])))
 
 (defn- act-in-place!
   "As act!, for a verb that may move its thread in the list (read, approve,
   dismiss): the refresh after it selects the thread now on the selected
-  one's row, clamped to the last, so the cursor stays where it was."
-  [f & [msg]]
+  one's row, clamped to the last, so the cursor stays where it was. With
+  :hold (r, m, U, M), the list keeps the order it shows until g r, the Inbox
+  opened again, or a thread it has not shown (T633): a read thread keeps its
+  row instead of moving to another section, so nothing under it shifts."
+  [f & [msg & {:keys [hold]}]]
   (let [st @inbox
         pos (first (keep-indexed #(when (= %2 (:selected st)) %1) (shown-ids st)))]
+    (when (and hold (not (:held st)) (:sections st))
+      (swap! inbox assoc :held (shown-order st)))
     (act! #(let [r (f)]
              (when pos (swap! inbox assoc :anchor {:pos pos :gen @fetches}))
              r)
@@ -921,13 +944,13 @@
       (act-in-place! #(call! {:command :dismiss! :args {:thread thread}}) (str "dismissed " thread)))))
 
 (defcommand varv-inbox-read "Mark the thread read without opening its Worker." []
-  (let [thread (thread-here)] (act-in-place! #((pane 'read!) [thread] true))))
+  (let [thread (thread-here)] (act-in-place! #((pane 'read!) [thread] true) nil :hold true)))
 
 (defcommand varv-inbox-unread "Mark the thread unread." []
-  (let [thread (thread-here)] (act-in-place! #((pane 'read!) [thread] false))))
+  (let [thread (thread-here)] (act-in-place! #((pane 'read!) [thread] false) nil :hold true)))
 
 (defcommand varv-inbox-read-all "Mark every unread thread read." []
-  (act-in-place! #((pane 'read!) ["all"] true) "all read"))
+  (act-in-place! #((pane 'read!) ["all"] true) "all read" :hold true))
 
 ;; On a follow-up (T495), a, d and x triage it: accept starts the Worker
 ;; that takes it, defer snoozes it until a date or a thread's Worker

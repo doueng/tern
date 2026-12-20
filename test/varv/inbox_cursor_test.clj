@@ -3,7 +3,9 @@
 ;; list: r on an unread thread moves it out of the new section, and the
 ;; cursor lands on the thread that now holds the row, not on the moved one.
 ;; Pressing r again and again reads consecutive rows. A fake controller
-;; stands in for varv's.
+;; stands in for varv's; it ignores :shown, so this checks the row anchor an
+;; action falls back on when the list is not held (since T633 r, m, U and M
+;; hold it: test/varv/inbox_hold_prop.clj).
 ;;   TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/inbox_cursor_test.clj")'
 (require '[clojure.string :as str] '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.org])
 (load-file "src/clj/tern/mod/varv.clj") ; this checkout's module, not the build's
