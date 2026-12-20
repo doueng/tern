@@ -426,6 +426,9 @@ pub fn layout(ed: *Editor, w: *ed_mod.Window, text_w: u16, jumping: bool) void {
 var line_buf: std.ArrayList(u8) = .empty;
 var cls_buf: std.ArrayList(lex.Class) = .empty;
 var hl_buf: std.ArrayList(u8) = .empty;
+/// The paint (set-paints!) on the line prepLine read last, its bytes
+/// [a, z) of line_buf: drawChars colours them over the lexer's classes.
+var line_paint: ?struct { a: usize, z: usize, fg: Rgb, bold: bool } = null;
 /// The lexer cache's own buffers: it runs while line_buf holds the line
 /// being drawn.
 var lex_line: std.ArrayList(u8) = .empty;
@@ -728,6 +731,13 @@ fn prepLine(c: *Ctx, l: u64, ls: u64, llen: u64, from: u64, n: u64) ?[]const u8 
     // except on the cursor's line and during a jump, whose labels
     // count raw columns (Vim's conceallevel 2).
     if (slot.lang == .org and !long and !(c.active and (l == c.cur_line or c.jumping))) org.concealLinks(s, hl_buf.items);
+    // A paint keys on the whole line, so a line read in part (a long one
+    // scrolled sideways) shows none.
+    line_paint = null;
+    if (from == 0 and s.len == llen) if (slot.paints.get(l, s)) |p| {
+        const a = @min(p.col, s.len);
+        line_paint = .{ .a = a, .z = @min(@max(p.end, a), s.len), .fg = if (p.face) |f| face(@fromBackingInt(f)) else p.rgb, .bold = p.bold };
+    };
     return s;
 }
 
@@ -755,7 +765,11 @@ fn drawChars(c: *const Ctx, y: u16, s: []const u8, from_i: usize, to_i: usize, b
         var cbg = line_bg;
         if (hl_buf.items[i] & 1 != 0) cbg = face(.search);
         if (c.sel.on and inSel(c.sel.r, c.b, pos, l, col, ts)) cbg = face(.visual);
-        const style = classStyle(cls_buf.items[i]);
+        var style = classStyle(cls_buf.items[i]);
+        if (line_paint) |p| if (i >= p.a and i < p.z) {
+            fg = p.fg;
+            style.bold = style.bold or p.bold;
+        };
         const under = hl_buf.items[i] & 2 != 0 or style.under;
         if (ch == '\t' or ch < 0x20) fg = face(.nontext);
         var k: u64 = 0;
@@ -917,7 +931,10 @@ fn drawPopup(ed: *Editor, cursor_y: u16, cursor_x: u16) void {
             const bg = face(if (sel) .popup_sel else .popup);
             fill(y0 + i, x0, x0 + wmax, bg);
             const idx = i + p.top;
-            if (idx < p.lines.items.len) _ = str(y0 + i, x0 + 1, x0 + wmax, p.lines.items[idx], face(.text), bg, false);
+            if (idx < p.lines.items.len) {
+                const pt = popupPaint(p, idx);
+                _ = str(y0 + i, x0 + 1, x0 + wmax, p.lines.items[idx], pt.fg, bg, pt.bold);
+            }
         }
         return;
     }
@@ -937,8 +954,19 @@ fn drawPopup(ed: *Editor, cursor_y: u16, cursor_x: u16) void {
         const sel = @as(i32, @intCast(idx)) == p.selected;
         const bg = face(if (sel) .popup_sel else .popup);
         fill(y0 + title_rows + i, 0, cols, bg);
-        if (idx < p.lines.items.len) drawPopupLine(y0 + title_rows + i, p.lines.items[idx], bg);
+        if (idx < p.lines.items.len) {
+            if (idx < p.paints.items.len and p.paints.items[idx] != null) {
+                const pt = popupPaint(p, idx);
+                _ = str(y0 + title_rows + i, 1, cols, p.lines.items[idx], pt.fg, bg, pt.bold);
+            } else drawPopupLine(y0 + title_rows + i, p.lines.items[idx], bg);
+        }
     }
+}
+
+/// Popup line idx's colour: its paint (popup! [text color bold?]), else text.
+fn popupPaint(p: *const ed_mod.Popup, idx: usize) struct { fg: Rgb, bold: bool } {
+    const pt = (if (idx < p.paints.items.len) p.paints.items[idx] else null) orelse return .{ .fg = face(.text), .bold = false };
+    return .{ .fg = if (pt.face) |f| face(@fromBackingInt(f)) else pt.rgb, .bold = pt.bold };
 }
 
 /// A popup line may hold columns split by tabs (which-key's grid); each

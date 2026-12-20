@@ -28,6 +28,8 @@ const libs = [_]snabb.Lib{
     .{ .name = "tern.pair.owner", .src = @embedFile("clj/tern/pair/owner.clj") },
     .{ .name = "tern.pair", .src = @embedFile("clj/tern/pair.clj") },
     .{ .name = "tern.main", .src = @embedFile("clj/tern/main.clj") },
+    .{ .name = "tern.lscolors", .src = @embedFile("clj/tern/lscolors.clj") },
+    .{ .name = "tern.filecolor", .src = @embedFile("clj/tern/filecolor.clj") },
     .{ .name = "tern.default", .src = @embedFile("clj/tern/default.clj") },
     .{ .name = "tern.mod.lisp", .src = @embedFile("clj/tern/mod/lisp.clj") },
     .{ .name = "tern.mod.org", .src = @embedFile("clj/tern/mod/org.clj") },

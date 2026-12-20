@@ -216,6 +216,9 @@ echo '== messages (T455: no message stays on the bottom row: the next key or its
 snabb test/screen.clj messages rel/tern
 echo '== shebang (T493: a script with no extension takes its language from its first line: opened, typed, changed, saved; an extension wins; the second line is not read)'
 snabb test/screen.clj shebang rel/tern
+echo '== file colours (T643: the tree and the file picker draw names in GNU ls colours, as skal ls; property: tern.lscolors gives every entry the code GNU ls prints it in)'
+snabb test/screen.clj filecolor rel/tern
+snabb -cp src/clj test/lscolors_test.clj 100
 
 echo '== Rex pane: the wrap walk (goldens in test/rex/golden), Ctrl+j and Ctrl+k move focus, not Enter, the file tree (SPC e, rename, delete to the Trash, open, Ctrl+h into it and Ctrl+l back to the file), and k and j typed fast, scrolled by the Rex emulator (DECSTBM, SD/SU) to the right screen'
 # Tern in panes of a throwaway Rex server, as rexdrive scenarios (guix's

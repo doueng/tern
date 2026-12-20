@@ -9,7 +9,9 @@
   (:require [clojure.string :as str]
             [tern.api :as t :refer [defcommand]]
             [tern.tree.plan :as plan]
-            [tern.tree.fs :as tfs]))
+            [tern.tree.fs :as tfs]
+            [tern.filecolor :as fc]
+            [tern.lscolors :as ls]))
 
 (def buf-name "*tree*")
 (def width 30)
@@ -59,6 +61,30 @@
   []
   (when-let [i (get (ids) (cur-line))] ((:entries @state) i)))
 
+(defn- utf8-len [s] (count (.getBytes ^String s "UTF-8")))
+
+(defn paints
+  "set-paints! entries for the tree of root drawn from es: each line's
+  name (not its indent or the / after a directory) in the colour GNU ls
+  shows it in. Lines of one text that ls colours differently (run.sh in
+  two folders, one executable) carry their line number, as the text
+  alone cannot tell them apart."
+  [root root-name es]
+  (let [tbl (ls/table)
+        ps (vec (map-indexed
+                 (fn [i e]
+                   (let [path (if (= "" (:path e)) (str root) (str root "/" (:path e)))
+                         nm (if (= "" (:path e)) root-name (plan/base-name (:path e)))
+                         col (* plan/indent-width (plan/depth (:path e)))]
+                     {:i i :line (plan/line-of root-name e) :col col :end (+ col (utf8-len nm))
+                      :colour (fc/of-file tbl path nm)}))
+                 es))
+        mixed (set (for [[line g] (group-by :line ps) :when (< 1 (count (set (map :colour g))))] line))]
+    (vec (for [{:keys [i line col end colour]} ps
+               :let [[c bold?] colour]
+               :when c]
+           (cond-> [line col end c bold?] (mixed line) (conj i))))))
+
 (defn- draw!
   "The tree buffer (current) drawn again from the disk, the cursor on
   path (else where it was); no undo back past it."
@@ -69,6 +95,7 @@
      (swap! state assoc :entries es)
      (let [h (handle) l (cur-line)]
        (tern.core/set-text! h (str (str/join "\n" (plan/render (root-name) es)) "\n"))
+       (tern.core/set-paints! h (paints root (root-name) es))
        (tern.core/reset-undo! h)
        (goto-line! (or (some-> path line-of-path) (min l (dec (count es)))))))))
 

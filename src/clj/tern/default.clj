@@ -6,7 +6,9 @@
   (:require [clojure.string :as str]
             [clojure.edn :as edn]
             [tern.api :as t :refer [defcommand]]
-            [tern.reload]))
+            [tern.reload]
+            [tern.lscolors]
+            [tern.filecolor]))
 
 (defn state-dir []
   (let [d (str (or (System/getenv "XDG_STATE_HOME") (str (System/getenv "HOME") "/.local/state")) "/tern")]
@@ -95,12 +97,20 @@
       (when-not (= root (first ps))
         (write-state! "projects.edn" (vec (take 50 (distinct (cons root ps)))))))))
 
+(defn file-paint
+  "A :paint for t/select over paths, path-of making each one a file
+  name: its colour in GNU ls, read from LS_COLORS once per picker."
+  [path-of]
+  (let [tbl (tern.lscolors/table)]
+    (fn [p] (let [f (path-of p)] (tern.filecolor/of-file tbl f (.getName (java.io.File. ^String f)))))))
+
 (defn find-file-in [root]
   (let [{:keys [out exit]} (t/sh root "fd" "--type" "f" "--hidden" "--exclude" ".git" "--exclude" ".jj" "--color" "never")
         files (if (zero? exit)
                 (str/split-lines out)
                 (:out (t/sh root "find" "." "-type" "f" "-not" "-path" "*/.git/*")))]
-    (when-let [f (t/select (str "Find file (" (.getName (java.io.File. root)) "): ") (remove str/blank? (if (string? files) (str/split-lines files) files)))]
+    (when-let [f (t/select (str "Find file (" (.getName (java.io.File. root)) "): ") (remove str/blank? (if (string? files) (str/split-lines files) files))
+                           :paint (file-paint #(str root "/" %)))]
       (tern.core/open! (str root "/" (str/replace f #"^\./" ""))))))
 
 (defcommand project-find-file "Find a file in this project (fd)." []
@@ -112,11 +122,11 @@
       (tern.core/open! p))))
 
 (defcommand recent-files "Open a recently visited file." []
-  (when-let [f (t/select "Recent: " (or @recent (read-state "recent.edn" [])))]
+  (when-let [f (t/select "Recent: " (or @recent (read-state "recent.edn" [])) :paint (file-paint identity))]
     (tern.core/open! f)))
 
 (defcommand switch-project "Switch to a known project and find a file in it." []
-  (when-let [p (t/select "Project: " (read-state "projects.edn" []))]
+  (when-let [p (t/select "Project: " (read-state "projects.edn" []) :paint (file-paint identity))]
     (find-file-in p)))
 
 (defcommand switch-buffer "Choose a buffer." []

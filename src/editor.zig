@@ -155,6 +155,8 @@ pub const BufSlot = struct {
     diags: std.ArrayList(Diag) = .empty,
     /// Lines changed against the jj parent: the gutter (step 5).
     gutter: std.ArrayList(GutterMark) = .empty,
+    /// Colours set by (set-paints! ...): a file listing's names.
+    paints: Paints = .{},
     /// Lexer states at each line's start, valid below lex_valid.
     lex: std.ArrayList(u8) = .empty,
     lex_valid: u64 = 0,
@@ -214,6 +216,38 @@ pub const ImageMark = struct { line: u32, id: u32, row: u16 };
 
 pub const Diag = struct { line: u32, col: u32, end_line: u32, end_col: u32, severity: u8, msg: []u8 };
 pub const GutterMark = struct { line: u32, kind: u8 };
+
+/// Bytes [col, end) of a line whose whole text is the paint's key, in a
+/// colour: a file listing's names coloured from what the disk says
+/// (LS_COLORS), which the text alone cannot tell a lexer. Keyed by text,
+/// not line number, so a paint follows its line when lines above it are
+/// added or deleted, and leaves a line whose text was edited. A text that
+/// stands for files of different colours (run.sh in two folders, one
+/// executable) is keyed by line number as well, as its text cannot say
+/// which file it is.
+pub const Paint = struct { col: u32, end: u32, rgb: u24 = 0, face: ?u8 = null, bold: bool = false };
+
+/// A buffer's paints: keys are slices of `text`, one allocation for all of
+/// them, as page_allocator would give each key a page of its own.
+pub const Paints = struct {
+    text: std.ArrayList(u8) = .empty,
+    map: std.StringHashMapUnmanaged(Paint) = .empty,
+    /// Line-keyed paints, each with the text its line had: a line moved
+    /// by an edit shows none rather than another file's colour.
+    lines: std.AutoHashMapUnmanaged(u64, struct { key: []const u8, paint: Paint }) = .empty,
+
+    pub fn clear(p: *Paints) void {
+        p.map.clearRetainingCapacity();
+        p.lines.clearRetainingCapacity();
+        p.text.clearRetainingCapacity();
+    }
+
+    pub fn get(p: *const Paints, l: u64, line: []const u8) ?Paint {
+        if (p.lines.get(l)) |lp| if (std.mem.eql(u8, lp.key, line)) return lp.paint;
+        if (p.map.count() == 0) return null;
+        return p.map.get(line);
+    }
+};
 
 pub const Window = struct {
     used: bool = false,
@@ -336,6 +370,9 @@ pub const Options = struct {
 pub const Popup = struct {
     title: []u8 = &.{},
     lines: std.ArrayList([]u8) = .empty,
+    /// Each line's colour, when popup! got it as [text color bold?]: a
+    /// file picker's paths in their LS_COLORS colours. col and end unused.
+    paints: std.ArrayList(?Paint) = .empty,
     selected: i32 = -1,
     /// Where it sits: 0 above the command line (which-key, minibuffer),
     /// 1 at the cursor (completion, hover).
@@ -449,6 +486,7 @@ pub const Editor = struct {
         s.lex_edits = std.math.maxInt(u64);
         s.diags.clearRetainingCapacity();
         s.gutter.clearRetainingCapacity();
+        s.paints.clear();
         s.last_cursor = 0;
         s.last_top = 0;
         s.last_skip = 0;
@@ -521,6 +559,7 @@ pub const Editor = struct {
         s.buf = null;
         s.gen +%= 1;
         s.images.clearRetainingCapacity();
+        s.paints.clear();
         s.hidden.clearRetainingCapacity();
         s.hidden_key = .{ std.math.maxInt(u64), 0 };
         b.deinit();

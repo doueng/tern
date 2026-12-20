@@ -607,12 +607,14 @@ fn cwd(args: []Value) E!Value {
 // Views.
 
 /// (popup! title lines selected at-cursor?): which-key, the minibuffer,
-/// completion. lines is a vector of strings; nil title hides it.
+/// completion. lines is a vector of strings, or of [text color bold?] for
+/// a line in a colour (a face name or an RGB integer); nil title hides it.
 fn popup(args: []Value) E!Value {
     try arity(args, 4, "popup!");
     const p = &ed.popup;
     for (p.lines.items) |l| gpa.free(l);
     p.lines.clearRetainingCapacity();
+    p.paints.clearRetainingCapacity();
     gpa.free(p.title);
     p.title = &.{};
     if (args[0] == .nil) {
@@ -626,8 +628,11 @@ fn popup(args: []Value) E!Value {
     var i: u32 = 0;
     while (i < n and i < 2000) : (i += 1) {
         const l = api.coll.vecNth(lines, i);
-        const s = if (l.is(.string)) l.as(api.value.Str).bytes() else "";
+        const colored = l.is(.vector) and api.coll.vecCount(l) >= 2;
+        const t = if (colored) api.coll.vecNth(l, 0) else l;
+        const s = if (t.is(.string)) t.as(api.value.Str).bytes() else "";
         p.lines.append(gpa, gpa.dupe(u8, s) catch return api.err.outOfMemory()) catch return api.err.outOfMemory();
+        p.paints.append(gpa, if (colored) linePaint(l, s.len) else null) catch return api.err.outOfMemory();
     }
     p.selected = if (args[2].isFix()) @intCast(args[2].fix()) else -1;
     p.at_cursor = args[3].truthy();
@@ -640,6 +645,19 @@ fn popup(args: []Value) E!Value {
     } else p.top = 0;
     p.visible = true;
     return .nil;
+}
+
+/// A popup line's colour from [text color bold?], or null when color is
+/// neither an RGB integer nor a face's name.
+fn linePaint(l: Value, len: usize) ?ed_mod.Paint {
+    const color = api.coll.vecNth(l, 1);
+    var p: ed_mod.Paint = .{ .col = 0, .end = @intCast(@min(len, std.math.maxInt(u32))), .bold = api.coll.vecCount(l) >= 3 and api.coll.vecNth(l, 2).truthy() };
+    if (color.isFix()) {
+        p.rgb = @intCast(@max(color.fix(), 0) & 0xffffff);
+    } else if (color.is(.string)) {
+        p.face = @backingInt(draw.faceByName(color.as(api.value.Str).bytes()) orelse return null);
+    } else return null;
+    return p;
 }
 
 fn statusExtra(args: []Value) E!Value {
@@ -773,6 +791,58 @@ fn setImages(args: []Value) E!Value {
         const r = api.coll.vecNth(g, 2);
         if (!l.isFix() or !id.isFix() or !r.isFix()) continue;
         s.images.append(gpa, .{ .line = @intCast(@max(l.fix(), 0)), .id = @intCast(@max(id.fix(), 0) & 0xffffff), .row = @intCast(@min(@max(r.fix(), 0), 127)) }) catch return api.err.outOfMemory();
+    }
+    draw.invalidate();
+    return .nil;
+}
+
+/// (set-paints! handle [[text col end color bold? line] ...]): each line whose
+/// whole text is text shows bytes [col, end) in color, a face name or an
+/// RGB integer, bold when bold? is true. With line (0-based), only that
+/// line does, while its text is still text. Replaces the buffer's paints.
+fn setPaints(args: []Value) E!Value {
+    try arity(args, 2, "set-paints!");
+    const s = ed.slot(try handleArg(args[0], "set-paints!")).?;
+    const p = &s.paints;
+    p.clear();
+    const n = @min(api.coll.vecCount(args[1]), 100_000);
+    // Every key's bytes first, so the map's keys are slices of a buffer
+    // that no longer grows.
+    var total: usize = 0;
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const g = api.coll.vecNth(args[1], i);
+        if (g.is(.vector) and api.coll.vecCount(g) >= 4 and api.coll.vecNth(g, 0).is(.string))
+            total += api.coll.vecNth(g, 0).as(api.value.Str).bytes().len;
+    }
+    p.text.ensureTotalCapacity(gpa, total) catch return api.err.outOfMemory();
+    i = 0;
+    while (i < n) : (i += 1) {
+        const g = api.coll.vecNth(args[1], i);
+        if (!g.is(.vector) or api.coll.vecCount(g) < 4) continue;
+        const t = api.coll.vecNth(g, 0);
+        const c0 = api.coll.vecNth(g, 1);
+        const c1 = api.coll.vecNth(g, 2);
+        const color = api.coll.vecNth(g, 3);
+        if (!t.is(.string) or !c0.isFix() or !c1.isFix()) continue;
+        var paint: ed_mod.Paint = .{
+            .col = @intCast(@min(@max(c0.fix(), 0), std.math.maxInt(u32))),
+            .end = @intCast(@min(@max(c1.fix(), 0), std.math.maxInt(u32))),
+            .bold = api.coll.vecCount(g) >= 5 and api.coll.vecNth(g, 4).truthy(),
+        };
+        if (color.isFix()) {
+            paint.rgb = @intCast(@max(color.fix(), 0) & 0xffffff);
+        } else if (color.is(.string)) {
+            const f = draw.faceByName(color.as(api.value.Str).bytes()) orelse continue;
+            paint.face = @backingInt(f);
+        } else continue;
+        const start = p.text.items.len;
+        p.text.appendSliceAssumeCapacity(t.as(api.value.Str).bytes());
+        const key = p.text.items[start..];
+        const line = if (api.coll.vecCount(g) >= 6) api.coll.vecNth(g, 5) else Value.nil;
+        if (line.isFix() and line.fix() >= 0) {
+            p.lines.put(gpa, @intCast(line.fix()), .{ .key = key, .paint = paint }) catch return api.err.outOfMemory();
+        } else p.map.put(gpa, key, paint) catch return api.err.outOfMemory();
     }
     draw.invalidate();
     return .nil;
@@ -1344,6 +1414,7 @@ const entries = [_]Entry{
     .{ .name = "append!", .f = appendText },
     .{ .name = "set-text!", .f = setText },
     .{ .name = "set-images!", .f = setImages },
+    .{ .name = "set-paints!", .f = setPaints },
     .{ .name = "term-write!", .f = termWrite },
     .{ .name = "sgtg2-active?", .f = sgtg2Active },
     .{ .name = "sgtg2-prose!", .f = sgtg2Prose },

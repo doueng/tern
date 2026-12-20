@@ -153,6 +153,10 @@
    (pump scr)))
 
 (defn text [scr y] (apply str (get-in @scr [:cells y])))
+(defn fg
+  "Cell (y, x)'s foreground: hex RGB, or nil for the terminal's default."
+  [scr y x]
+  (get-in @scr [:fg y x]))
 (defn bg
   "Cell (y, x)'s background: hex RGB, or nil for the terminal's default."
   [scr y x]
@@ -750,9 +754,64 @@
           (finally (close! scr))))
       (finally (fs/delete-tree d)))))
 
+(defn filecolor-check
+  "Names in the file tree (SPC e) and the file picker (SPC SPC) take GNU
+  ls's colours, as skal's ls draws them, each hue in the theme's shade:
+  a directory blue, a link cyan, an executable green, an archive red, a
+  picture magenta, a plain file the text's own. LS_COLORS is empty, so
+  both read dircolors' default table whatever the caller's environment
+  sets. Two open folders' run.sh, one executable, have one line text but
+  each its own colour."
+  [tern]
+  (let [d (tmpdir "tern-filecolor.")
+        hues {"sub" "51afef" "link" "46d9ff" "run.sh" "98be65" "a.tar.gz" "ff6c6b" "pic.png" "c678dd" "notes.txt" "bbc2cf"}
+        name-at (fn [scr nm] (first (for [y (range (- (rows scr) 2))
+                                          :let [x (str/index-of (text scr y) nm)]
+                                          :when (and x (re-find (re-pattern (str "(^|[\\s/])" (java.util.regex.Pattern/quote nm) "/?(\\s|$)")) (text scr y)))]
+                                      [y x])))
+        colours (fn [scr names] (into {} (for [nm names :let [[y x] (name-at scr nm)]] [nm (when y (fg scr y x))])))]
+    (fs/create-dirs (path d "home"))
+    (fs/create-dirs (path d ".git"))
+    (fs/create-dirs (path d "sub"))
+    (exe! (path d "run.sh") "#!/bin/sh\n")
+    (fs/create-sym-link (path d "link") "run.sh")
+    (doseq [f ["a.tar.gz" "pic.png" "notes.txt" "sub/inner.txt"]] (spit (path d f) "x\n"))
+    (fs/create-dirs (path d "da"))
+    (fs/create-dirs (path d "db"))
+    (exe! (path d "da" "run.sh") "#!/bin/sh\n")
+    (spit (path d "db" "run.sh") "x\n")
+    (try
+      (let [scr (screen [(abs tern) "notes.txt"] 70 16 {"HOME" (path d "home") "TERN_LEADER" "/dev/null" "LS_COLORS" ""} d)]
+        (try
+          (pump scr 0.15 5)
+          (send! scr " e")
+          (wait-for #(name-at scr "pic.png") 5.0 [scr])
+          (let [seen (colours scr (keys hues))]
+            (check (str "tree: every name in its ls colour " (pr-str seen)) (= hues seen) scr))
+          (doseq [dir ["da" "db"]]
+            (let [[y] (name-at scr dir)]
+              (send! scr (str "gg" (when (pos? y) (str y "j")) "l"))))
+          (wait-for #(= 2 (count (filter (fn [y] (re-find #"^\s{6,}run\.sh\s" (text scr y))) (range (- (rows scr) 2))))) 5.0 [scr])
+          (let [inner (for [y (range (- (rows scr) 2))
+                            :let [t (text scr y)]
+                            :when (re-find #"^\s{6,}run\.sh\s" t)]
+                        (fg scr y (str/index-of t "run.sh")))]
+            (check (str "tree: da/run.sh (executable) green, db/run.sh plain, one line text " (pr-str inner))
+                   (= ["98be65" "bbc2cf"] (vec inner)) scr))
+          (send! scr " e")
+          (send! scr "  ")
+          (wait-for #(name-at scr "pic.png") 5.0 [scr])
+          ;; fd lists files only: the picker shows no directory or link.
+          (let [want (select-keys hues ["run.sh" "a.tar.gz" "pic.png"])
+                seen (colours scr (keys want))]
+            (check (str "picker: every file in its ls colour " (pr-str seen)) (= want seen) scr))
+          (send! scr "\u001b")
+          (finally (close! scr))))
+      (finally (fs/delete-tree d)))))
+
 (when (= *file* (System/getProperty "babashka.file"))
   (let [[what tern] *command-line-args*]
     ((get {"wrap" wrap-org-check "reload" reload-check "clipboard" clipboard-check "popup" popup-check
            "glass" glass-check "varv-glass" varv-glass-check "varv-pages" varv-pages-check "latin1" latin1-check "anchor" anchor-check
-           "messages" messages-check "shebang" shebang-check} what) tern)
+           "messages" messages-check "shebang" shebang-check "filecolor" filecolor-check} what) tern)
     (System/exit (if (seq @fails) 1 0))))

@@ -265,9 +265,13 @@
 (defn select
   "Asks to pick one of cands; the chosen one, or nil. display turns a
   candidate into its line; preview, when given, runs on the selected one
-  as it changes. :initial is the starting query."
-  [prompt cands & {:keys [display preview initial] :or {display str initial ""}}]
-  (let [cands (vec cands)]
+  as it changes. :initial is the starting query. :paint, when given,
+  turns a candidate into its line's [colour bold?] (popup!), or nil; it
+  runs once per candidate shown, as a file picker's runs stat."
+  [prompt cands & {:keys [display preview initial paint] :or {display str initial ""}}]
+  (let [cands (vec cands)
+        paint (when paint (memoize paint))
+        line (fn [c] (let [s (display c)] (if-let [[color bold?] (some-> paint (apply [c]))] [s color bold?] s)))]
     (loop [query initial sel 0 last-sel nil]
       (let [shown (filter-cands query cands display)
             n (count shown)
@@ -275,7 +279,7 @@
         (when (and preview (pos? n) (not= last-sel (nth shown sel)))
           (try (preview (nth shown sel)) (catch Throwable _ nil)))
         (tern.core/popup! (str prompt query "_   " n "/" (count cands))
-                          (mapv display (take 1000 shown)) (if (pos? n) sel nil) false)
+                          (mapv line (take 1000 shown)) (if (pos? n) sel nil) false)
         (tern.core/redraw)
         (let [k (tern.core/read-key -1)
               cur (when (pos? n) (nth shown sel))]
