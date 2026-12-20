@@ -262,7 +262,29 @@ fn isStatusGlyph(cp: u21) bool {
     return cp == 0x25CF or cp == 0x25D0 or cp == 0x2716 or cp == 0x2713 or cp == 0x25AA or cp == 0x00B7 or cp == 0x25F7;
 }
 
-fn statusGlyphColor(cp: u21) draw.Rgb {
+/// Where a thread-list row's mark is: the unseen dot (`•`) or its blank,
+/// then the status glyph (tern.varv.view/row-line, tern.utkik.view/row-line).
+/// The mark follows whatever gutter Tern draws before a buffer's text (the
+/// sign column, a line number), so it is found after the gutter's blanks and
+/// digits, not at column 0: matching column 0 drew every live list row as
+/// prose (T623).
+const ListPrefix = struct { glyph: usize, unseen: bool };
+
+fn listPrefix(row: []const draw.Cell, end_col: usize) ?ListPrefix {
+    var f: usize = 0;
+    while (f < end_col and row[f].cp == ' ') f += 1;
+    var d = f;
+    while (d < end_col and row[d].cp >= '0' and row[d].cp <= '9') d += 1;
+    if (d > f and d < end_col and row[d].cp == ' ') {
+        f = d;
+        while (f < end_col and row[f].cp == ' ') f += 1;
+    }
+    if (f + 1 < end_col and row[f].cp == 0x2022 and isStatusGlyph(row[f + 1].cp)) return .{ .glyph = f + 1, .unseen = true };
+    if (f + 2 < end_col and isStatusGlyph(row[f].cp) and row[f + 1].cp == ' ') return .{ .glyph = f, .unseen = false };
+    return null;
+}
+
+pub fn statusGlyphColor(cp: u21) draw.Rgb {
     return switch (cp) {
         0x25CF => col_warn, // ● needs you
         0x25D0 => col_current, // ◐ working
@@ -434,9 +456,10 @@ fn colorListRow(cells: []proto.TermCell, row: []const draw.Cell, end_col: usize,
         return;
     }
 
-    const unseen = end_col > 0 and row[0].cp == 0x2022; // •
-    const status_cp: u21 = if (end_col > 1 and isStatusGlyph(row[1].cp)) row[1].cp else if (end_col > 0 and isStatusGlyph(row[0].cp)) row[0].cp else 0;
-    const status_col_idx: usize = if (end_col > 1 and isStatusGlyph(row[1].cp)) 1 else 0;
+    const pre = listPrefix(row, end_col);
+    const unseen = pre != null and pre.?.unseen; // •
+    const status_cp: u21 = if (pre) |p| row[p.glyph].cp else 0;
+    const status_col_idx: usize = if (pre) |p| p.glyph else 0;
     const quiet = (status_cp == 0x00B7 or status_cp == 0x25AA); // · or ▪
 
     // Locate the source badge (`[agy]`, utkik), the id column (`T\d+`, or any
@@ -476,7 +499,7 @@ fn colorListRow(cells: []proto.TermCell, row: []const draw.Cell, end_col: usize,
     const id_fg: draw.Rgb = if (selected) col_current else col_faint;
 
     for (0..end_col) |c| {
-        if (c == 0 and unseen) {
+        if (unseen and c + 1 == status_col_idx) {
             cells[c].fg_rgba = sgtg2_backend.rgbToRgba(col_accent, 255);
             cells[c].attrs |= proto.ATTR_BOLD;
         } else if (c == status_col_idx and status_cp != 0) {
@@ -659,8 +682,7 @@ pub fn translateInboxSlice(
             continue;
         }
         const looks_list = blk: {
-            if (end_col >= 2 and (row[0].cp == 0x2022 or row[0].cp == ' ') and isStatusGlyph(row[1].cp)) break :blk true;
-            if (end_col >= 1 and isStatusGlyph(row[0].cp) and end_col >= 3 and row[1].cp == ' ') break :blk true;
+            if (listPrefix(row, end_col) != null) break :blk true;
             if (std.mem.startsWith(u8, trimmed, "▸ ") and std.mem.indexOf(u8, trimmed, "archived") != null) break :blk true;
             if (std.mem.startsWith(u8, trimmed, "▾ ") and std.mem.indexOf(u8, trimmed, "archived") != null) break :blk true;
             break :blk false;
@@ -859,7 +881,7 @@ pub fn translateInboxSlice(
 
         if (ri.kind == .list_row) {
             var nb: [12]u8 = undefined;
-            const from: usize = if (ri.end_col > 1 and isStatusGlyph(row[1].cp)) 2 else 1;
+            const from: usize = if (listPrefix(row, ri.end_col)) |p| p.glyph + 1 else 1;
             if (listBadge(row, from, ri.end_col, &nb)) |b| {
                 const sc = sourceColor(b.name);
                 arena.addRect(.{

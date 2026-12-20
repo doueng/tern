@@ -1871,3 +1871,102 @@ test "a pair attached shows no blank screen before its first frame, and its firs
     try t.expect(countOf(s, "\x1b[?1049h") == 1);
     try t.expect(countOf(s, "\x1b[2J") == 0);
 }
+
+test "property: every thread-list row of the Inbox is drawn in list style on SGTG v2, whatever gutter Tern draws before it (T623)" {
+    // The Inbox's list rows (tern.varv.view/row-line: unseen mark, status
+    // glyph, id, title, age) go through the real frame: the editor draws its
+    // gutter (sign column, line numbers) before them, and inbox_sgtg2 must
+    // still find each row's mark there. When it matched column 0 only, the
+    // live list (two-column sign gutter) fell back to prose: one colour, no
+    // status colours, no pill (T623). Oracle: on the published slot, each
+    // row keeps its status glyph as a cell in that status's colour, and an
+    // unseen row's dot is bold.
+    const t = std.testing;
+    const proto = @import("sgtg2");
+    const inbox = @import("inbox_sgtg2.zig");
+    const seed = test_seed.get(623);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const glyphs = [_][]const u8{ "●", "◐", "✖", "✓", "▪", "·", "◷" };
+    const words = [_][]const u8{ "varv", "Inbox", "look", "fix", "touchpad", "· dot", "T12", "[agy]", "●", "a" };
+    const rows_n: u16 = 30;
+    const cols_n: u16 = 100;
+    const trials = test_seed.scale(40);
+    for (0..trials) |trial| {
+        const ed = try gpa.create(Editor);
+        defer gpa.destroy(ed);
+        ed.* = .{};
+        try ed.init();
+        ed.opts.signcolumn = r.boolean();
+        ed.opts.number = r.boolean();
+        ed.opts.relativenumber = ed.opts.number and r.boolean();
+        var txt: std.ArrayList(u8) = .empty;
+        defer txt.deinit(t.allocator);
+        const n = r.intRangeAtMost(usize, 1, 20);
+        var want_glyph: [20]u21 = undefined;
+        var want_unseen: [20]bool = undefined;
+        for (0..n) |i| {
+            const g = glyphs[r.uintLessThan(usize, glyphs.len)];
+            want_glyph[i] = try std.unicode.utf8Decode(g);
+            want_unseen[i] = r.boolean();
+            if (i > 0) try txt.append(t.allocator, '\n');
+            try txt.appendSlice(t.allocator, if (want_unseen[i]) "•" else " ");
+            try txt.appendSlice(t.allocator, g);
+            try txt.print(t.allocator, " T{d:<4} ", .{r.intRangeAtMost(u32, 1, 9999)});
+            for (0..r.intRangeAtMost(usize, 1, 6)) |_| {
+                try txt.appendSlice(t.allocator, words[r.uintLessThan(usize, words.len)]);
+                try txt.append(t.allocator, ' ');
+            }
+            try txt.print(t.allocator, "  {d}h", .{r.intRangeAtMost(u32, 1, 99)});
+        }
+        const h = try ed.scratch("*varv threads*", txt.items);
+        ed.show(h);
+        var v = engine.Vim{ .ed = ed };
+        var sv: [2]i32 = undefined;
+        try t.expectEqual(@as(usize, 0), std.os.linux.socketpair(std.os.linux.AF.UNIX, std.os.linux.SOCK.STREAM | std.os.linux.SOCK.CLOEXEC, 0, &sv));
+        defer _ = std.os.linux.close(sv[1]);
+        const saved_backend = sgtg2_backend.global;
+        defer {
+            sgtg2_backend.global.deinit();
+            sgtg2_backend.global = saved_backend;
+        }
+        sgtg2_backend.global = .{ .probed = true };
+        try t.expect(sgtg2_backend.global.attachSocket(sv[0], true));
+        var buf: [256]u8 = undefined;
+        var fds: [proto.MAX_CTRL_FDS]i32 = @splat(-1);
+        const bind = try proto.recvMsgWithFds(sv[1], &buf, &fds);
+        for (fds[0..bind.fd_count]) |fd| _ = std.os.linux.close(fd);
+        const pty = try testPty(rows_n, cols_n);
+        defer for ([_]std.posix.fd_t{ pty.master, pty.slave }) |fd| sys.close(fd);
+        const saved = term.fd_out;
+        defer term.fd_out = saved;
+        term.fd_out = .{ pty.slave, -1 };
+        defer invalidate();
+        invalidate();
+        frame(ed, &v);
+        try t.expect(sgtg2_backend.global.active and sgtg2_backend.global.inbox_mode);
+        const slab = sgtg2_backend.global.slab.?;
+        const slot = &slab.slots[slab.hdr.published_slot];
+        const w: usize = slot.meta.cols;
+        for (0..n) |i| {
+            const cells = slot.cells[i * w .. (i + 1) * w];
+            const at = for (cells, 0..) |c, x| {
+                if (c.cp == want_glyph[i]) break x;
+            } else {
+                std.debug.print("list row {d} (signcolumn={} number={} inbox_mode={} cols={d} rows={d}) cells:", .{ i, ed.opts.signcolumn, ed.opts.number, sgtg2_backend.global.inbox_mode, w, slot.meta.rows });
+                for (0..@min(w, 30)) |x| std.debug.print(" {x}", .{cells[x].cp});
+                for (0..@min(slot.meta.span_count, 6)) |si| std.debug.print("\nspan {d}: {s}", .{ si, proto.spanText(slot, &slot.meta, &slot.spans[si]) orelse "?" });
+                std.debug.print("\n", .{});
+                test_seed.reportCase(seed, trial, "a list row drew no status glyph cell (prose)");
+                return error.TestUnexpectedResult;
+            };
+            errdefer test_seed.reportCase(seed, trial, "a list row's mark is not in list style");
+            try t.expectEqual(sgtg2_backend.rgbToRgba(inbox.statusGlyphColor(want_glyph[i]), 255), cells[at].fg_rgba);
+            if (want_unseen[i]) {
+                try t.expect(at > 0 and cells[at - 1].cp == 0x2022);
+                try t.expect(cells[at - 1].attrs & proto.ATTR_BOLD != 0);
+            }
+        }
+    }
+}
