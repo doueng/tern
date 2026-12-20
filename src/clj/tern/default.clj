@@ -167,7 +167,7 @@
   (when-let [q (t/read-line* "Search directory: ")]
     (grep-in (or (some-> (t/buffer-path) java.io.File. .getParent) (tern.core/cwd)) q)))
 
-;; Windows: inside Tern first, then Rex panes and Hyprland windows at the
+;; Windows: inside Tern first, then Kaj panes and segel windows at the
 ;; edge, through keyleader when it is installed.
 
 ;; Insert/Replace state is the buffer's, as in evil: C-k from a box you type in
@@ -219,7 +219,7 @@
     n-before))
 
 (doseq [d ["left" "down" "up" "right"]]
-  (t/command! (str "focus-" d) (str "Focus the window " d ", falling through to Rex and Hyprland.") #(navigate d)))
+  (t/command! (str "focus-" d) (str "Focus the window " d ", falling through to Kaj panes and segel windows.") #(navigate d)))
 
 (defcommand split-below "Split the window, the new one below." [] (t/ex! "split"))
 (defcommand split-right "Split the window, the new one right." [] (t/ex! "vsplit"))
@@ -381,7 +381,7 @@
                     ["SPC t w" "toggle-wrap"] ["SPC t W" "toggle-wrap-global"]
                     ["SPC t p" "toggle-parinfer"] ["SPC q q" "quit"] ["SPC q Q" "quit-force"] ["SPC q r" "restart"] ["SPC c x" "show-diagnostic"]]]
     (t/bind! [:normal :visual] ks cmd))
-  ;; C-h C-j C-k C-l move between windows in every mode, and on into Rex and Hyprland at the edge.
+  ;; C-h C-j C-k C-l move between windows in every mode, and on into Kaj panes and segel windows at the edge.
   (doseq [[k d] [["C-h" "left"] ["C-j" "down"] ["C-k" "up"] ["C-l" "right"]]]
     (t/bind! [:normal :visual :insert] k (str "focus-" d)))
   (t/bind! :global "M-x" "execute-command"))
