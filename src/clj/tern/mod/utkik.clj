@@ -506,10 +506,27 @@
       (when (t/yes? (str "Dismiss " thread " card " sid "?"))
         (act! :dismiss! {:thread thread :card sid} (str "dismissed " sid))))))
 
-(defcommand utkik-new-thread "Start a new local thread (c)." []
-  (when-let [title (some-> (t/read-line* "New thread: ") str/trim not-empty)]
-    (async! #(call! :new-thread! {:source :local :title title})
-            (fn [id] (t/message (str "created " id)) (when (string? id) (swap! inbox assoc :goto id)) (refresh!)))))
+(defn- ask-dir
+  "The directory a new agy thread starts in, or nil when cancelled."
+  []
+  (let [home (System/getProperty "user.home")
+        other "another directory…"
+        w (t/select "Start agy in: " (conj (v/agy-dirs (:data @inbox) (System/getProperty "user.dir")) other))]
+    (if (= other w)
+      (some-> (t/read-line* "Directory: " (str home "/")) str/trim not-empty (str/replace-first #"^~(?=/|$)" home))
+      w)))
+
+(defcommand utkik-new-thread "Start a new thread: local, or agy in a directory with an optional first prompt (c)." []
+  (when-let [source (some-> (t/select "New thread: " ["local" "agy"]) keyword)]
+    (when-let [cwd (if (= :agy source) (ask-dir) "")]
+      (when-let [title (some-> (t/read-line* (str "New " (name source) " thread: ")) str/trim not-empty)]
+        ;; Esc drops the thread; a blank prompt starts the session idle.
+        (when-let [body (if (= :agy source) (some-> (t/read-line* "First prompt (blank: none): ") str/trim) "")]
+          (when (= :agy source) (t/message (str "starting agy in " cwd "…")))
+          (async! #(call! :new-thread! (cond-> {:source source :title title}
+                                         (= :agy source) (assoc :cwd cwd)
+                                         (seq body) (assoc :body body)))
+                  (fn [id] (t/message (str "created " id)) (when (string? id) (swap! inbox assoc :goto id)) (refresh!))))))))
 
 (defcommand utkik-read "Mark the thread read (r, m)." []
   (let [thread (thread-here)] (act! :read! {:thread thread})))

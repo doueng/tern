@@ -228,12 +228,29 @@
                  (when (not= :triage kind)
                    (cons "*** Answer" (when-let [x (:text draft)] (map #(str "    " %) (str/split-lines x)))))))))
 
+(defn- tokens [n] (if (>= n 1000) (format "%.1fk" (/ n 1000.0)) (str n)))
+
+(defn agy-tag
+  "The compact tag of thread T's :meta :agy, or nil: who drives it (acp,
+  kaj, detached), its model-effort and mode, and its last turn's tokens."
+  [t]
+  (when-let [{:keys [owner model effort mode usage]} (get-in t [:meta :agy])]
+    (let [{:keys [inputTokens outputTokens totalTokens]} usage
+          tok (if (number? totalTokens) totalTokens
+                  (when (some number? [inputTokens outputTokens])
+                    (reduce + (filter number? [inputTokens outputTokens]))))
+          s (str/join " " (remove str/blank? [(some-> owner name)
+                                              (str/join "-" (remove str/blank? [(one-line model) (one-line effort)]))
+                                              (some-> mode name one-line)
+                                              (when tok (str (tokens tok) " tok"))]))]
+      (when-not (str/blank? s) (cut s 40)))))
+
 (defn title-line
   "Thread T's level-1 heading at NOW-MS: bucket, source, handle, title,
-  then status, project and age."
+  then status, agy's tag, project and age."
   [t now-ms]
   (let [bucket (str/upper-case (name (or (kw (:bucket t)) :quiet)))
-        tail (str/join " · " (remove str/blank? [(some-> (:status t) name) (cut (one-line (:project t)) 16) (age (:updated-at t) now-ms)]))]
+        tail (str/join " · " (remove str/blank? [(some-> (:status t) name) (agy-tag t) (cut (one-line (:project t)) 16) (age (:updated-at t) now-ms)]))]
     (str "* " bucket " " (source-tag (:source t)) " " (handle-of t) " " (one-line (:title t)) (when-not (str/blank? tail) (str "  " tail)))))
 
 (defn last-message
@@ -279,14 +296,28 @@
 
 ;; RET: where a thread's :jump leads.
 
+(defn agy-dirs
+  "Where a new agy thread may start, likeliest first: HERE, then the
+  directories DATA's threads ran in, most recently updated first, each once."
+  [data here]
+  (->> (rows data)
+       (sort-by #(str (:updated-at %)) #(compare %2 %1))
+       (keep #(get-in % [:jump :cwd]))
+       (cons here)
+       (map #(str/trim (str %)))
+       (filter #(str/starts-with? % "/"))
+       distinct
+       vec))
+
 (defn sh-quote [s] (str "'" (str/replace (str s) "'" "'\\''") "'"))
 
 (defn- tab-slot
   "The 1-based slot of the Kaj tab in TABS (kaj ctl status's :tabs) whose
-  id is PANE, else whose title holds NEEDLE."
+  id (or paired pane) is PANE, else whose title holds NEEDLE."
   [tabs pane needle]
   (let [ix (map-indexed vector tabs)]
-    (or (when (some? pane) (some (fn [[i t]] (when (= (str pane) (str (:id t))) (inc i))) ix))
+    (or (when-not (str/blank? (str pane))
+          (some (fn [[i t]] (when (some #(= (str pane) (str %)) [(:id t) (:pair_id t)]) (inc i))) ix))
         (when-not (str/blank? (str needle))
           (some (fn [[i t]] (when (str/includes? (str (:title t)) (str needle)) (inc i))) ix)))))
 
@@ -305,7 +336,9 @@
       :agy
       (let [conv (str (or (:conversation jump) (:conversation-id jump) (:id jump) ext))
             short (subs conv 0 (min 8 (count conv)))]
-        (if-let [slot (tab-slot tabs (:pane jump) short)]
+        ;; :kaj-pane is the pane utkik-agy-hook saw the agy in, so it names
+        ;; a bare agy too, whose tab title has no conversation id.
+        (if-let [slot (or (tab-slot tabs (:kaj-pane jump) nil) (tab-slot tabs (:pane jump) short))]
           [:kaj-select slot]
           [:kaj-new (:cwd jump) (str "agy --conversation " (sh-quote conv))]))
 

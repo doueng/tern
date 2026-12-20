@@ -77,12 +77,25 @@
             unread gen/boolean
             cards (gen/vector (gen-card kinds states) 0 max-cards)
             msgs (gen/one-of [(gen/return nil) (gen/vector (gen/hash-map :from (gen/elements [:you :them :W1]) :text gen-text) 0 3)])
-            age-s (gen/choose 0 400000)]
+            age-s (gen/choose 0 400000)
+            agy (gen/one-of [(gen/return nil)
+                             (gen/let [owner (gen/elements [nil :acp :kaj :detached])
+                                       model (gen/one-of [(gen/return nil) gen-word])
+                                       effort (gen/one-of [(gen/return nil) gen-word])
+                                       mode (gen/one-of [(gen/return nil) gen-text])
+                                       usage (gen/one-of [(gen/return nil)
+                                                          (gen/hash-map :inputTokens gen/nat :outputTokens (gen/choose 0 90000))
+                                                          (gen/hash-map :totalTokens (gen/one-of [gen/nat gen-word]))])]
+                               (cond-> {} owner (assoc :owner owner) model (assoc :model model) effort (assoc :effort effort)
+                                       mode (assoc :mode mode) usage (assoc :usage usage)))])
+            cwd (gen/one-of [(gen/return nil) (gen/fmap #(str "/w/" %) gen-word) gen-word])]
     (cond-> {:id (str (name source) ":h" i) :handle (str (str/upper-case (subs (name source) 0 1)) i)
              :source source :bucket bucket :status status :title title :unread unread
              :updated-at (str (java.time.Instant/ofEpochMilli (- now-ms (* 1000 age-s))))
              :cards (vec (map-indexed (fn [j c] (assoc c :short-id (str (inc j)))) cards))}
-      msgs (assoc :messages (vec msgs)))))
+      msgs (assoc :messages (vec msgs))
+      agy (assoc :meta {:agy agy})
+      cwd (assoc :jump {:kind :agy :conversation (str "c" i) :cwd cwd}))))
 
 (def gen-data
   (gen/let [policy gen-policy
@@ -255,7 +268,56 @@
     (is (= [:kaj-select 2] (v/jump-action {:kind :agy :pane 9 :conversation "zz"} {:tabs tabs})))
     (is (= [:kaj-new "/w" "agy --conversation 'b0x'"] (v/jump-action {:kind :agy :cwd "/w" :conversation "b0x"} {:tabs tabs})))
     (is (= [:url "https://x"] (v/jump-action {:kind :url :url "https://x"} {})))
-    (is (= :message (first (v/jump-action nil {}))))))
+    (is (= :message (first (v/jump-action nil {}))))
+    ;; the hook's pane wins over a title match, also as a pair's lower pane;
+    ;; a pane Kaj no longer has falls back to the title
+    (is (= [:kaj-select 2] (v/jump-action {:kind :agy :kaj-pane "9" :conversation "af1f477c"} {:tabs tabs})))
+    (is (= [:kaj-select 1] (v/jump-action {:kind :agy :kaj-pane "8" :conversation "zz"} {:tabs (assoc-in tabs [0 :pair_id] 8)})))
+    (is (= [:kaj-select 1] (v/jump-action {:kind :agy :kaj-pane "4" :conversation "af1f477c"} {:tabs tabs})))))
+
+;; The agy tag and where a new agy thread starts.
+
+(deftest agy-tag-names-who-drives-the-thread
+  ;; Promise: an agy thread's heading shows who drives it and its model,
+  ;; on one line, while its handle and title stay where they were; a
+  ;; thread with no :meta :agy has no tag.
+  (holds? 200
+          (prop/for-all [data gen-data]
+            (every? (fn [t]
+                      (let [m (get-in t [:meta :agy])
+                            tag (v/agy-tag t)
+                            line (v/title-line t now-ms)
+                            bare (v/title-line (dissoc t :meta) now-ms)]
+                        (saw! :tagged (some? tag))
+                        (saw! :tokens (some-> tag (str/includes? " tok")))
+                        (and (if (nil? m) (nil? tag) true)
+                             (or (nil? tag) (and (str/includes? line tag) (not (str/includes? tag "\n")) (<= (count tag) 40)))
+                             (if-let [o (:owner m)] (str/starts-with? (str tag) (name o)) true)
+                             (if (and (:model m) (not (:owner m))) (str/starts-with? (str tag) (subs (:model m) 0 1)) true)
+                             (str/starts-with? line (first (str/split bare #"  " 2))))))
+                    (all-threads data)))
+          11)
+  (reached? [:tagged :tokens]))
+
+(deftest agy-dirs-offer-here-then-each-thread-dir-once
+  ;; Promise: the directory choice for a new agy thread starts with where
+  ;; Tern runs, then offers every absolute directory a thread ran in, newest
+  ;; first, never twice and never a relative one.
+  (holds? 150
+          (prop/for-all [data gen-data here (gen/elements ["/home/me" "/w/a" "rel"])]
+            (let [ds (v/agy-dirs data here)
+                  cwds (keep #(get-in % [:jump :cwd]) (all-threads data))
+                  newest (->> (all-threads data) (filter #(some-> (get-in % [:jump :cwd]) (str/starts-with? "/")))
+                              (sort-by :updated-at #(compare %2 %1)) first)]
+              (saw! :relative (some #(not (str/starts-with? % "/")) cwds))
+              (saw! :repeated (not= (count cwds) (count (distinct cwds))))
+              (and (= ds (distinct ds))
+                   (every? #(str/starts-with? % "/") ds)
+                   (= (set ds) (set (filter #(str/starts-with? % "/") (cons here cwds))))
+                   (if (str/starts-with? here "/") (= here (first ds)) true)
+                   (if (and newest (not (str/starts-with? here "/"))) (= (get-in newest [:jump :cwd]) (first ds)) true))))
+          12)
+  (reached? [:relative :repeated]))
 
 ;; The client, against a loopback stand-in for utkik serve: a real socket
 ;; speaking the one-line EDN protocol (the external transport seam).
