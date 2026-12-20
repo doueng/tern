@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tern's checks, each a gate the design holds Tern to:
-#   1. unit, model and parinfer tests (zig build test), and the
-#      microbenchmarks' allocation check (bench/main.zig)
+#   1. unit, model and parinfer tests (zig build test), the
+#      microbenchmarks' allocation check (bench/main.zig), and the Malm
+#      modules: fresh against their sources, Z3 finds no counterexample
 #   2. the release build, the Guix build linking against deps/snabb
 #      (test/guix_link.sh), no libc names exported (snabb's
 #      test/libc_exports.bb)
@@ -118,6 +119,32 @@ else
   # snabb copied in. T400: memchr exported by both repos broke only this.
   echo '== guix link (test/guix_link.sh)'
   test/guix_link.sh "$snabb_dir"
+fi
+
+# build.zig's malm_modules: each checked-in module against a fresh malm
+# emit-module of its source, then zig build malm-verify (Z3 finds no
+# counterexample in verified_malm_modules). malm is $MALM, else on PATH,
+# else ../malm or ~/projects/malm.
+echo '== Malm modules match their sources and verify (malm emit-module, zig build malm-verify)'
+malm_cmd=${MALM:-$(command -v malm || true)}
+[ -z "$malm_cmd" ] && [ -x ../malm/bin/malm ] && malm_cmd=$PWD/../malm/bin/malm
+[ -z "$malm_cmd" ] && [ -x "$HOME/projects/malm/bin/malm" ] && malm_cmd=$HOME/projects/malm/bin/malm
+if [ -n "$malm_cmd" ]; then
+  sed -n 's/^ *\.{ "\(src\/[^"]*\.malm\)", "\(src\/[^"]*\.zig\)" },$/\1 \2/p' build.zig |
+    while read -r src gen; do
+      fresh=$(mktemp)
+      "$malm_cmd" emit-module "$src" -o "$fresh"
+      if ! diff -u "$gen" "$fresh"; then
+        rm -f "$fresh"
+        echo "FAIL: $gen is stale; run zig build malm -Dmalm=$malm_cmd"
+        exit 1
+      fi
+      rm -f "$fresh"
+      echo "$gen matches $src"
+    done
+  zig build malm-verify -Dmalm="$malm_cmd"
+else
+  echo 'SKIPPED: no malm (set MALM, or put projects/malm beside tern)'
 fi
 
 # Zig's bundled musl defines these names; a second strong one breaks the
