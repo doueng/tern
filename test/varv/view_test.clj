@@ -372,8 +372,7 @@
 (defn- hang-at
   "Where the rest of a row like LINE starts in a pane COLS wide: under its
   own text, so a wide pane keeps a progress row's text column, except a
-  narrow pane's progress row, under its kind; never left of where
-  inbox_sgtg2.zig reads a continuation."
+  narrow pane's progress row, under its kind."
   [line cols]
   (cond (re-find #"^\*" line) v/head-hang
         (re-find #"^   \d\d-\d\d " line) (if (< cols desktop-cols)

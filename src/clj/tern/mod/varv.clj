@@ -9,6 +9,7 @@
             [clojure.string :as str]
             [tern.api :as t :refer [defcommand]]
             [tern.varv.view :as v]
+            [tern.doc :as doc]
             [tern.varv.md :as md]
             [tern.control :as control]
             [tern.pair :as pair]))
@@ -123,8 +124,10 @@
   a window shows it, else shown in this window. With :wrap, a new buffer
   soft-wraps its lines at the window's edge on word boundaries, so
   long text fits the window and wraps again when it resizes. With :glass,
-  a new buffer is in varv's glass-style, with no cursor."
-  [name text lang & {:keys [wrap glass]}]
+  a new buffer is in varv's glass-style, with no cursor. DOC is its
+  blocks (tern.doc) for SGTG v2 to lay out, set even when the text stays:
+  a list row's line cuts a title its block has whole."
+  [name text lang & {:keys [wrap glass doc]}]
   (if-let [h (handle-of name)]
     (when (not= text (buf-text name))
       (tern.core/set-text! h text))
@@ -133,6 +136,7 @@
         (tern.core/set-lang! lang)
         (when wrap (t/wrap! true :local))
         (when glass (glass!))))
+  (tern.core/set-doc! (handle-of name) doc)
   (handle-of name))
 
 (defn display!
@@ -376,7 +380,8 @@
                    (-> (if (and selected (nil? (:lines cur))) (with-default-folds-for cur tl) cur)
                        (assoc :thread-lines tl :thread-src src :thread-view vl :thread-shown selected))))
     (when (or (window-of thread-buf) (current? thread-buf))
-      (show! thread-buf (str/join "\n" vl) "org" :wrap true :glass true)
+      (show! thread-buf (str/join "\n" vl) "org" :wrap true :glass true
+             :doc (doc/org-blocks vl (when-let [from (:origins (meta tl))] (mapv from src))))
       (goto-line! thread-buf (if before
                                (land tl src before)
                                (or (some (fn [[i l]] (when (re-find #"^\*\* [af]\d+" l) i)) (map-indexed vector vl)) 0))))))
@@ -384,11 +389,11 @@
 (defn draw-list! []
   (let [{:keys [sections selected show-archived loaded?]} @inbox
         w (or (some-> (window-of list-buf) :w) 60)
-        {:keys [lines ids]} (if (and (not loaded?) (nil? sections))
-                              {:lines ["Loading…"] :ids [nil]}
-                              (v/list-lines (map #(assoc % :age (or (age (:updated-at %)) "")) (rows sections)) (max 30 (- w 2)) show-archived))]
+        {:keys [lines ids] rows :doc} (if (and (not loaded?) (nil? sections))
+                                       {:lines ["Loading…"] :ids [nil]}
+                                       (v/list-lines (map #(assoc % :age (or (age (:updated-at %)) "")) (rows sections)) (max 30 (- w 2)) show-archived))]
     (swap! inbox assoc :list-ids (vec ids))
-    (show! list-buf (str/join "\n" lines) "org" :glass true)
+    (show! list-buf (str/join "\n" lines) "org" :glass true :doc (when rows (doc/list-blocks rows)))
     (when selected
       (when-let [i (some (fn [[i id]] (when (= id selected) i)) (map-indexed vector ids))]
         (when (not= i (cursor-line list-buf)) (goto-line! list-buf i))))))
@@ -399,7 +404,7 @@
         {vl :lines src :src} (v/fold-view lines folds)
         before (when (:outline-src st) (place (:outline-lines st) (:outline-src st) (cursor-line outline-buf)))]
     (swap! inbox assoc :outline-lines lines :outline-src src :outline-view vl)
-    (show! outline-buf (str/join "\n" vl) "org" :wrap true :glass true)
+    (show! outline-buf (str/join "\n" vl) "org" :wrap true :glass true :doc (doc/org-blocks vl))
     (when before (goto-line! outline-buf (land lines src before)))))
 
 (defn badge! []

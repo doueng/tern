@@ -117,13 +117,11 @@
 ;; window's edge cut off, and its own soft wrap starts again at the left
 ;; margin, under the timestamp or the stars. Each row wraps under its
 ;; own text instead, and a trailing tag (an ask's [kind], a thread's age, an
-;; option's (recommended)) stays on the first row, where inbox_sgtg2 draws
-;; it as a badge.
+;; option's (recommended)) stays on the first row, beside the text it tags.
 
 (def progress-hang
   "Where a progress row's text starts, `   MM-dd HH:mm  kind      text`: its
-  wrapped rest goes there when the window is wide. inbox_sgtg2.zig's
-  progress_hang (16) is only the least indent it reads as a continuation."
+  wrapped rest goes there when the window is wide."
   26)
 
 (def narrow-progress-hang
@@ -138,8 +136,7 @@
 
 (def head-hang
   "How far a wrapped heading's rest is indented: past a thread's summary line
-  (2) and an ask's meta row (3), so inbox_sgtg2.zig tells them apart
-  (head_hang)."
+  (2) and an ask's meta row (3), so it reads as neither."
   8)
 
 (defn- cut-token
@@ -200,19 +197,23 @@
   "The thread pane's LINES with each row wider than COLS wrapped under its
   own text (hang-wrap), and a blank row above an ask's or follow-up's
   heading that follows text, so its card does not touch the title above
-  it; a frame's body keeps its lines."
+  it; a frame's body keeps its lines. The rows' :origins metadata has the
+  whole line each row starts, nil for a row that goes on with one: what
+  tern.doc/org-blocks lays out wraps itself."
   [lines cols]
-  (loop [[l & more :as ls] (seq lines) framed false text-above false out (transient [])]
+  (loop [[l & more :as ls] (seq lines) framed false text-above false out (transient []) from (transient [])]
     (if (empty? ls)
-      (persistent! out)
+      (with-meta (persistent! out) {:origins (persistent! from)})
       (let [opens (str/starts-with? l md/frame-open)
             closes (str/starts-with? l md/frame-close)
             parts (when-not (or framed opens closes (<= (md/width l) cols)) (hang-parts l cols))
-            out (if (and text-above (not framed) (card-heading? l)) (conj! out "") out)]
+            spaced (and text-above (not framed) (card-heading? l))
+            out (if spaced (conj! out "") out)
+            from (if spaced (conj! from "") from)
+            rows (if parts (apply hang-wrap (conj parts cols)) [l])]
         (recur more (and (not closes) (or opens framed)) (not (str/blank? l))
-               (if parts
-                 (reduce conj! out (apply hang-wrap (conj parts cols)))
-                 (conj! out l)))))))
+               (reduce conj! out rows)
+               (reduce conj! (conj! from l) (repeat (dec (count rows)) nil)))))))
 
 (defn split-header [text]
   (let [[header & more] (str/split-lines (str text))] [header (vec more)]))
@@ -224,14 +225,24 @@
   thread is ·, not ✓ (T395)."
   {:on-you "●" :stuck "✖" :working "◐" :done "✓" :archived "▪" :quiet "·"})
 
+(defn row-right
+  "Row T's right column: open asks (2?), follow-ups to triage (1f), age."
+  [{:keys [asks followups age]}]
+  (let [n (count asks)
+        f (count followups)]
+    (str/trim (str (if (pos? n) (str n "?") "") (if (pos? f) (str " " f "f") "") " " age))))
+
+(defn row-doc
+  "Row T as the list doc row the line row-line draws stands for (tern.doc/list-blocks)."
+  [{:keys [id title status unseen] :as row}]
+  {:id (str id) :title title :right (row-right row) :status status :unseen unseen})
+
 (defn row-line
   "Thread T, a row of the controller's sections, as one list line of WIDTH
   columns: unseen mark, status, id, title, open asks (2?), follow-ups to
   triage (1f) and age."
-  [{:keys [id title status asks followups age unseen]} width]
-  (let [n (count asks)
-        f (count followups)
-        right (str/trim (str (if (pos? n) (str n "?") "") (if (pos? f) (str " " f "f") "") " " age))
+  [{:keys [id title status unseen] :as row} width]
+  (let [right (row-right row)
         tw (max 8 (- width 9 (max 6 (count right))))
         title (let [t (str/replace (str title) #"\s+" " ")] (if (> (count t) tw) (str (subs t 0 (dec tw)) "…") t))]
     (str (if unseen "•" " ") (get glyphs status "·") " " (format "%-4s" id) " "
@@ -258,12 +269,14 @@
   (let [archived (filter #(= :archived (:section %)) rows)
         live (remove #(= :archived (:section %)) rows)
         groups (partition-by (comp group :section) live)
-        shown (concat (apply concat (interpose [["" nil]] (for [g groups] (map (fn [r] [(row-line r width) (:id r)]) g))))
+        row (fn [r] [(row-line r width) (:id r) (row-doc r)])
+        legend "● you  ◐ working  ✖ stuck  ✓ done  · quiet  • new"
+        shown (concat (apply concat (interpose [["" nil nil]] (for [g groups] (map row g))))
                       (when (seq archived)
-                        (cons [(str "  " (if show-archived "▾" "▸") " " (count archived) " archived") :archived]
-                              (when show-archived (map (fn [r] [(row-line r width) (:id r)]) archived))))
-                      [["" nil] ["● you  ◐ working  ✖ stuck  ✓ done  · quiet  • new" nil]])]
-    {:lines (mapv first shown) :ids (mapv second shown)}))
+                        (cons [(str "  " (if show-archived "▾" "▸") " " (count archived) " archived") :archived [:archived (count archived) show-archived]]
+                              (when show-archived (map row archived))))
+                      [["" nil nil] [legend nil [:legend legend]]])]
+    {:lines (mapv first shown) :ids (mapv second shown) :doc (mapv #(nth % 2) shown)}))
 
 (defn choose
   "The thread to select once the list shows NOW (ids in order), when

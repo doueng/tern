@@ -9,6 +9,7 @@ const Buffer = @import("core/buffer.zig").Buffer;
 const text = @import("core/text.zig");
 const fold = @import("core/fold.zig");
 const org = @import("syntax/org.zig");
+const doc = @import("ui/doc.zig");
 
 pub const bufs_max = 256;
 pub const wins_max = 64;
@@ -191,6 +192,9 @@ pub const BufSlot = struct {
     cursor: ?bool = null,
     echo: ?bool = null,
     cursorline: ?bool = null,
+    /// What its lines are, as blocks, from (set-doc! ...): SGTG v2 lays a
+    /// window of it out from these instead of from its cells.
+    doc: doc.Doc = .{},
 
     /// A script with no extension, edited since its first line was read:
     /// read it again, and a new interpreter there is a new language.
@@ -487,6 +491,7 @@ pub const Editor = struct {
         s.diags.clearRetainingCapacity();
         s.gutter.clearRetainingCapacity();
         s.paints.clear();
+        s.doc.clear();
         s.last_cursor = 0;
         s.last_top = 0;
         s.last_skip = 0;
@@ -560,6 +565,7 @@ pub const Editor = struct {
         s.gen +%= 1;
         s.images.clearRetainingCapacity();
         s.paints.clear();
+        s.doc.clear();
         s.hidden.clearRetainingCapacity();
         s.hidden_key = .{ std.math.maxInt(u64), 0 };
         b.deinit();

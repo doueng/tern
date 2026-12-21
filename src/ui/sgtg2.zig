@@ -13,7 +13,8 @@ const linux = std.os.linux;
 const sys = @import("sys");
 const proto = @import("sgtg2");
 const draw = @import("draw.zig");
-const inbox_sgtg2 = @import("inbox_sgtg2.zig");
+const doc_sgtg2 = @import("doc_sgtg2.zig");
+const doc = @import("doc.zig");
 const keys = @import("../keys.zig");
 
 pub const Backend = struct {
@@ -34,10 +35,6 @@ pub const Backend = struct {
     asc: u16 = 19,
     scroll_y_px: f32 = 0,
     prose_mode: bool = false,
-    inbox_mode: bool = false,
-    inbox_override: bool = false,
-    /// Inbox spans all in JetBrains Mono (a slice showing utkik's panes).
-    inbox_mono: bool = false,
     req_seq: u64 = 1,
     /// Whole lines of InputRing scroll not yet handed out as keys (nextKey).
     scroll_lines: i32 = 0,
@@ -326,18 +323,17 @@ pub const Backend = struct {
         cx: u16,
         cursor_style: u8,
         cursor_vis: bool,
+        views: []const doc_sgtg2.View,
     ) void {
         if (!self.active or self.slab == null) return;
-        const sig = self.frameSig(grid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis);
+        const sig = self.frameSig(grid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, views);
         // Invalidated (prev_valid false) still publishes: the host is owed a full frame.
         if (prev_valid.* and self.last_sig == sig) return;
         self.last_sig = sig;
         const slot = self.writer.beginFrame();
-        if (self.inbox_mode) {
-            inbox_sgtg2.translateInboxSlice(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.glass, self.inbox_mono, draw.gutters[0..]);
-        } else {
-            translateGridSliceToSlot(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.prose_mode, self.glass);
-        }
+        // Prose headings come from cells, so not where a doc draws.
+        translateGridSliceToSlot(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.prose_mode and views.len == 0, self.glass);
+        if (views.len > 0) doc_sgtg2.paint(slot, views, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.glass);
         _ = self.writer.commitFrame();
         if (self.wake_fd >= 0) proto.signalWake(self.wake_fd);
     }
@@ -354,14 +350,16 @@ pub const Backend = struct {
         cx: u16,
         cursor_style: u8,
         cursor_vis: bool,
+        views: []const doc_sgtg2.View,
     ) u64 {
         var h = std.hash.Wyhash.init(0);
         const r0 = @min(@as(usize, row_offset), draw.rows_max);
         const r1 = @min(r0 + rows, draw.rows_max);
         const c1 = @min(@as(usize, cols), draw.cols_max);
         for (grid[r0..r1]) |*row| h.update(std.mem.sliceAsBytes(row[0..c1]));
-        const scalars = .{ row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, @as(u32, @bitCast(self.scroll_y_px)), self.prose_mode, self.inbox_mode, self.inbox_mono, self.glass };
+        const scalars = .{ row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, @as(u32, @bitCast(self.scroll_y_px)), self.prose_mode, self.glass };
         inline for (scalars) |v| h.update(std.mem.asBytes(&v));
+        doc_sgtg2.hashViews(&h, views);
         return h.final();
     }
 
@@ -377,7 +375,7 @@ pub const Backend = struct {
         cursor_style: u8,
         cursor_vis: bool,
     ) void {
-        self.publishGridSlice(grid, prev, prev_valid, 0, rows, cols, cy, cx, cursor_style, cursor_vis);
+        self.publishGridSlice(grid, prev, prev_valid, 0, rows, cols, cy, cx, cursor_style, cursor_vis, &.{});
     }
 };
 
@@ -867,9 +865,14 @@ test "property: a redraw wakes the host exactly when the frame it publishes chan
     defer std.testing.allocator.destroy(prev);
     for (grid) |*row| row.* = @splat(.{});
     var prev_valid = false;
-    const In = struct { rows: u16, cols: u16, cy: u16, cx: u16, vis: bool, glass: bool, inbox: bool, scroll: f32, cell_h: u16, style: u8, prose: bool };
-    var in: In = .{ .rows = 24, .cols = 80, .cy = 0, .cx = 0, .vis = true, .glass = false, .inbox = false, .scroll = 0, .cell_h = 24, .style = 2, .prose = false };
-    var ops: [11]bool = @splat(true);
+    // A window showing a doc (doc.zig): what it draws is its doc's hash, its
+    // rect, its top line and its cursor line.
+    var d: doc.Doc = .{};
+    defer d.deinit(std.testing.allocator);
+    var doc_lines = try doc.genDoc(r, &d, std.testing.allocator);
+    const In = struct { rows: u16, cols: u16, cy: u16, cx: u16, vis: bool, glass: bool, scroll: f32, cell_h: u16, style: u8, prose: bool, view: bool, dh: u64, vx: u16, vw: u16, top: u64, cur: u64 };
+    var in: In = .{ .rows = 24, .cols = 80, .cy = 0, .cx = 0, .vis = true, .glass = false, .scroll = 0, .cell_h = 24, .style = 2, .prose = false, .view = false, .dh = d.hash, .vx = 0, .vw = 80, .top = 0, .cur = 0 };
+    var ops: [14]bool = @splat(true);
     var last: ?In = null;
     var last_cell_gen: u64 = 0;
     var cell_gen: u64 = 1;
@@ -881,7 +884,7 @@ test "property: a redraw wakes the host exactly when the frame it publishes chan
         if (step % 40 == 0) for (&ops) |*o| {
             o.* = r.boolean();
         };
-        const op = r.uintLessThan(u8, 14);
+        const op = r.uintLessThan(u8, 17);
         if (op < ops.len and !ops[op]) continue;
         switch (op) {
             0 => {
@@ -893,29 +896,52 @@ test "property: a redraw wakes the host exactly when the frame it publishes chan
             2 => in.cy = r.uintLessThan(u16, in.rows),
             3 => in.vis = !in.vis,
             4 => in.glass = !in.glass,
-            5 => in.inbox = !in.inbox,
+            5 => in.view = !in.view,
             6 => in.scroll = @floatFromInt(r.uintAtMost(u16, 40)),
             7 => in.cell_h = r.intRangeAtMost(u16, 16, 30),
             8 => prev_valid = false,
             9 => in.style = if (in.style == 2) 1 else 2,
             10 => in.prose = !in.prose,
+            11 => {
+                in.top = r.uintLessThan(u64, doc_lines);
+                in.cur = r.uintLessThan(u64, doc_lines);
+            },
+            12 => {
+                doc_lines = try doc.genDoc(r, &d, std.testing.allocator);
+                in.dh = d.hash;
+                in.top = 0;
+                in.cur = 0;
+            },
+            13 => {
+                in.vx = r.uintLessThan(u16, in.cols);
+                in.vw = r.intRangeAtMost(u16, 1, in.cols - in.vx);
+            },
             else => {},
         }
         b.glass = in.glass;
-        b.inbox_mode = in.inbox;
         b.scroll_y_px = in.scroll;
         b.cell_h = in.cell_h;
         b.prose_mode = in.prose;
         const was_valid = prev_valid;
         const gen0 = b.slab.?.hdr.pub_gen;
-        b.publishGrid(grid, prev, &prev_valid, in.rows, in.cols, in.cy, in.cx, in.style, in.vis);
+        const views = [_]doc_sgtg2.View{.{ .d = &d, .x = in.vx, .y = 0, .w = in.vw, .h = in.rows, .top = in.top, .cursor = in.cur }};
+        b.publishGridSlice(grid, prev, &prev_valid, 0, in.rows, in.cols, in.cy, in.cx, in.style, in.vis, if (in.view) &views else &.{});
         prev_valid = true;
-        const changed = !was_valid or last == null or !std.meta.eql(last.?, in) or last_cell_gen != cell_gen;
+        // A hidden view's fields draw nothing.
+        var seen = in;
+        if (!seen.view) {
+            seen.dh = 0;
+            seen.vx = 0;
+            seen.vw = 0;
+            seen.top = 0;
+            seen.cur = 0;
+        }
+        const changed = !was_valid or last == null or !std.meta.eql(last.?, seen) or last_cell_gen != cell_gen;
         const wakes = proto.drainWake(b.wake_fd);
         try std.testing.expectEqual(@as(u64, @intFromBool(changed)), wakes);
         try std.testing.expectEqual(gen0 + @intFromBool(changed), b.slab.?.hdr.pub_gen);
         if (changed) {
-            last = in;
+            last = seen;
             last_cell_gen = cell_gen;
             woke += 1;
         } else quiet += 1;

@@ -9,6 +9,8 @@ const trace = @import("trace");
 const sys = @import("sys");
 const term = @import("term.zig");
 const sgtg2_backend = @import("sgtg2.zig");
+const doc = @import("doc.zig");
+const doc_sgtg2 = @import("doc_sgtg2.zig");
 const text = @import("../core/text.zig");
 const Buffer = @import("../core/buffer.zig").Buffer;
 const ed_mod = @import("../editor.zig");
@@ -96,11 +98,6 @@ pub fn faceByName(name: []const u8) ?Face {
 
 var grid: [rows_max][cols_max]Cell = undefined;
 var prev: [rows_max][cols_max]Cell = undefined;
-/// The columns Tern's gutter (sign column, line numbers) takes on each grid
-/// row before its window's text, for the window at the screen's left edge.
-/// inbox_sgtg2 reads a row's text from there, since a gutter's blanks would
-/// otherwise read as a heading's hidden stars or as indent.
-pub var gutters: [rows_max]u16 = @splat(0);
 var prev_valid = false;
 var prev_pair_valid = false;
 var rows: u16 = 0;
@@ -513,7 +510,6 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
     const sign_w = ed.signWidth();
     const gut = num_w + sign_w;
     const text_w = w.w -| gut;
-    if (w.x == 0) @memset(gutters[@min(w.y, rows)..@min(w.y + w.h, rows)], gut);
     const wrapped = ed.wraps(slot);
     // Every window keeps its cursor in view, as in Vim, so one that is not
     // current still follows its cursor: a varv transcript above its input box
@@ -927,10 +923,15 @@ fn drawBottom(ed: *Editor, v: *Vim) ?u16 {
     return null;
 }
 
+/// Rows the popup above the status line takes, its title's included.
+fn popupRows(p: *const ed_mod.Popup) u16 {
+    const n: u16 = @intCast(@min(p.lines.items.len, rows -| 4));
+    return @min(n + @intFromBool(p.title.len > 0), rows -| 3);
+}
+
 fn drawPopup(ed: *Editor, cursor_y: u16, cursor_x: u16) void {
     const p = &ed.popup;
     if (!p.visible) return;
-    const n: u16 = @intCast(@min(p.lines.items.len, rows -| 4));
     if (p.at_cursor) {
         // Completion and hover: below the cursor, or above when there is
         // no room, at most p.room rows.
@@ -958,7 +959,7 @@ fn drawPopup(ed: *Editor, cursor_y: u16, cursor_x: u16) void {
     // status line stays, as Emacs keeps the mode line above the minibuffer;
     // a long list (M-x over 100 commands) scrolls instead.
     const title_rows: u16 = if (p.title.len > 0) 1 else 0;
-    const total = @min(n + title_rows, rows -| 3);
+    const total = popupRows(p);
     const y0 = rows - 2 - total;
     if (title_rows == 1) {
         fill(y0, 0, cols, face(.status));
@@ -1014,37 +1015,39 @@ fn drawSeparators(ed: *Editor) void {
     }
 }
 
-/// Whether any window covering rows [r0..r1) shows an inbox buffer, varv's
-/// (*varv thread*, *varv threads*, *varv inbox*) or utkik's (*utkik thread*,
-/// *utkik threads*, *utkik inbox*), so SGTG v2 draws it in 4C Hybrid Reader +
-/// Glass Cards mode.
-fn isInboxName(name: []const u8) bool {
-    const names = [_][]const u8{ "*varv thread*", "*varv threads*", "*varv inbox*", "*utkik thread*", "*utkik threads*", "*utkik inbox*" };
-    for (names) |n| {
-        if (std.mem.eql(u8, name, n)) return true;
-    }
-    return false;
-}
-
-/// Whether any window covering rows [r0..r1) shows one of utkik's inbox
-/// buffers, which SGTG v2 draws all in JetBrains Mono.
-fn isUtkikSlice(ed: *Editor, r0: u16, r1: u16) bool {
+/// The windows in rows [r0..r1) whose buffer has a doc (set-doc!) that
+/// still says what its lines are, for SGTG v2 to lay out in place of their
+/// cells. None while text is being inserted or selected: those show the
+/// buffer's own text, where the change and the region are. Nor under a
+/// popup at the cursor, which sits by the cursor's cell; one above the
+/// status line keeps its rows and the layout shows down to it. A window too
+/// narrow for a layout keeps its cells.
+var doc_views: [ed_mod.wins_max]doc_sgtg2.View = undefined;
+fn docViews(ed: *Editor, r0: u16, r1: u16, editing_text: bool) []const doc_sgtg2.View {
+    const p = &ed.popup;
+    if (editing_text or (p.visible and p.at_cursor)) return &.{};
+    const free = if (p.visible) rows -| 2 -| popupRows(p) else rows;
+    var n: usize = 0;
     for (&ed.wins) |*w| {
-        if (!w.used) continue;
-        if (w.y >= r1 or w.y + w.h <= r0) continue;
-        if (std.mem.startsWith(u8, ed.bufName(w.buf), "*utkik ")) return true;
+        if (!w.used or w.y < r0 or w.y >= r1 or w.y >= free or w.w < doc.min_cols) continue;
+        const s = ed.slot(w.buf) orelse continue;
+        const b = s.buf orelse continue;
+        if (!s.doc.ok or s.doc.edits != b.edits) continue;
+        doc_views[n] = .{
+            .d = &s.doc,
+            .x = w.x,
+            .y = w.y - r0,
+            .w = w.w,
+            .h = @min(ed.textRows(w), r1 - w.y),
+            .shown = free - w.y,
+            .top = w.top,
+            .cursor = text.lineOf(b, @min(w.cursor, b.len())),
+            .select = ed.local(s, "cursorline"),
+            .hidden = ed.hidden(w.buf),
+        };
+        n += 1;
     }
-    return false;
-}
-
-fn isInboxSlice(ed: *Editor, r0: u16, r1: u16) bool {
-    for (&ed.wins) |*w| {
-        if (!w.used) continue;
-        if (w.y >= r1 or w.y + w.h <= r0) continue;
-        const name = ed.bufName(w.buf);
-        if (isInboxName(name)) return true;
-    }
-    return false;
+    return doc_views[0..n];
 }
 
 /// Draws everything and writes what changed.
@@ -1082,7 +1085,6 @@ pub fn frame(ed: *Editor, v: *Vim) void {
     // most 64 windows.
     ed.arrange();
     for (grid[0..rows]) |*row| @memset(row[0..cols], .{});
-    @memset(gutters[0..rows], 0);
     for (&ed.wins, 0..) |*w, i| if (w.used) drawWindow(ed, v, i, i == ed.cur);
     drawSeparators(ed);
     // The cursor: in the window, or on the command line.
@@ -1121,16 +1123,10 @@ pub fn frame(ed: *Editor, v: *Vim) void {
             const bot_r = rows -| top_r;
             if (term.cellSizeOf(1)) |px| sgtg2_backend.pair.syncMetrics(px.w, px.h);
             sgtg2_backend.pair.glass = ed.opts.glass;
-            sgtg2_backend.global.inbox_mode = !editing_text and (sgtg2_backend.global.inbox_override or isInboxSlice(ed, 0, top_r));
-            sgtg2_backend.pair.inbox_mode = !editing_text and (sgtg2_backend.global.inbox_override or isInboxSlice(ed, top_r, rows));
-            sgtg2_backend.global.inbox_mono = isUtkikSlice(ed, 0, top_r);
-            sgtg2_backend.pair.inbox_mono = isUtkikSlice(ed, top_r, rows);
-            sgtg2_backend.global.publishGridSlice(&grid, &prev, &prev_valid, 0, top_r, cols, cy, cx, cur_style, cur_vis and cy < top_r);
-            sgtg2_backend.pair.publishGridSlice(&grid, &prev, &prev_pair_valid, top_r, bot_r, cols, cy -| top_r, cx, cur_style, cur_vis and cy >= top_r);
+            sgtg2_backend.global.publishGridSlice(&grid, &prev, &prev_valid, 0, top_r, cols, cy, cx, cur_style, cur_vis and cy < top_r, docViews(ed, 0, top_r, editing_text));
+            sgtg2_backend.pair.publishGridSlice(&grid, &prev, &prev_pair_valid, top_r, bot_r, cols, cy -| top_r, cx, cur_style, cur_vis and cy >= top_r, docViews(ed, top_r, rows, editing_text));
         } else {
-            sgtg2_backend.global.inbox_mode = !editing_text and (sgtg2_backend.global.inbox_override or isInboxSlice(ed, 0, rows));
-            sgtg2_backend.global.inbox_mono = isUtkikSlice(ed, 0, rows);
-            sgtg2_backend.global.publishGridSlice(&grid, &prev, &prev_valid, 0, rows, cols, cy, cx, cur_style, cur_vis);
+            sgtg2_backend.global.publishGridSlice(&grid, &prev, &prev_valid, 0, rows, cols, cy, cx, cur_style, cur_vis, docViews(ed, 0, rows, editing_text));
         }
         return;
     }
@@ -1917,27 +1913,27 @@ test "a pair attached shows no blank screen before its first frame, and its firs
     try t.expect(countOf(s, "\x1b[2J") == 0);
 }
 
-test "property: every thread-list row of the Inbox is drawn in list style on SGTG v2, whatever gutter Tern draws before it (T623)" {
-    // The Inbox's list rows (tern.varv.view/row-line: unseen mark, status
-    // glyph, id, title, age) go through the real frame: the editor draws its
-    // gutter (sign column, line numbers) before them, and inbox_sgtg2 must
-    // still find each row's mark there. When it matched column 0 only, the
-    // live list (two-column sign gutter) fell back to prose: one colour, no
-    // status colours, no pill (T623). Oracle: on the published slot, each
-    // row keeps its status glyph as a cell in that status's colour, and an
-    // unseen row's dot is bold.
+test "property: a window with a doc publishes the doc's layout whatever gutter Tern draws, and an idle redraw publishes nothing (T623, T680)" {
+    // Through the real frame: a buffer with a doc (set-doc!) in a window
+    // whose sign column and line numbers vary. The Inbox once read its
+    // cards back out of the cells, and a two-column gutter broke it.
+    // Oracle (model): doc.layout of the doc for the window's text area
+    // alone; the published spans in the window are exactly its texts, in
+    // its columns, with no cell text left under them; and a second frame
+    // of the same state publishes no frame.
     const t = std.testing;
     const proto = @import("sgtg2");
-    const inbox = @import("inbox_sgtg2.zig");
     const seed = test_seed.get(623);
     errdefer test_seed.report(seed);
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
-    const glyphs = [_][]const u8{ "●", "◐", "✖", "✓", "▪", "·", "◷" };
-    const words = [_][]const u8{ "varv", "Inbox", "look", "fix", "touchpad", "· dot", "T12", "[agy]", "●", "a" };
-    const rows_n: u16 = 30;
-    const cols_n: u16 = 100;
+    const out = try gpa.create(doc.Out);
+    defer gpa.destroy(out);
     const trials = test_seed.scale(40);
+    var compared: usize = 0;
+    var narrow: usize = 0;
+    var at_cursor: usize = 0;
+    var beside: usize = 0;
     for (0..trials) |trial| {
         const ed = try gpa.create(Editor);
         defer gpa.destroy(ed);
@@ -1946,27 +1942,22 @@ test "property: every thread-list row of the Inbox is drawn in list style on SGT
         ed.opts.signcolumn = r.boolean();
         ed.opts.number = r.boolean();
         ed.opts.relativenumber = ed.opts.number and r.boolean();
+        const rows_n = r.intRangeAtMost(u16, 8, 40);
+        // A few too narrow for a layout: those keep their cells.
+        const cols_n = if (r.uintLessThan(u8, 5) == 0) r.intRangeAtMost(u16, 16, 23) else r.intRangeAtMost(u16, 24, 240);
         var txt: std.ArrayList(u8) = .empty;
         defer txt.deinit(t.allocator);
-        const n = r.intRangeAtMost(usize, 1, 20);
-        var want_glyph: [20]u21 = undefined;
-        var want_unseen: [20]bool = undefined;
-        for (0..n) |i| {
-            const g = glyphs[r.uintLessThan(usize, glyphs.len)];
-            want_glyph[i] = try std.unicode.utf8Decode(g);
-            want_unseen[i] = r.boolean();
-            if (i > 0) try txt.append(t.allocator, '\n');
-            try txt.appendSlice(t.allocator, if (want_unseen[i]) "•" else " ");
-            try txt.appendSlice(t.allocator, g);
-            try txt.print(t.allocator, " T{d:<4} ", .{r.intRangeAtMost(u32, 1, 9999)});
-            for (0..r.intRangeAtMost(usize, 1, 6)) |_| {
-                try txt.appendSlice(t.allocator, words[r.uintLessThan(usize, words.len)]);
-                try txt.append(t.allocator, ' ');
-            }
-            try txt.print(t.allocator, "  {d}h", .{r.intRangeAtMost(u32, 1, 99)});
-        }
+        var d: doc.Doc = .{};
+        const lines = try doc.genDoc(r, &d, gpa);
+        for (0..lines) |i| try txt.print(t.allocator, "{s}line {d}", .{ if (i > 0) "\n" else "", i });
         const h = try ed.scratch("*varv threads*", txt.items);
+        const s = ed.slot(h).?;
+        d.edits = s.buf.?.edits;
+        s.doc = d;
+        defer s.doc.deinit(gpa);
         ed.show(h);
+        const w = ed.win();
+        w.cursor = text.start(s.buf.?, r.uintLessThan(u64, lines));
         var v = engine.Vim{ .ed = ed };
         var sv: [2]i32 = undefined;
         try t.expectEqual(@as(usize, 0), std.os.linux.socketpair(std.os.linux.AF.UNIX, std.os.linux.SOCK.STREAM | std.os.linux.SOCK.CLOEXEC, 0, &sv));
@@ -1990,116 +1981,101 @@ test "property: every thread-list row of the Inbox is drawn in list style on SGT
         defer invalidate();
         invalidate();
         frame(ed, &v);
-        try t.expect(sgtg2_backend.global.active and sgtg2_backend.global.inbox_mode);
+        try t.expect(sgtg2_backend.global.active);
         const slab = sgtg2_backend.global.slab.?;
+        const gen = slab.hdr.pub_gen;
         const slot = &slab.slots[slab.hdr.published_slot];
-        const w: usize = slot.meta.cols;
-        for (0..n) |i| {
-            const cells = slot.cells[i * w .. (i + 1) * w];
-            const at = for (cells, 0..) |c, x| {
-                if (c.cp == want_glyph[i]) break x;
-            } else {
-                std.debug.print("list row {d} (signcolumn={} number={} inbox_mode={} cols={d} rows={d}) cells:", .{ i, ed.opts.signcolumn, ed.opts.number, sgtg2_backend.global.inbox_mode, w, slot.meta.rows });
-                for (0..@min(w, 30)) |x| std.debug.print(" {x}", .{cells[x].cp});
-                for (0..@min(slot.meta.span_count, 6)) |si| std.debug.print("\nspan {d}: {s}", .{ si, proto.spanText(slot, &slot.meta, &slot.spans[si]) orelse "?" });
-                std.debug.print("\n", .{});
-                test_seed.reportCase(seed, trial, "a list row drew no status glyph cell (prose)");
-                return error.TestUnexpectedResult;
-            };
-            errdefer test_seed.reportCase(seed, trial, "a list row's mark is not in list style");
-            try t.expectEqual(sgtg2_backend.rgbToRgba(inbox.statusGlyphColor(want_glyph[i]), 255), cells[at].fg_rgba);
-            if (want_unseen[i]) {
-                try t.expect(at > 0 and cells[at - 1].cp == 0x2022);
-                try t.expect(cells[at - 1].attrs & proto.ATTR_BOLD != 0);
+        if (cols_n < 24) {
+            var text_cells: usize = 0;
+            for (slot.cells[0 .. @as(usize, slot.meta.cols) * ed.textRows(w)]) |cell| text_cells += @intFromBool(cell.cp != ' ' and cell.cp != 0);
+            try t.expect(text_cells > 0);
+            narrow += 1;
+            continue;
+        }
+        // The frame scrolled the window to its cursor; the model lays out from there.
+        const tr = ed.textRows(w);
+        doc.layout(&s.doc, .{ .w = w.w, .h = tr, .top = w.top, .cursor = text.lineOf(s.buf.?, w.cursor), .select = ed.local(s, "cursorline"), .hidden = ed.hidden(h) }, out);
+        const cw: f32 = @floatFromInt(sgtg2_backend.global.cell_w);
+        const ch: f32 = @floatFromInt(sgtg2_backend.global.cell_h);
+        const clip_x: i16 = @intFromFloat(@as(f32, @floatFromInt(w.x)) * cw);
+        const clip_y: i16 = @intFromFloat(@as(f32, @floatFromInt(w.y)) * ch);
+        errdefer test_seed.reportCase(seed, trial, "the published window is not the doc's layout");
+        var k: usize = 0;
+        for (slot.spans[0..slot.meta.span_count]) |*sp| {
+            if (sp.clip_x != clip_x or sp.clip_y != clip_y) continue;
+            if (k >= out.n_text) return error.TestUnexpectedResult;
+            const want = out.texts[k];
+            try t.expectEqualStrings(want.bytes, proto.spanText(slot, &slot.meta, sp) orelse "");
+            try t.expectEqual((@as(f32, @floatFromInt(w.x)) + @as(f32, @floatFromInt(want.col))) * cw, sp.x_px);
+            // Inside the window's text columns, whatever its gutter.
+            try t.expect(want.col + want.cols <= w.w);
+            k += 1;
+        }
+        // All of it, unless the slot ran out of room for spans.
+        if (slot.meta.span_count < proto.MAX_SPANS) try t.expectEqual(out.n_text, k);
+        compared += k;
+        // No cell text left under the layout.
+        const sc: usize = slot.meta.cols;
+        for (w.y..@min(w.y + tr, slot.meta.rows)) |row| {
+            for (w.x..@min(w.x + w.w, sc)) |col| try t.expect(slot.cells[row * sc + col].cp == ' ');
+        }
+        frame(ed, &v);
+        try t.expectEqual(gen, slab.hdr.pub_gen);
+        // A popup over the window (which-key, M-x, hover) shows whole, with
+        // nothing of the layout over it; above it the layout stays.
+        const p = &ed.popup;
+        defer {
+            for (p.lines.items) |l| gpa.free(l);
+            p.lines.deinit(gpa);
+            p.* = .{};
+        }
+        const picks = r.intRangeAtMost(u16, 1, 50);
+        for (0..picks) |i| try p.lines.append(gpa, try std.fmt.allocPrint(gpa, "pick {d}", .{i}));
+        p.visible = true;
+        p.at_cursor = r.uintLessThan(u8, 3) == 0;
+        frame(ed, &v);
+        const over = &slab.slots[slab.hdr.published_slot];
+        var first: ?usize = null;
+        var shown: usize = 0;
+        for (0..over.meta.rows) |row| {
+            const cells = over.cells[row * sc ..][0..sc];
+            for (0..sc - 4) |col| {
+                if (cells[col].cp != 'p' or cells[col + 1].cp != 'i' or cells[col + 2].cp != 'c' or cells[col + 3].cp != 'k') continue;
+                if (first == null) first = row;
+                try t.expectEqual(first.? + shown, row);
+                shown += 1;
+                break;
             }
         }
-    }
-}
-
-test "property: the thread pane's headings keep their style on SGTG v2 whatever gutter Tern draws, and a wrapped heading's rest continues its text" {
-    // The selected thread's pane (tern.mod.varv/thread-lines) goes through
-    // the real frame with a random sign column and line numbers before its
-    // text. Counted from the window's edge, the two-column sign gutter read
-    // as one more hidden star, so every heading fell to the plain style and
-    // showed its stars. Oracle: on the published slot the ask's
-    // badge span reads `● ASK aN`, and the heading's wrapped rest (indented
-    // past head-hang, tern.varv.view) is a span of its own words that starts
-    // at the same x as the question.
-    const t = std.testing;
-    const proto = @import("sgtg2");
-    const seed = test_seed.get(706);
-    errdefer test_seed.report(seed);
-    var prng = std.Random.DefaultPrng.init(seed);
-    const r = prng.random();
-    const words = [_][]const u8{ "segel", "make", "system", "restart", "keyboard", "T12", "·", "ok" };
-    const trials = test_seed.scale(30);
-    for (0..trials) |trial| {
-        const ed = try gpa.create(Editor);
-        defer gpa.destroy(ed);
-        ed.* = .{};
-        try ed.init();
-        ed.opts.signcolumn = r.boolean();
-        ed.opts.number = r.boolean();
-        ed.opts.relativenumber = ed.opts.number and r.boolean();
-        var txt: std.ArrayList(u8) = .empty;
-        defer txt.deinit(t.allocator);
-        const ask = r.intRangeAtMost(u32, 1, 999);
-        try txt.print(t.allocator, "* STOPPED T{d} Keyboard dead  waiting · 3m\n", .{r.intRangeAtMost(u32, 1, 999)});
-        try txt.print(t.allocator, "** a{d} please run", .{ask});
-        try txt.appendSlice(t.allocator, "  [action]\n        ");
-        var rest: std.ArrayList(u8) = .empty;
-        defer rest.deinit(t.allocator);
-        for (0..r.intRangeAtMost(usize, 1, 5)) |i| {
-            if (i > 0) try rest.append(t.allocator, ' ');
-            try rest.appendSlice(t.allocator, words[r.uintLessThan(usize, words.len)]);
+        if (p.at_cursor) {
+            // Whole, over the cells it was placed by, not over the layout.
+            try t.expectEqual(@min(picks, p.room(rows_n)), shown);
+            for (over.spans[0..over.meta.span_count]) |*sp| try t.expect(sp.clip_x != clip_x or sp.clip_y != clip_y);
+            at_cursor += 1;
+        } else {
+            // Up from the status line, as many as fit under three rows.
+            try t.expectEqual(@min(picks, rows_n - 4), shown);
+            try t.expectEqual(rows_n - 2, first.? + shown);
+            const edge = @as(f32, @floatFromInt(first.?)) * ch;
+            var kept: usize = 0;
+            for (over.spans[0..over.meta.span_count]) |*sp| {
+                try t.expect(sp.y_px < edge);
+                if (sp.clip_x == clip_x and sp.clip_y == clip_y) kept += 1;
+            }
+            for (over.rects[0..over.meta.rect_count]) |*rc| try t.expect(rc.y_px + rc.h_px <= edge);
+            var above: usize = 0;
+            for (out.texts[0..out.n_text]) |want| above += @intFromBool(want.row < first.?);
+            if (over.meta.span_count < proto.MAX_SPANS) try t.expectEqual(above, kept);
+            beside += @intFromBool(kept > 0);
         }
-        try txt.appendSlice(t.allocator, rest.items);
-        try txt.appendSlice(t.allocator, "\n   1. Done  (recommended)\n   2. Skip");
-        const h = try ed.scratch("*varv thread*", txt.items);
-        ed.show(h);
-        var v = engine.Vim{ .ed = ed };
-        var sv: [2]i32 = undefined;
-        try t.expectEqual(@as(usize, 0), std.os.linux.socketpair(std.os.linux.AF.UNIX, std.os.linux.SOCK.STREAM | std.os.linux.SOCK.CLOEXEC, 0, &sv));
-        defer _ = std.os.linux.close(sv[1]);
-        const saved_backend = sgtg2_backend.global;
-        defer {
-            sgtg2_backend.global.deinit();
-            sgtg2_backend.global = saved_backend;
-        }
-        sgtg2_backend.global = .{ .probed = true };
-        try t.expect(sgtg2_backend.global.attachSocket(sv[0], true));
-        var buf: [256]u8 = undefined;
-        var fds: [proto.MAX_CTRL_FDS]i32 = @splat(-1);
-        const bind = try proto.recvMsgWithFds(sv[1], &buf, &fds);
-        for (fds[0..bind.fd_count]) |fd| _ = std.os.linux.close(fd);
-        const pty = try testPty(30, 100);
-        defer for ([_]std.posix.fd_t{ pty.master, pty.slave }) |fd| sys.close(fd);
-        const saved = term.fd_out;
-        defer term.fd_out = saved;
-        term.fd_out = .{ pty.slave, -1 };
-        defer invalidate();
-        invalidate();
+        // Closed, the whole layout is back.
+        p.visible = false;
         frame(ed, &v);
-        errdefer test_seed.reportCase(seed, trial, "the ask heading lost its style or its wrapped rest");
-        try t.expect(sgtg2_backend.global.active and sgtg2_backend.global.inbox_mode);
-        const slab = sgtg2_backend.global.slab.?;
-        const slot = &slab.slots[slab.hdr.published_slot];
-        var badge_buf: [32]u8 = undefined;
-        const badge = try std.fmt.bufPrint(&badge_buf, "● ASK a{d}", .{ask});
-        var q_x: ?f32 = null;
-        var rest_x: ?f32 = null;
-        var saw_badge = false;
-        for (slot.spans[0..slot.meta.span_count]) |*sp| {
-            const s = proto.spanText(slot, &slot.meta, sp) orelse continue;
-            if (std.mem.eql(u8, s, badge)) saw_badge = true;
-            if (std.mem.eql(u8, s, "please run")) q_x = sp.x_px;
-            if (std.mem.eql(u8, s, rest.items)) rest_x = sp.x_px;
-        }
-        if (!saw_badge or q_x == null or rest_x == null) {
-            std.debug.print("signcolumn={} number={} badge={} q={?d} rest={?d}\n", .{ ed.opts.signcolumn, ed.opts.number, saw_badge, q_x, rest_x });
-            for (slot.spans[0..@min(slot.meta.span_count, 10)], 0..) |*sp, si| std.debug.print("span {d}: {s}\n", .{ si, proto.spanText(slot, &slot.meta, sp) orelse "?" });
-            return error.TestUnexpectedResult;
-        }
-        try t.expectEqual(q_x.?, rest_x.?);
+        const back = &slab.slots[slab.hdr.published_slot];
+        if (back.meta.span_count < proto.MAX_SPANS) try t.expect(back.meta.span_count >= out.n_text);
     }
+    // Reach: the layouts compared held text; popups of both kinds were over
+    // a layout, some with layout left above; some windows were too narrow.
+    try t.expect(compared > trials);
+    try t.expect(at_cursor > 0 and beside > 0 and narrow > 0);
 }

@@ -20,6 +20,7 @@ const draw = @import("ui/draw.zig");
 const sgtg2_backend = @import("ui/sgtg2.zig");
 const pair = @import("ui/pair.zig");
 const org = @import("syntax/org.zig");
+const doc = @import("ui/doc.zig");
 
 const gpa = std.heap.page_allocator;
 
@@ -869,11 +870,50 @@ fn sgtg2Prose(args: []Value) E!Value {
     return .nil;
 }
 
-/// (sgtg2-inbox-mode! on?): force 4C Hybrid Reader + Glass Cards mode on SGTG v2.
-fn sgtg2InboxMode(args: []Value) E!Value {
-    try arity(args, 1, "sgtg2-inbox-mode!");
-    sgtg2_backend.global.inbox_override = args[0].truthy();
-    draw.invalidate();
+/// (set-doc! handle [[kind line lines depth tone flags indent s0 s1 s2 s3] ...]):
+/// what the buffer's lines are, as doc.zig's blocks (kind and tone their
+/// names as strings), for SGTG v2 to lay out in place of its cells. Set
+/// after the text: an edit since makes the doc stale until it is set again.
+/// An empty vector or nil takes the doc away.
+fn setDoc(args: []Value) E!Value {
+    try arity(args, 2, "set-doc!");
+    const s = ed.slot(try handleArg(args[0], "set-doc!")).?;
+    const d = &s.doc;
+    d.clear();
+    if (args[1] == .nil) return .nil;
+    const n = @min(api.coll.vecCount(args[1]), doc.max_blocks);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const g = api.coll.vecNth(args[1], i);
+        if (!g.is(.vector) or api.coll.vecCount(g) < 7) continue;
+        const kind_v = api.coll.vecNth(g, 0);
+        if (!kind_v.is(.string)) continue;
+        const kind = std.meta.stringToEnum(doc.Kind, kind_v.as(api.value.Str).bytes()) orelse continue;
+        const tone_v = api.coll.vecNth(g, 4);
+        const fix = struct {
+            fn of(v: Value, max: u64) u64 {
+                return if (v.isFix()) @min(@as(u64, @intCast(@max(v.fix(), 0))), max) else 0;
+            }
+        }.of;
+        const blk: doc.Block = .{
+            .kind = kind,
+            .tone = if (tone_v.is(.string)) doc.toneOf(tone_v.as(api.value.Str).bytes()) else .none,
+            .line = @intCast(fix(api.coll.vecNth(g, 1), std.math.maxInt(u32))),
+            .lines = @intCast(fix(api.coll.vecNth(g, 2), std.math.maxInt(u32))),
+            .depth = @intCast(fix(api.coll.vecNth(g, 3), 255)),
+            .flags = @intCast(fix(api.coll.vecNth(g, 5), 255)),
+            .indent = @intCast(fix(api.coll.vecNth(g, 6), 255)),
+        };
+        var strs: [4][]const u8 = .{ "", "", "", "" };
+        const ns = @min(api.coll.vecCount(g) -| 7, 4);
+        for (0..ns) |j| {
+            const sv = api.coll.vecNth(g, @intCast(7 + j));
+            if (sv.is(.string)) strs[j] = sv.as(api.value.Str).bytes();
+        }
+        d.add(gpa, blk, &strs) catch return api.err.outOfMemory();
+    }
+    d.finish();
+    d.edits = if (s.buf) |b| b.edits else std.math.maxInt(u64);
     return .nil;
 }
 
@@ -1376,7 +1416,7 @@ const entries = [_]Entry{
     .{ .name = "term-write!", .f = termWrite },
     .{ .name = "sgtg2-active?", .f = sgtg2Active },
     .{ .name = "sgtg2-prose!", .f = sgtg2Prose },
-    .{ .name = "sgtg2-inbox-mode!", .f = sgtg2InboxMode },
+    .{ .name = "set-doc!", .f = setDoc },
     .{ .name = "sgtg2-attach-image!", .f = sgtg2AttachImage },
     .{ .name = "set-lang!", .f = setLang },
     .{ .name = "windows", .f = windowList },

@@ -620,7 +620,7 @@ fn glyphPrefix(s: []const u8) ?struct { len: usize, class: lex.Class, quiet: boo
 }
 
 /// Semantic colouring for varv's `*varv threads*` rows and legend on VT/PTY
-/// fallback (mirrors inbox_sgtg2.zig's Mocha roles).
+/// fallback, where no doc (ui/doc.zig) is laid out (its Mocha roles).
 fn colourVarvList(s: []const u8, cls: []lex.Class) bool {
     const tr = std.mem.trimStart(u8, s, " ");
     if ((std.mem.startsWith(u8, tr, "▸ ") or std.mem.startsWith(u8, tr, "▾ ")) and std.mem.indexOf(u8, tr, " archived") != null) {

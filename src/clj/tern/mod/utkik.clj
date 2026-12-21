@@ -9,6 +9,7 @@
   (:require [clojure.string :as str]
             [tern.api :as t :refer [defcommand]]
             [tern.control :as control]
+            [tern.doc :as doc]
             [tern.pair :as pair]
             [tern.utkik.client :as client]
             [tern.utkik.view :as v]))
@@ -71,8 +72,10 @@
 
 (defn show!
   "Buffer NAME with TEXT, read-only Org in glass-style: redrawn in place when
-  it exists, else made in this window; with :wrap it soft-wraps."
-  [name text & {:keys [wrap]}]
+  it exists, else made in this window; with :wrap it soft-wraps. DOC is
+  its blocks (tern.doc), set even when the text stays: a list row's line
+  cuts a title its block has whole."
+  [name text & {:keys [wrap doc]}]
   (if-let [h (handle-of name)]
     (when (not= text (buf-text name)) (tern.core/set-text! h text))
     (do (tern.core/scratch! name text)
@@ -80,6 +83,7 @@
         (tern.core/set-lang! "org")
         (when wrap (t/wrap! true :local))
         (glass!)))
+  (tern.core/set-doc! (handle-of name) doc)
   (handle-of name))
 
 (defn display! [name] (tern.core/show-buffer! (handle-of name)))
@@ -168,17 +172,17 @@
         before (when (= selected (:thread-shown st)) (place (:thread-lines st) (:thread-src st) (cursor-line thread-buf)))]
     (swap! inbox assoc :thread-lines tl :thread-src src :thread-view vl :thread-shown selected)
     (when (or (window-of thread-buf) (current? thread-buf))
-      (show! thread-buf (str/join "\n" vl) :wrap true)
+      (show! thread-buf (str/join "\n" vl) :wrap true :doc (doc/org-blocks vl))
       (goto-line! thread-buf (if before (land tl src before) (or (v/first-card-line vl) 0))))))
 
 (defn draw-list! []
   (let [{:keys [selected show-archived loaded?] :as st} @inbox
         w (or (some-> (window-of list-buf) :w) 60)
-        {:keys [lines ids]} (if loaded?
-                              (v/list-lines (shown-data st) (max 30 (- w 2)) (now-ms) show-archived)
-                              {:lines ["Loading…"] :ids [nil]})]
+        {:keys [lines ids] rows :doc} (if loaded?
+                                       (v/list-lines (shown-data st) (max 30 (- w 2)) (now-ms) show-archived)
+                                       {:lines ["Loading…"] :ids [nil]})]
     (swap! inbox assoc :list-ids (vec ids))
-    (show! list-buf (str/join "\n" lines))
+    (show! list-buf (str/join "\n" lines) :doc (when rows (doc/list-blocks rows)))
     (when-let [i (and selected (some (fn [[i id]] (when (= id selected) i)) (map-indexed vector ids)))]
       (when (not= i (cursor-line list-buf)) (goto-line! list-buf i)))))
 
@@ -190,7 +194,7 @@
         {vl :lines src :src} (v/fold-view lines (:folds st))
         before (when (:outline-src st) (place (:outline-lines st) (:outline-src st) (cursor-line outline-buf)))]
     (swap! inbox assoc :outline-lines lines :outline-src src :outline-view vl)
-    (show! outline-buf (str/join "\n" vl) :wrap true)
+    (show! outline-buf (str/join "\n" vl) :wrap true :doc (doc/org-blocks vl))
     (when before (goto-line! outline-buf (land lines src before)))))
 
 (defn badge! []

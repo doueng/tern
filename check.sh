@@ -155,6 +155,8 @@ snabb "$snabb_dir/test/libc_exports.bb" "$libc_s" src bench "$snabb_dir/runtime"
 
 echo '== varv view (tern.varv.view: folds, transcripts, images, selection, a thread'\''s Workers)'
 snabb -cp src/clj test/varv/view_test.clj
+echo '== inbox docs (tern.doc: the blocks SGTG v2 lays out say what each line of the varv and utkik views is, T712)'
+snabb -cp src/clj test/doc_test.clj
 echo '== pair owner (T607: neither the varv Inbox nor utkik closes or resizes a pane the other opened; no flapping)'
 snabb -cp src/clj test/pair_owner_test.clj 500
 

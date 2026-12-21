@@ -96,12 +96,23 @@
 
 ;; The thread list.
 
+(defn row-right
+  "Thread T's right column at NOW-MS: open cards (2? decisions, 1t triage), age."
+  [t now-ms]
+  (let [[n f] (counts t)]
+    (str/trim (str (if (pos? n) (str n "?") "") (if (pos? f) (str " " f "t") "") " " (age (:updated-at t) now-ms)))))
+
+(defn row-doc
+  "Thread T at NOW-MS as the list doc row row-line's line stands for (tern.doc/list-blocks)."
+  [t now-ms]
+  {:id (handle-of t) :title (one-line (:title t)) :right (row-right t now-ms)
+   :source (some-> (:source t) name) :status (kw (:status t)) :unseen (:unread t)})
+
 (defn row-line
   "Thread T as one list line of WIDTH columns at NOW-MS: unseen dot, status,
   source tag, handle, title, open cards (2? decisions, 1t triage) and age."
   [t width now-ms]
-  (let [[n f] (counts t)
-        right (str/trim (str (if (pos? n) (str n "?") "") (if (pos? f) (str " " f "t") "") " " (age (:updated-at t) now-ms)))
+  (let [right (row-right t now-ms)
         rw (max 4 (count right))
         prefix (str (if (:unread t) "•" " ") (get glyphs (kw (:status t)) "·") " "
                     (format "%-7s" (source-tag (:source t))) " " (format "%-8s" (cut (handle-of t) 8)) " ")
@@ -153,13 +164,13 @@
   (let [rs (rows data)
         archived (filter #(= :archived (group (:bucket %))) rs)
         live (remove #(= :archived (group (:bucket %))) rs)
-        line (fn [t] [(row-line t width now-ms) (:id t)])
-        shown (concat (apply concat (interpose [["" nil]] (for [g (partition-by (comp group :bucket) live)] (map line g))))
+        line (fn [t] [(row-line t width now-ms) (:id t) (row-doc t now-ms)])
+        shown (concat (apply concat (interpose [["" nil nil]] (for [g (partition-by (comp group :bucket) live)] (map line g))))
                       (when (seq archived)
-                        (cons [(str "  " (if show-archived "▾" "▸") " " (count archived) " archived") :archived]
+                        (cons [(str "  " (if show-archived "▾" "▸") " " (count archived) " archived") :archived [:archived (count archived) show-archived]]
                               (when show-archived (map line archived))))
-                      [["" nil] [legend nil]])]
-    {:lines (mapv first shown) :ids (mapv second shown)}))
+                      [["" nil nil] [legend nil [:legend legend]]])]
+    {:lines (mapv first shown) :ids (mapv second shown) :doc (mapv #(nth % 2) shown)}))
 
 (defn shown-ids
   "The thread ids the list of DATA shows, in order."
