@@ -117,9 +117,30 @@
 (defn- flush-to-engine! [ks]
   (doseq [k ks] (tern.core/feed k)))
 
+(def ^:private k-esc (tern.core/parse-key "ESC"))
+(def ^:private alt-bit (- (tern.core/parse-key "M-a") (int \a)))
+
+(defn- esc-then-key
+  "A terminal sends Alt+x as ESC x, and a lone ESC is Escape only when
+  nothing follows it in the same read: ESC then : typed while Tern was
+  busy reads as M-:. When no keymap binds that Alt key (a character, not
+  a named key), it was the two keys, as Vim reads them: [ESC x]. Else nil."
+  [k]
+  (when (and (pos? (bit-and k alt-bit)) (< (bit-and k 0xffffff) 0x110000))
+    (let [{:keys [exact prefix?]} (lookup (conj @pending k))]
+      (when-not (or exact prefix?) [k-esc (bit-and-not k alt-bit)]))))
+
+(declare handle-key*)
+
 (defn handle-key
   "One key typed: keymaps apply when the engine waits for a new command
   (or in Insert mode); otherwise the key is the engine's."
+  [k]
+  (if-let [ks (esc-then-key k)]
+    (run! handle-key ks)
+    (handle-key* k)))
+
+(defn- handle-key*
   [k]
   (when @t/tip
     (reset! t/tip false)

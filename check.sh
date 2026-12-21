@@ -161,6 +161,8 @@ snabb -cp src/clj test/pair_owner_test.clj 500
 # After the release build, so these test this checkout's varv module, not the last build's.
 echo '== varv keys (M-j and M-k page the views, from the composer and the list too, in normal and insert; Cmd+V in a transcript pastes into its composer; r in the Inbox marks the thread read; C-j and C-k between a transcript and its box)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/keys_test.clj")'
+echo '== ESC then a key in one read (T725: ESC c typed as M-c, M-c unbound, is ESC and c; a bound Alt key stays whole)'
+TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/esc_alt_prop.clj")'
 
 echo '== varv markdown (unit and property tests of tern.varv.md: no word lost, idempotent, fits the width)'
 snabb -cp src/clj test/varv/md_test.clj
