@@ -317,8 +317,9 @@
       (thread-org-lines section merged (or cols (text-cols))))))
 
 (defn thread-lines
-  "The right side for thread ID: its subtree, its progress, its Worker."
-  [{:keys [lines progress threads-by-id loaded?] :as st} id]
+  "The right side for thread ID: its subtree, its progress, its Worker, each
+  row wrapped to the pane under its own text (v/wrap-thread)."
+  [{:keys [lines progress threads-by-id loaded? cols] :as st} id]
   (cond
     (nil? id) [(if loaded? "No threads" "Loading…")]
     :else
@@ -329,11 +330,13 @@
                   [(str "* GONE " id)])
           latest (or (:latest entry)
                      (:latest (some #(when (= id (:id %)) %) (rows (:sections st)))))]
-      (vec (concat sub
-                   ["" "** Progress"]
-                   (let [p (get progress id)] (cond (nil? p) ["   …"] (empty? p) ["   nothing yet"] :else p))
-                   ["" "** Worker"
-                    (str "   " (if latest (str latest "'s transcript") "its Worker's transcript"))])))))
+      (v/wrap-thread
+       (concat sub
+               ["" "** Progress"]
+               (let [p (get progress id)] (cond (nil? p) ["   …"] (empty? p) ["   nothing yet"] :else p))
+               ["" "** Worker"
+                (str "   " (if latest (str latest "'s transcript") "its Worker's transcript"))])
+       (or cols (text-cols))))))
 
 (defn header-status
   "varv's Inbox header as a quiet status for g?, the Inbox showing no header

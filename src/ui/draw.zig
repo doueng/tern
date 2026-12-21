@@ -96,6 +96,11 @@ pub fn faceByName(name: []const u8) ?Face {
 
 var grid: [rows_max][cols_max]Cell = undefined;
 var prev: [rows_max][cols_max]Cell = undefined;
+/// The columns Tern's gutter (sign column, line numbers) takes on each grid
+/// row before its window's text, for the window at the screen's left edge.
+/// inbox_sgtg2 reads a row's text from there, since a gutter's blanks would
+/// otherwise read as a heading's hidden stars or as indent.
+pub var gutters: [rows_max]u16 = @splat(0);
 var prev_valid = false;
 var prev_pair_valid = false;
 var rows: u16 = 0;
@@ -508,6 +513,7 @@ fn drawWindow(ed: *Editor, v: *Vim, wi: usize, active: bool) void {
     const sign_w = ed.signWidth();
     const gut = num_w + sign_w;
     const text_w = w.w -| gut;
+    if (w.x == 0) @memset(gutters[@min(w.y, rows)..@min(w.y + w.h, rows)], gut);
     const wrapped = ed.wraps(slot);
     // Every window keeps its cursor in view, as in Vim, so one that is not
     // current still follows its cursor: a varv transcript above its input box
@@ -1076,6 +1082,7 @@ pub fn frame(ed: *Editor, v: *Vim) void {
     // most 64 windows.
     ed.arrange();
     for (grid[0..rows]) |*row| @memset(row[0..cols], .{});
+    @memset(gutters[0..rows], 0);
     for (&ed.wins, 0..) |*w, i| if (w.used) drawWindow(ed, v, i, i == ed.cur);
     drawSeparators(ed);
     // The cursor: in the window, or on the command line.
@@ -2006,5 +2013,93 @@ test "property: every thread-list row of the Inbox is drawn in list style on SGT
                 try t.expect(cells[at - 1].attrs & proto.ATTR_BOLD != 0);
             }
         }
+    }
+}
+
+test "property: the thread pane's headings keep their style on SGTG v2 whatever gutter Tern draws, and a wrapped heading's rest continues its text" {
+    // The selected thread's pane (tern.mod.varv/thread-lines) goes through
+    // the real frame with a random sign column and line numbers before its
+    // text. Counted from the window's edge, the two-column sign gutter read
+    // as one more hidden star, so every heading fell to the plain style and
+    // showed its stars. Oracle: on the published slot the ask's
+    // badge span reads `● ASK aN`, and the heading's wrapped rest (indented
+    // past head-hang, tern.varv.view) is a span of its own words that starts
+    // at the same x as the question.
+    const t = std.testing;
+    const proto = @import("sgtg2");
+    const seed = test_seed.get(706);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const words = [_][]const u8{ "segel", "make", "system", "restart", "keyboard", "T12", "·", "ok" };
+    const trials = test_seed.scale(30);
+    for (0..trials) |trial| {
+        const ed = try gpa.create(Editor);
+        defer gpa.destroy(ed);
+        ed.* = .{};
+        try ed.init();
+        ed.opts.signcolumn = r.boolean();
+        ed.opts.number = r.boolean();
+        ed.opts.relativenumber = ed.opts.number and r.boolean();
+        var txt: std.ArrayList(u8) = .empty;
+        defer txt.deinit(t.allocator);
+        const ask = r.intRangeAtMost(u32, 1, 999);
+        try txt.print(t.allocator, "* STOPPED T{d} Keyboard dead  waiting · 3m\n", .{r.intRangeAtMost(u32, 1, 999)});
+        try txt.print(t.allocator, "** a{d} please run", .{ask});
+        try txt.appendSlice(t.allocator, "  [action]\n        ");
+        var rest: std.ArrayList(u8) = .empty;
+        defer rest.deinit(t.allocator);
+        for (0..r.intRangeAtMost(usize, 1, 5)) |i| {
+            if (i > 0) try rest.append(t.allocator, ' ');
+            try rest.appendSlice(t.allocator, words[r.uintLessThan(usize, words.len)]);
+        }
+        try txt.appendSlice(t.allocator, rest.items);
+        try txt.appendSlice(t.allocator, "\n   1. Done  (recommended)\n   2. Skip");
+        const h = try ed.scratch("*varv thread*", txt.items);
+        ed.show(h);
+        var v = engine.Vim{ .ed = ed };
+        var sv: [2]i32 = undefined;
+        try t.expectEqual(@as(usize, 0), std.os.linux.socketpair(std.os.linux.AF.UNIX, std.os.linux.SOCK.STREAM | std.os.linux.SOCK.CLOEXEC, 0, &sv));
+        defer _ = std.os.linux.close(sv[1]);
+        const saved_backend = sgtg2_backend.global;
+        defer {
+            sgtg2_backend.global.deinit();
+            sgtg2_backend.global = saved_backend;
+        }
+        sgtg2_backend.global = .{ .probed = true };
+        try t.expect(sgtg2_backend.global.attachSocket(sv[0], true));
+        var buf: [256]u8 = undefined;
+        var fds: [proto.MAX_CTRL_FDS]i32 = @splat(-1);
+        const bind = try proto.recvMsgWithFds(sv[1], &buf, &fds);
+        for (fds[0..bind.fd_count]) |fd| _ = std.os.linux.close(fd);
+        const pty = try testPty(30, 100);
+        defer for ([_]std.posix.fd_t{ pty.master, pty.slave }) |fd| sys.close(fd);
+        const saved = term.fd_out;
+        defer term.fd_out = saved;
+        term.fd_out = .{ pty.slave, -1 };
+        defer invalidate();
+        invalidate();
+        frame(ed, &v);
+        errdefer test_seed.reportCase(seed, trial, "the ask heading lost its style or its wrapped rest");
+        try t.expect(sgtg2_backend.global.active and sgtg2_backend.global.inbox_mode);
+        const slab = sgtg2_backend.global.slab.?;
+        const slot = &slab.slots[slab.hdr.published_slot];
+        var badge_buf: [32]u8 = undefined;
+        const badge = try std.fmt.bufPrint(&badge_buf, "● ASK a{d}", .{ask});
+        var q_x: ?f32 = null;
+        var rest_x: ?f32 = null;
+        var saw_badge = false;
+        for (slot.spans[0..slot.meta.span_count]) |*sp| {
+            const s = proto.spanText(slot, &slot.meta, sp) orelse continue;
+            if (std.mem.eql(u8, s, badge)) saw_badge = true;
+            if (std.mem.eql(u8, s, "please run")) q_x = sp.x_px;
+            if (std.mem.eql(u8, s, rest.items)) rest_x = sp.x_px;
+        }
+        if (!saw_badge or q_x == null or rest_x == null) {
+            std.debug.print("signcolumn={} number={} badge={} q={?d} rest={?d}\n", .{ ed.opts.signcolumn, ed.opts.number, saw_badge, q_x, rest_x });
+            for (slot.spans[0..@min(slot.meta.span_count, 10)], 0..) |*sp, si| std.debug.print("span {d}: {s}\n", .{ si, proto.spanText(slot, &slot.meta, sp) orelse "?" });
+            return error.TestUnexpectedResult;
+        }
+        try t.expectEqual(q_x.?, rest_x.?);
     }
 }

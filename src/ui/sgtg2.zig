@@ -334,7 +334,7 @@ pub const Backend = struct {
         self.last_sig = sig;
         const slot = self.writer.beginFrame();
         if (self.inbox_mode) {
-            inbox_sgtg2.translateInboxSlice(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.glass, self.inbox_mono);
+            inbox_sgtg2.translateInboxSlice(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.glass, self.inbox_mono, draw.gutters[0..]);
         } else {
             translateGridSliceToSlot(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.prose_mode, self.glass);
         }

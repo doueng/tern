@@ -113,6 +113,107 @@
   (when-let [h (some #(when (= id (:key %)) %) (outline lines))]
     (subvec (vec lines) (:line h) (:end h))))
 
+;; The thread pane's rows, wrapped to the window: Tern draws a line past the
+;; window's edge cut off, and its own soft wrap starts again at the left
+;; margin, under the timestamp or the stars. Each row wraps under its
+;; own text instead, and a trailing tag (an ask's [kind], a thread's age, an
+;; option's (recommended)) stays on the first row, where inbox_sgtg2 draws
+;; it as a badge.
+
+(def progress-hang
+  "Where a progress row's text starts, `   MM-dd HH:mm  kind      text`: its
+  wrapped rest goes there when the window is wide. inbox_sgtg2.zig's
+  progress_hang (16) is only the least indent it reads as a continuation."
+  26)
+
+(def narrow-progress-hang
+  "Where a progress row's wrapped rest goes in a window narrower than
+  wide-cols, a phone's: under the text column it would get a few words a
+  row, so it starts under the kind instead, right of the timestamp."
+  16)
+
+(def wide-cols
+  "From how many columns a progress row's rest hangs under its text."
+  64)
+
+(def head-hang
+  "How far a wrapped heading's rest is indented: past a thread's summary line
+  (2) and an ask's meta row (3), so inbox_sgtg2.zig tells them apart
+  (head_hang)."
+  8)
+
+(defn- cut-token
+  "TOK in pieces no wider than N cells, for a word (a path, a URL) wider than
+  a whole row. A span with blanks in it (~code~, a link) stays whole: cut,
+  its marks no longer pair and show as text."
+  [tok n]
+  (if (or (<= (md/width tok) n) (str/includes? tok " "))
+    [tok]
+    (loop [i 0 out [] cur "" w 0]
+      (if (>= i (count tok))
+        (conj out cur)
+        (let [k (Character/charCount (.codePointAt ^String tok (int i)))
+              ch (subs tok i (+ i k))
+              cw (md/width ch)]
+          (if (and (pos? w) (> (+ w cw) n))
+            (recur i (conj out cur) "" 0)
+            (recur (+ i k) out (str cur ch) (+ w cw))))))))
+
+(defn hang-wrap
+  "PRE, then BODY's words, then TAG, as rows no wider than COLS cells: the
+  first starts with PRE and ends with TAG, the rest start HANG blanks in."
+  [pre body tag hang cols]
+  (let [first-w (max 1 (- cols (md/width pre) (md/width tag)))
+        rest-w (max 1 (- cols hang))
+        toks (mapcat #(cut-token % rest-w) (md/tokens body))
+        rows (loop [[t & more :as ts] toks budget first-w cur nil out []]
+               (cond (nil? t) (conj out (or cur ""))
+                     (nil? cur) (if (or (<= (md/width t) budget) (= budget rest-w))
+                                  (recur more budget t out)
+                                  (recur ts rest-w nil (conj out "")))
+                     (<= (+ (md/width cur) 1 (md/width t)) budget) (recur more budget (str cur " " t) out)
+                     :else (recur ts rest-w nil (conj out cur))))
+        pad (apply str (repeat hang \space))]
+    (into [(str/trimr (str pre (first rows) tag))] (map #(str pad %)) (rest rows))))
+
+(defn- hang-parts
+  "LINE's [PRE BODY TAG HANG] for hang-wrap, or nil for a line that keeps its
+  width (a table, a frame)."
+  [line cols]
+  (let [tagged (fn [s] (if-let [[_ b t] (re-matches #"(.*?\S)(  \S.*)" s)] [b t] [s ""]))]
+    (cond
+      (str/blank? line) nil
+      (re-find #"^\s*[|╭╰│]" line) nil
+      :else
+      (if-let [[_ stars text] (re-matches #"(\*+ )(.*)" line)]
+        (let [[b t] (tagged text)] [stars b t head-hang])
+        (if-let [[_ pre text] (re-matches #"(   \d\d-\d\d \d\d:\d\d  \S+ +)(.*)" line)]
+          [pre text "" (if (< cols wide-cols) narrow-progress-hang (max progress-hang (md/width pre)))]
+          (if-let [[_ pre text] (re-matches #"( +\d+\. )(.*)" line)]
+            (let [[b t] (tagged text)] [pre b t (count pre)])
+            (let [[_ pre text] (re-matches #"( *(?:[-+] )?)(.*)" line)]
+              [pre text "" (count pre)])))))))
+
+(defn- card-heading? [l] (boolean (re-matches #"\*\* [af]\d+ .*" l)))
+
+(defn wrap-thread
+  "The thread pane's LINES with each row wider than COLS wrapped under its
+  own text (hang-wrap), and a blank row above an ask's or follow-up's
+  heading that follows text, so its card does not touch the title above
+  it; a frame's body keeps its lines."
+  [lines cols]
+  (loop [[l & more :as ls] (seq lines) framed false text-above false out (transient [])]
+    (if (empty? ls)
+      (persistent! out)
+      (let [opens (str/starts-with? l md/frame-open)
+            closes (str/starts-with? l md/frame-close)
+            parts (when-not (or framed opens closes (<= (md/width l) cols)) (hang-parts l cols))
+            out (if (and text-above (not framed) (card-heading? l)) (conj! out "") out)]
+        (recur more (and (not closes) (or opens framed)) (not (str/blank? l))
+               (if parts
+                 (reduce conj! out (apply hang-wrap (conj parts cols)))
+                 (conj! out l)))))))
+
 (defn split-header [text]
   (let [[header & more] (str/split-lines (str text))] [header (vec more)]))
 

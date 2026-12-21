@@ -338,5 +338,88 @@
     (is (re-find #"^Workers  W9 done · \[W10\] working \w+ \d+$" (v/workers-line ws "W10"))))
   (holds? 300 workers-walk-property 409))
 
+;; The thread pane's wrap: rows of every kind the pane shows, with
+;; words, long paths and code spans with blanks, at widths from a phone's
+;; to a wide window's.
+
+(def ^:private gen-word
+  (gen/frequency [[8 (gen/elements ["a" "make" "segel" "restart" "T697" "·" "→" "ok," "(sudo)."])]
+                  [2 (gen/fmap #(apply str "/home/u/" (repeat % "dir/")) (gen/choose 1 30))]
+                  [1 (gen/fmap #(str "~make " % " home~") (gen/elements ["x" "system"]))]]))
+
+(def ^:private gen-text (gen/fmap #(str/join " " %) (gen/vector gen-word 1 30)))
+
+(def ^:private gen-pane-line
+  (gen/one-of
+   [(gen/fmap #(str "* STOPPED T697 " % "  waiting · 24m") gen-text)
+    (gen/fmap (fn [[n t tag]] (str "** a" n " " t tag)) (gen/tuple (gen/choose 1 999) gen-text (gen/elements ["" "  [action]" "  [review]"])))
+    (gen/fmap #(str "*** " %) (gen/elements ["Details" "Answer" "Last message from W9"]))
+    (gen/fmap (fn [[k t]] (format "   12-21 03:32  %-9s %s" k t)) (gen/tuple (gen/elements ["note" "asked" "milestone" "finished"]) gen-text))
+    (gen/fmap (fn [[n t tag]] (str "   " n ". " t tag)) (gen/tuple (gen/choose 1 12) gen-text (gen/elements ["" "  (recommended)" "  <- picked"])))
+    (gen/fmap (fn [[i t]] (str (apply str (repeat i \space)) "- " t)) (gen/tuple (gen/choose 0 6) gen-text))
+    (gen/fmap #(str "   " %) gen-text)
+    (gen/return "")
+    (gen/return "| a | b |")
+    (gen/fmap (fn [body] (str/join "\n" (concat ["╭─ sh"] (map #(str "  " %) body) ["╰─"]))) (gen/vector gen-text 1 3))]))
+
+(def ^:private gen-pane
+  (gen/fmap #(vec (mapcat str/split-lines %)) (gen/vector gen-pane-line 1 25)))
+
+;; The spec's own number, not v/wide-cols: a pane from 64 columns is a
+;; desktop's, where a progress row's rest belongs under its text.
+(def ^:private desktop-cols 64)
+
+(defn- hang-at
+  "Where the rest of a row like LINE starts in a pane COLS wide: under its
+  own text, so a wide pane keeps a progress row's text column, except a
+  narrow pane's progress row, under its kind; never left of where
+  inbox_sgtg2.zig reads a continuation."
+  [line cols]
+  (cond (re-find #"^\*" line) v/head-hang
+        (re-find #"^   \d\d-\d\d " line) (if (< cols desktop-cols)
+                                             v/narrow-progress-hang
+                                             (count (re-find #"^   \d\d-\d\d \d\d:\d\d  \S+ +" line)))
+        :else (count (re-find #"^ *(?:[-+] |\d+\. )?" line))))
+
+(defn- chars-of [rows] (frequencies (remove #(Character/isWhitespace (char %)) (apply str rows))))
+
+(def wrap-thread-property
+  ;; Oracle, per row of the pane wrapped alone: the same characters in the
+  ;; same row's group; no row past COLS unless it is one unbroken span; the
+  ;; rest of a row hangs under its own text (hang-at) and starts no
+  ;; heading. The whole pane is those groups, with a blank
+  ;; before an ask's heading that follows text; a pane that fits is itself.
+  (prop/for-all [lines gen-pane
+                 ;; From 30 columns: a progress row's timestamp and kind take 26.
+                 ;; Half the draws sit at desktop-cols' edge, where the hang moves.
+                 cols (gen/one-of [(gen/choose 30 120) (gen/choose (dec desktop-cols) (inc desktop-cols))])]
+    (let [framed (loop [[l & more] lines in false out []]
+                   (if (nil? l) out (recur more (and (not (str/starts-with? l "╰─")) (or in (str/starts-with? l "╭─")))
+                                           (conj out (or in (str/starts-with? l "╭─") (str/starts-with? l "╰─"))))))
+          groups (map-indexed (fn [i l] (if (nth framed i) [l] (v/wrap-thread [l] cols))) lines)
+          whole (v/wrap-thread lines cols)
+          card? #(re-matches #"\*\* [af]\d+ .*" %)
+          expected (vec (mapcat (fn [i l g] (concat (when (and (card? l) (pos? i) (not (str/blank? (nth lines (dec i))))) [""]) g))
+                                (range) lines groups))]
+      (and (= expected whole)
+           (every? true?
+                   (map (fn [l g fr]
+                          (and (= (chars-of [l]) (chars-of g))
+                               (or fr (str/starts-with? l "|") (= [l] g)
+                                   (every? (fn [row] (or (<= (tern.varv.md/width row) cols)
+                                                         (some #(and (str/includes? % " ") (> (tern.varv.md/width %) (- cols (hang-at l cols)))) (tern.varv.md/tokens row))))
+                                           g))
+                               (every? (fn [row] (and (= (count (re-find #"^ *" row)) (hang-at l cols))
+                                                      (not (re-find #"^\*" row))))
+                                       (rest g))))
+                        lines groups framed))
+           (let [fits (every? #(<= (tern.varv.md/width %) cols) lines)]
+             ;; Only a pane that fits, with no blank row or card heading to
+             ;; add a spacer around, must come back as it went in.
+             (or (not fits) (some str/blank? lines) (some card? lines) (= lines whole)))))))
+
+(deftest wrap-thread-wraps-under-its-own-text
+  (holds? 300 wrap-thread-property 706))
+
 (let [{:keys [fail error]} (run-tests 'view-test)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

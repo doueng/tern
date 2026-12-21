@@ -122,6 +122,12 @@ const RowKind = enum(u8) {
     code_close,
     table,
     progress_row,
+    /// A wrapped progress row's later rows, under its text column.
+    progress_cont,
+    /// A wrapped heading's (thread title, ask, follow-up) later rows.
+    head_cont,
+    /// A wrapped option's later rows, under its label.
+    option_cont,
     list_row,
     list_legend,
     image_row,
@@ -311,6 +317,22 @@ fn isOptionText(trimmed: []const u8) bool {
     var i: usize = 0;
     while (i < trimmed.len and i < 3 and isDigit(trimmed[i])) i += 1;
     return i > 0 and i + 1 < trimmed.len and trimmed[i] == '.' and trimmed[i + 1] == ' ';
+}
+
+/// How far in a wrapped progress row's rest starts at least
+/// (tern.varv.view/narrow-progress-hang, under the kind; progress-hang, under
+/// the text, in a wide pane): `   MM-dd HH:mm  kind      text`.
+const progress_hang: usize = 16;
+/// Where an option's label starts: `   1. label`.
+const option_hang: usize = 6;
+/// How far a wrapped heading's later rows are indented
+/// (tern.varv.view/head-hang): past a thread's summary line (2) and an ask's
+/// meta row (3), which also follow a heading.
+const head_hang: usize = 8;
+
+/// Whether rows of KIND carry a heading whose wrapped rest follows it.
+fn isHeadKind(k: RowKind) bool {
+    return k == .thread_title or k == .ask_head or k == .card_head or k == .followup_head or k == .head_cont;
 }
 
 fn isProgressText(trimmed: []const u8) bool {
@@ -553,6 +575,16 @@ fn isCardHead(k: RowKind) bool {
     return k == .ask_head or k == .followup_head or k == .card_head;
 }
 
+/// The columns Tern's gutter (sign column, line numbers) takes before the
+/// text of grid row GR, as draw.zig records it per row (draw.gutters), at most
+/// MAX_C. Rows are read from there, so a heading's hidden stars and a row's
+/// indent count from the text, not from the window's edge: counted from the
+/// edge, the two-column sign gutter read as one more hidden star and every
+/// heading of the thread pane fell to the plain style.
+fn gutterOf(gutters: []const u16, gr: usize, max_c: u16) usize {
+    return if (gr < gutters.len) @min(gutters[gr], max_c) else 0;
+}
+
 fn blankRowCells(cells: []proto.TermCell) void {
     for (cells) |*cell| {
         cell.* = .{ .cp = ' ', .fg_rgba = sgtg2_backend.rgbToRgba(col_text, 255), .bg_rgba = 0, .attrs = 0 };
@@ -580,6 +612,7 @@ pub fn translateInboxSlice(
     scroll_y_px: f32,
     glass: bool,
     mono: bool,
+    gutters: []const u16,
 ) void {
     const cw_f: f32 = @floatFromInt(@max(cell_w, 1));
     const ch_f: f32 = @floatFromInt(@max(cell_h, 1));
@@ -602,7 +635,7 @@ pub fn translateInboxSlice(
     slot.meta.pad_x = pad_x_u;
     slot.meta.pad_y = pad_y_u;
     slot.meta.cell_count = total_cells;
-    slot.meta.cursor_x_px = pad_x_f + @as(f32, @floatFromInt(cx)) * cw_f;
+    slot.meta.cursor_x_px = pad_x_f + @as(f32, @floatFromInt(cx -| gutterOf(gutters, @as(usize, row_offset) + cy, max_c))) * cw_f;
     slot.meta.cursor_y_px = pad_y_f + @as(f32, @floatFromInt(cy)) * ch_f;
     slot.meta.cursor_w_px = cw_f;
     slot.meta.cursor_h_px = ch_f;
@@ -627,11 +660,11 @@ pub fn translateInboxSlice(
     // Pass 1: Classify every visible row.
     for (0..max_r) |r| {
         const gr = @as(usize, row_offset) + r;
-        const row = grid[gr][0..max_c];
+        const row = grid[gr][gutterOf(gutters, gr, max_c)..max_c];
         const end_col = trimEndCol(row);
         var ri = RowInfo{ .end_col = end_col };
         // Cursorline detection: Tern fills the cursor row with face(.cursorline) and clear=false.
-        if (max_c > 0 and !row[0].clear and row[0].bg == curline_bg) ri.selected = true;
+        if (row.len > 0 and !row[0].clear and row[0].bg == curline_bg) ri.selected = true;
 
         if (end_col == 0) {
             ri.kind = .blank;
@@ -681,7 +714,16 @@ pub fn translateInboxSlice(
             info[r] = ri;
             continue;
         }
+        // A wrapped heading's rest may start with a status glyph (`· 3m`),
+        // which would read as a thread-list row.
+        const head_rest = blk: {
+            if (r == 0 or !isHeadKind(info[r - 1].kind)) break :blk false;
+            var lead_c: usize = 0;
+            while (lead_c < end_col and row[lead_c].cp == ' ') lead_c += 1;
+            break :blk lead_c >= head_hang;
+        };
         const looks_list = blk: {
+            if (head_rest) break :blk false;
             if (listPrefix(row, end_col) != null) break :blk true;
             if (std.mem.startsWith(u8, trimmed, "▸ ") and std.mem.indexOf(u8, trimmed, "archived") != null) break :blk true;
             if (std.mem.startsWith(u8, trimmed, "▾ ") and std.mem.indexOf(u8, trimmed, "archived") != null) break :blk true;
@@ -739,11 +781,21 @@ pub fn translateInboxSlice(
             continue;
         }
 
-        // Non-heading rows
+        // Non-heading rows. tern.mod.varv wraps a long progress row, heading
+        // or option under its own text (thread-lines), so a row indented
+        // past where its predecessor's text starts continues it.
+        const lead = raw_txt.len - std.mem.trimStart(u8, raw_txt, " ").len;
+        const prev_kind: RowKind = if (r > 0) info[r - 1].kind else .blank;
         if (std.mem.startsWith(u8, trimmed, "|")) {
             ri.kind = .table;
         } else if (isProgressText(trimmed)) {
             ri.kind = .progress_row;
+        } else if ((prev_kind == .progress_row or prev_kind == .progress_cont) and lead >= progress_hang) {
+            ri.kind = .progress_cont;
+        } else if (isHeadKind(prev_kind) and lead >= head_hang and !isOptionText(trimmed)) {
+            ri.kind = .head_cont;
+        } else if (in_card and (prev_kind == .ask_option or prev_kind == .option_cont) and lead >= option_hang and !isOptionText(trimmed)) {
+            ri.kind = .option_cont;
         } else if (in_card and isOptionText(trimmed)) {
             ri.kind = .ask_option;
         } else if (in_card and (std.mem.startsWith(u8, trimmed, "revision ") or std.mem.startsWith(u8, trimmed, "Why: "))) {
@@ -834,7 +886,7 @@ pub fn translateInboxSlice(
     // Per-row selection pills & quiet dividers
     for (0..max_r) |r| {
         const gr = @as(usize, row_offset) + r;
-        const row = grid[gr][0..max_c];
+        const row = grid[gr][gutterOf(gutters, gr, max_c)..max_c];
         const ri = info[r];
         const ry = pad_y_f + @as(f32, @floatFromInt(r)) * ch_f;
 
@@ -951,12 +1003,24 @@ pub fn translateInboxSlice(
     const ask_px: u16 = @min(@max(cell_h -| 1, base_font_px), base_font_px + 1);
     const meta_px: u16 = @max(base_font_px -| 3, 10);
     const badge_px: u16 = @max(base_font_px -| 2, 10);
+    // What a continuation row (head_cont, option_cont, a bullet's wrapped
+    // rest) is drawn like: the row it continues, from where that row's text
+    // starts, so the text lines up as one paragraph.
+    var hang_x: f32 = pad_x_f;
+    var hang_px: u16 = base_font_px;
+    var hang_fg: draw.Rgb = col_title;
+    var opt_fg: draw.Rgb = col_dim;
+    var opt_marker: usize = 0;
+    var bullet_lead: ?usize = null;
+    var bullet_rx: f32 = pad_x_f;
 
     for (0..max_r) |r| {
         const gr = @as(usize, row_offset) + r;
-        const row = grid[gr][0..max_c];
+        const full = grid[gr][0..max_c];
+        const g = gutterOf(gutters, gr, max_c);
+        const row = full[g..];
         const ri = info[r];
-        const changed = !prev_valid.* or !std.mem.eql(u8, std.mem.sliceAsBytes(row), std.mem.sliceAsBytes(prev[gr][0..max_c]));
+        const changed = !prev_valid.* or !std.mem.eql(u8, std.mem.sliceAsBytes(full), std.mem.sliceAsBytes(prev[gr][0..max_c]));
         if (changed) slot.meta.markRowDirty(r);
 
         const base = r * max_c;
@@ -967,6 +1031,7 @@ pub fn translateInboxSlice(
         const clip_h_u: u16 = @intFromFloat(ch_f + 8.0);
 
         var handled_by_spans = false;
+        if (ri.kind != .prose) bullet_lead = null;
 
         switch (ri.kind) {
             .thread_title => {
@@ -1019,6 +1084,9 @@ pub fn translateInboxSlice(
                         arena.addSpan(pill_x + 7.0, baseline_y - 1.0, pill_txt, meta_px, .mono_bold, ps.fg, 255, 0, 0, 0, 0);
                     }
                 }
+                hang_x = x;
+                hang_px = title_px;
+                hang_fg = if (pt.archived) col_faint else col_title;
                 const title_max_w = @max(card_w_f - (x - pad_x_f) - pill_w - 12.0, cw_f * 8.0);
                 const title_txt = if (pt.folded)
                     (std.fmt.bufPrint(&clean_buf, "{s} …", .{pt.title}) catch pt.title)
@@ -1062,6 +1130,9 @@ pub fn translateInboxSlice(
                 const badge_cells: usize = (badge.len - 2) + 2;
                 const qx = bx + @as(f32, @floatFromInt(badge_cells)) * cw_f * 0.88;
                 const q_max_w = @max(card_w_f - (qx - pad_x_f), cw_f * 10.0);
+                hang_x = qx;
+                hang_px = ask_px;
+                hang_fg = col_title;
                 arena.addSpan(
                     qx,
                     baseline_y,
@@ -1088,6 +1159,9 @@ pub fn translateInboxSlice(
                     const badge_cells: usize = badge.len - 2 + 1;
                     const qx = bx + @as(f32, @floatFromInt(badge_cells)) * cw_f * 0.88;
                     const q_max_w = @max(card_w_f - (qx - pad_x_f), cw_f * 10.0);
+                    hang_x = qx;
+                    hang_px = ask_px;
+                    hang_fg = col_title;
                     const folded = std.mem.endsWith(u8, std.mem.trimEnd(u8, raw, " "), "…");
                     const q_txt = if (folded) (std.fmt.bufPrint(&clean_buf, "{s} …", .{card.text}) catch card.text) else card.text;
                     arena.addSpan(qx, baseline_y, q_txt, ask_px, .prose_bold, col_title, 255, @intFromFloat(qx), clip_y_i, @intFromFloat(q_max_w), clip_h_u);
@@ -1106,6 +1180,8 @@ pub fn translateInboxSlice(
                 const opt_txt = std.fmt.bufPrint(&fmt_buf, "{s}{s}", .{ prefix, label }) catch label;
                 const ox = pad_x_f + 6.0;
                 const fg: draw.Rgb = if (picked or ri.selected) col_text else col_dim;
+                opt_fg = fg;
+                opt_marker = if (std.mem.indexOf(u8, label, ". ")) |d| d + 2 else 0;
                 arena.addSpan(ox, baseline_y, opt_txt, base_font_px -| 1, if (picked) .mono_bold else .mono_regular, fg, 255, @intFromFloat(ox), clip_y_i, @intFromFloat(@max(card_w_f - 14.0 * cw_f, cw_f * 8.0)), clip_h_u);
                 if (picked or rec) {
                     const tag_s: []const u8 = if (picked and rec) "★ rec  ✓ picked" else if (picked) "✓ picked" else "★ rec";
@@ -1114,6 +1190,26 @@ pub fn translateInboxSlice(
                     const tx = pad_x_f + @max(card_w_f - tag_w - 4.0, ox - pad_x_f + 8.0 * cw_f);
                     arena.addSpan(tx, baseline_y, tag_s, meta_px, .mono_bold, tag_fg, 255, 0, 0, 0, 0);
                 }
+                handled_by_spans = true;
+            },
+
+            .head_cont => {
+                var raw = std.mem.trim(u8, rowToUtf8(row, 0, ri.end_col, &line_buf), " ");
+                if (std.mem.indexOf(u8, raw, "  [")) |tag_i| raw = std.mem.trimEnd(u8, raw[0..tag_i], " ");
+                const max_w = @max(card_w_f - (hang_x - pad_x_f), cw_f * 8.0);
+                arena.addSpan(hang_x, baseline_y, raw, hang_px, .prose_bold, hang_fg, 255, @intFromFloat(hang_x), clip_y_i, @intFromFloat(max_w), clip_h_u);
+                handled_by_spans = true;
+            },
+
+            .option_cont => {
+                const raw = std.mem.trim(u8, rowToUtf8(row, 0, ri.end_col, &line_buf), " ");
+                // Mono like its option, two blanks for the ▸ and the marker's
+                // width before it, so it starts under the label.
+                const pad_n = @min(2 + opt_marker, 16);
+                const blanks = "                ";
+                const opt_txt = std.fmt.bufPrint(&fmt_buf, "{s}{s}", .{ blanks[0..pad_n], raw }) catch raw;
+                const ox = pad_x_f + 6.0;
+                arena.addSpan(ox, baseline_y, opt_txt, base_font_px -| 1, .mono_regular, opt_fg, 255, @intFromFloat(ox), clip_y_i, @intFromFloat(@max(card_w_f - 14.0 * cw_f, cw_f * 8.0)), clip_h_u);
                 handled_by_spans = true;
             },
 
@@ -1179,21 +1275,33 @@ pub fn translateInboxSlice(
                 const extra_indent: f32 = if (lead_sp > 4) @as(f32, @floatFromInt(@min(lead_sp - 4, 8))) * cw_f * 0.6 else 0.0;
                 const x0 = pad_x_f + (if (ri.in_card) @as(f32, 8.0) else @as(f32, 0.0)) + extra_indent;
                 const max_w = @max(card_w_f - (x0 - pad_x_f), cw_f * 10.0);
+                // A bullet's wrapped rest (tern.varv.md indents it two past
+                // the dash) continues the bullet's text column, not the prose
+                // indent, which would set it under the dash or the label.
+                const cont_of_bullet = if (bullet_lead) |bl| lead_sp == bl + 2 and !std.mem.startsWith(u8, trimmed, "- ") else false;
 
-                if (parseLabeledBullet(trimmed)) |lb| {
+                if (cont_of_bullet) {
+                    const clean = stripOrgInline(trimmed, &clean_buf);
+                    arena.addSpan(bullet_rx, baseline_y, clean, base_font_px, .prose_regular, col_text, 255, @intFromFloat(bullet_rx), clip_y_i, @intFromFloat(@max(card_w_f - (bullet_rx - pad_x_f), cw_f * 8.0)), clip_h_u);
+                } else if (parseLabeledBullet(trimmed)) |lb| {
                     // Crisp 4C tabular key/value bullet: `• Fix    proportional text`
                     const key_txt = std.fmt.bufPrint(&fmt_buf, "• {s}", .{lb.label}) catch lb.label;
                     arena.addSpan(x0, baseline_y, key_txt, meta_px, .mono_bold, col_accent, 255, 0, 0, 0, 0);
                     const col_w: f32 = @max(@as(f32, @floatFromInt(lb.label.len + 3)) * cw_f, 12.0 * cw_f);
                     const rx = x0 + col_w;
+                    bullet_lead = lead_sp;
+                    bullet_rx = rx;
                     const clean = stripOrgInline(lb.rest, &clean_buf);
                     arena.addSpan(rx, baseline_y, clean, base_font_px, .prose_regular, col_text, 255, @intFromFloat(rx), clip_y_i, @intFromFloat(@max(card_w_f - (rx - pad_x_f), cw_f * 8.0)), clip_h_u);
                 } else if (std.mem.startsWith(u8, trimmed, "- ")) {
                     arena.addSpan(x0, baseline_y, "•", base_font_px, .mono_bold, col_accent, 255, 0, 0, 0, 0);
                     const clean = stripOrgInline(std.mem.trimStart(u8, trimmed[2..], " "), &clean_buf);
                     const rx = x0 + 2.0 * cw_f;
+                    bullet_lead = lead_sp;
+                    bullet_rx = rx;
                     arena.addSpan(rx, baseline_y, clean, base_font_px, .prose_regular, col_text, 255, @intFromFloat(rx), clip_y_i, @intFromFloat(@max(max_w - 2.0 * cw_f, cw_f * 8.0)), clip_h_u);
                 } else {
+                    bullet_lead = null;
                     const is_link = std.mem.startsWith(u8, trimmed, "/") or std.mem.startsWith(u8, trimmed, "~/") or std.mem.startsWith(u8, trimmed, "http://") or std.mem.startsWith(u8, trimmed, "https://");
                     const is_summary = (r > 0 and info[r - 1].kind == .thread_title);
                     const clean = stripOrgInline(trimmed, &clean_buf);
@@ -1213,13 +1321,13 @@ pub fn translateInboxSlice(
         } else {
             // Monospace cells path: list rows, code bodies, tables, progress, images.
             var c: usize = 0;
-            while (c < max_c) : (c += 1) {
+            while (c < row.len) : (c += 1) {
                 const cell = row[c];
                 if (cell.img_row == 1 and cell.img_col == 0 and cell.cp == draw.img_placeholder and arena.img_n < proto.MAX_IMAGES) {
                     var run_cols: usize = 1;
-                    while (c + run_cols < max_c and row[c + run_cols].cp == draw.img_placeholder and row[c + run_cols].img_row == 1) : (run_cols += 1) {}
+                    while (c + run_cols < row.len and row[c + run_cols].cp == draw.img_placeholder and row[c + run_cols].img_row == 1) : (run_cols += 1) {}
                     var run_rows: usize = 1;
-                    while (r + run_rows < max_r and grid[gr + run_rows][c].cp == draw.img_placeholder and grid[gr + run_rows][c].img_row == run_rows + 1) : (run_rows += 1) {}
+                    while (r + run_rows < max_r and grid[gr + run_rows][g + c].cp == draw.img_placeholder and grid[gr + run_rows][g + c].img_row == run_rows + 1) : (run_rows += 1) {}
                     slot.images[arena.img_n] = .{
                         .image_id = cell.fg,
                         .layer = 1,
@@ -1249,6 +1357,7 @@ pub fn translateInboxSlice(
                     .attrs = attrs,
                 };
             }
+            blankRowCells(row_cells[row.len..]);
             if (ri.kind == .list_row) {
                 colorListRow(row_cells, row, ri.end_col, ri.selected);
             } else if (ri.kind == .list_legend) {
@@ -1262,7 +1371,7 @@ pub fn translateInboxSlice(
             }
         }
 
-        if (changed) @memcpy(prev[gr][0..max_c], row);
+        if (changed) @memcpy(prev[gr][0..max_c], full);
     }
 
     slot.meta.span_count = arena.span_n;
@@ -1323,7 +1432,7 @@ test "4C inbox renderer emits title spans, ask glass card with accent stripe, pr
     fillRow(grid, 13, " ✓ T577 factd disabled after crashing         1h", col_text, false, null);
 
     var pv = false;
-    translateInboxSlice(slot, grid, prev, &pv, 0, 14, 90, 11, 0, proto.CURSOR_UNDERLINE, false, 15, 34, 25, 27, 0.0, true, false);
+    translateInboxSlice(slot, grid, prev, &pv, 0, 14, 90, 11, 0, proto.CURSOR_UNDERLINE, false, 15, 34, 25, 27, 0.0, true, false, &.{});
 
     try t.expect(pv);
     // Rects: ask card + left accent stripe + picked option pill + code frame + title divider + Last message divider + list group divider + list selection pill + title status pill
@@ -1413,10 +1522,20 @@ test "property: translateInboxSlice respects proto FrameSlot bounds across sizes
                 const bg: ?draw.Rgb = if (r.uintLessThan(u8, 6) == 0) draw.face(.cursorline) else null;
                 fillRow(grid, row_i, txt, col_text, r.boolean(), bg);
             }
+            // Tern's gutter shortens each row the renderer reads, so a
+            // picture whose cells run to the pane's last column must stop at
+            // that shorter row's end.
+            var gutters: [60]u16 = undefined;
+            for (gutters[0..ri]) |*g| g.* = r.uintAtMost(u16, ci + 2);
+            if (ri > 0 and ci > 0 and r.boolean()) {
+                const img_r = r.uintLessThan(u16, ri);
+                const from = r.uintLessThan(u16, ci);
+                for (from..ci, 0..) |c, k| grid[img_r][c] = .{ .cp = draw.img_placeholder, .img_row = 1, .img_col = @intCast(k) };
+            }
             var pv = r.boolean();
             slot.meta = .{};
             const mono = r.boolean();
-            translateInboxSlice(slot, grid, prev, &pv, 0, ri, ci, if (ri > 0) r.uintLessThan(u16, ri) else 0, 0, proto.CURSOR_UNDERLINE, r.boolean(), 15, 34, 25, 27, 0.0, r.boolean(), mono);
+            translateInboxSlice(slot, grid, prev, &pv, 0, ri, ci, if (ri > 0) r.uintLessThan(u16, ri) else 0, 0, proto.CURSOR_UNDERLINE, r.boolean(), 15, 34, 25, 27, 0.0, r.boolean(), mono, gutters[0..ri]);
             try t.expect(pv);
             try t.expect(slot.meta.rows <= proto.MAX_ROWS);
             try t.expect(slot.meta.cols <= draw.cols_max);
@@ -1471,7 +1590,7 @@ const UtkikFixture = struct {
     }
     fn render(f: UtkikFixture, rows: u16) void {
         var pv = false;
-        translateInboxSlice(f.slot, f.grid, f.prev, &pv, 0, rows, 100, 0, 0, proto.CURSOR_UNDERLINE, false, 15, 34, 25, 27, 0.0, true, true);
+        translateInboxSlice(f.slot, f.grid, f.prev, &pv, 0, rows, 100, 0, 0, proto.CURSOR_UNDERLINE, false, 15, 34, 25, 27, 0.0, true, true, &.{});
     }
     fn hasSpan(f: UtkikFixture, text: []const u8, fg: ?draw.Rgb) bool {
         for (f.slot.spans[0..f.slot.meta.span_count]) |*sp| {
