@@ -50,6 +50,10 @@ pub const Backend = struct {
     /// (kaj T544/T550), so taking both typed each key twice. A standalone
     /// segel surface has no terminal in front of it and takes them.
     ring_keys: bool = true,
+    /// frameSig of the last frame published: Tern draws every loop turn
+    /// (100 ms while timers run), and publishing an unchanged frame woke the
+    /// host to repaint it, ~12 frames/s on an idle inbox. Null: none yet.
+    last_sig: ?u64 = null,
 
     pub fn probe(self: *Backend) bool {
         if (self.probed) return self.active;
@@ -155,6 +159,7 @@ pub const Backend = struct {
         self.input_ring = ring;
         self.surface_id = sid;
         self.ring_keys = !via_kaj;
+        self.last_sig = null;
         self.active = true;
         return true;
     }
@@ -323,6 +328,10 @@ pub const Backend = struct {
         cursor_vis: bool,
     ) void {
         if (!self.active or self.slab == null) return;
+        const sig = self.frameSig(grid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis);
+        // Invalidated (prev_valid false) still publishes: the host is owed a full frame.
+        if (prev_valid.* and self.last_sig == sig) return;
+        self.last_sig = sig;
         const slot = self.writer.beginFrame();
         if (self.inbox_mode) {
             inbox_sgtg2.translateInboxSlice(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.glass, self.inbox_mono);
@@ -331,6 +340,29 @@ pub const Backend = struct {
         }
         _ = self.writer.commitFrame();
         if (self.wake_fd >= 0) proto.signalWake(self.wake_fd);
+    }
+
+    /// Everything a published frame is made of: the slice's cells and the
+    /// state the translators read besides them.
+    fn frameSig(
+        self: *const Backend,
+        grid: *const [draw.rows_max][draw.cols_max]draw.Cell,
+        row_offset: u16,
+        rows: u16,
+        cols: u16,
+        cy: u16,
+        cx: u16,
+        cursor_style: u8,
+        cursor_vis: bool,
+    ) u64 {
+        var h = std.hash.Wyhash.init(0);
+        const r0 = @min(@as(usize, row_offset), draw.rows_max);
+        const r1 = @min(r0 + rows, draw.rows_max);
+        const c1 = @min(@as(usize, cols), draw.cols_max);
+        for (grid[r0..r1]) |*row| h.update(std.mem.sliceAsBytes(row[0..c1]));
+        const scalars = .{ row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, @as(u32, @bitCast(self.scroll_y_px)), self.prose_mode, self.inbox_mode, self.inbox_mono, self.glass };
+        inline for (scalars) |v| h.update(std.mem.asBytes(&v));
+        return h.final();
     }
 
     pub fn publishGrid(
@@ -812,6 +844,85 @@ test "property: under Kaj the InputRing gives no keys, only scroll, so a typed k
     try std.testing.expect(typed > 0);
     try std.testing.expect(took > 0);
     try std.testing.expect(scrolled > 0);
+}
+
+test "property: a redraw wakes the host exactly when the frame it publishes changed" {
+    // Tern redraws every loop turn; an unchanged frame must not wake the host
+    // (segel repainted on each wake). Oracle (model): the inputs of the last
+    // published frame; a redraw wakes once iff its inputs differ from them or
+    // the frame was invalidated, and the slab's published generation agrees.
+    const seed = test_seed.get(680);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    var sv: [2]i32 = undefined;
+    try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &sv));
+    defer _ = linux.close(sv[1]);
+    var b: Backend = .{};
+    try std.testing.expect(b.attachSocket(sv[0], false));
+    defer b.deinit();
+    const grid = try std.testing.allocator.create([draw.rows_max][draw.cols_max]draw.Cell);
+    defer std.testing.allocator.destroy(grid);
+    const prev = try std.testing.allocator.create([draw.rows_max][draw.cols_max]draw.Cell);
+    defer std.testing.allocator.destroy(prev);
+    for (grid) |*row| row.* = @splat(.{});
+    var prev_valid = false;
+    const In = struct { rows: u16, cols: u16, cy: u16, cx: u16, vis: bool, glass: bool, inbox: bool, scroll: f32, cell_h: u16, style: u8, prose: bool };
+    var in: In = .{ .rows = 24, .cols = 80, .cy = 0, .cx = 0, .vis = true, .glass = false, .inbox = false, .scroll = 0, .cell_h = 24, .style = 2, .prose = false };
+    var ops: [11]bool = @splat(true);
+    var last: ?In = null;
+    var last_cell_gen: u64 = 0;
+    var cell_gen: u64 = 1;
+    var woke: usize = 0;
+    var quiet: usize = 0;
+    for (0..test_seed.scale(2000)) |step| {
+        // Swarm: every 40 redraws a fresh subset of inputs may change; the
+        // rest are idle redraws, as the loop does.
+        if (step % 40 == 0) for (&ops) |*o| {
+            o.* = r.boolean();
+        };
+        const op = r.uintLessThan(u8, 14);
+        if (op < ops.len and !ops[op]) continue;
+        switch (op) {
+            0 => {
+                const c = &grid[r.uintLessThan(usize, in.rows)][r.uintLessThan(usize, in.cols)];
+                c.cp = if (c.cp >= 'z') ' ' else c.cp + 1;
+                cell_gen += 1;
+            },
+            1 => in.cx = r.uintLessThan(u16, in.cols),
+            2 => in.cy = r.uintLessThan(u16, in.rows),
+            3 => in.vis = !in.vis,
+            4 => in.glass = !in.glass,
+            5 => in.inbox = !in.inbox,
+            6 => in.scroll = @floatFromInt(r.uintAtMost(u16, 40)),
+            7 => in.cell_h = r.intRangeAtMost(u16, 16, 30),
+            8 => prev_valid = false,
+            9 => in.style = if (in.style == 2) 1 else 2,
+            10 => in.prose = !in.prose,
+            else => {},
+        }
+        b.glass = in.glass;
+        b.inbox_mode = in.inbox;
+        b.scroll_y_px = in.scroll;
+        b.cell_h = in.cell_h;
+        b.prose_mode = in.prose;
+        const was_valid = prev_valid;
+        const gen0 = b.slab.?.hdr.pub_gen;
+        b.publishGrid(grid, prev, &prev_valid, in.rows, in.cols, in.cy, in.cx, in.style, in.vis);
+        prev_valid = true;
+        const changed = !was_valid or last == null or !std.meta.eql(last.?, in) or last_cell_gen != cell_gen;
+        const wakes = proto.drainWake(b.wake_fd);
+        try std.testing.expectEqual(@as(u64, @intFromBool(changed)), wakes);
+        try std.testing.expectEqual(gen0 + @intFromBool(changed), b.slab.?.hdr.pub_gen);
+        if (changed) {
+            last = in;
+            last_cell_gen = cell_gen;
+            woke += 1;
+        } else quiet += 1;
+    }
+    // Reach: both kinds of redraw happened, many times.
+    try std.testing.expect(woke > 50);
+    try std.testing.expect(quiet > 50);
 }
 
 test "deinit sends detach_surface for its surface, then closes the socket" {
