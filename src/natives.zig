@@ -20,7 +20,6 @@ const draw = @import("ui/draw.zig");
 const sgtg2_backend = @import("ui/sgtg2.zig");
 const pair = @import("ui/pair.zig");
 const org = @import("syntax/org.zig");
-const hotswap = @import("hotswap.zig");
 
 const gpa = std.heap.page_allocator;
 
@@ -1311,47 +1310,6 @@ fn foldRange(args: []Value) E!Value {
     return api.coll.vectorFrom(&.{ fixV(r.a), fixV(r.z) });
 }
 
-/// A hot slot named by keyword (:motion-kernel) or string.
-fn slotName(v: Value, name: []const u8) E![]const u8 {
-    if (v.is(.keyword)) return v.as(api.value.Keyword).sym.name.as(api.value.Str).bytes();
-    if (v.is(.string)) return v.as(api.value.Str).bytes();
-    return fail("tern.core/{s}: slot must be keyword or string", .{name});
-}
-
-fn hotswapLoad(args: []Value) E!Value {
-    try arity(args, 2, "hotswap-load!");
-    const slot_name = try slotName(args[0], "hotswap-load!");
-    const path = try bytes(args[1], "hotswap-load!");
-    const id = hotswap.slotIdByName(slot_name) orelse return fail("tern.core/hotswap-load!: unknown slot", .{});
-    const seq = hotswap.loadSlot(id, path) catch |err| return fail("tern.core/hotswap-load!: {s}", .{@errorName(err)});
-    return Value.makeFix(@intCast(seq));
-}
-
-fn hotswapSchema(args: []Value) E!Value {
-    try arity(args, 1, "hotswap-schema");
-    const slot_name = try slotName(args[0], "hotswap-schema");
-    const id = hotswap.slotIdByName(slot_name) orelse return .nil;
-    var buf: [16]u8 = undefined;
-    const hex = std.fmt.bufPrint(&buf, "{x:0>16}", .{hotswap.hot_slots[id].expected_schema_hash}) catch unreachable;
-    return strV(hex);
-}
-
-fn hotswapStatus(args: []Value) E!Value {
-    try arity(args, 1, "hotswap-status");
-    const slot_name = try slotName(args[0], "hotswap-status");
-    const id = hotswap.slotIdByName(slot_name) orelse return .nil;
-    const s = &hotswap.hot_slots[id];
-    var hex_buf: [16]u8 = undefined;
-    const hex = std.fmt.bufPrint(&hex_buf, "{x:0>16}", .{s.expected_schema_hash}) catch unreachable;
-    return api.coll.mapFromKvs(&.{
-        try api.ns.kw("schema-hash"),    try strV(hex),
-        try api.ns.kw("active-seq"),     Value.makeFix(@intCast(s.active_seq)),
-        try api.ns.kw("swap-count"),     Value.makeFix(@intCast(s.swap_count)),
-        try api.ns.kw("rollback-count"), Value.makeFix(@intCast(s.rollback_count)),
-        try api.ns.kw("last-fault"),     try strV(s.lastFaultSlice()),
-    }, false);
-}
-
 const Entry = struct { name: []const u8, f: *const api.value.NativeFn };
 const entries = [_]Entry{
     .{ .name = "read-key", .f = readKey },
@@ -1448,9 +1406,6 @@ const entries = [_]Entry{
     .{ .name = "option", .f = option },
     .{ .name = "utf16-col", .f = lsp },
     .{ .name = "byte-col", .f = byteCol },
-    .{ .name = "hotswap-load!", .f = hotswapLoad },
-    .{ .name = "hotswap-schema", .f = hotswapSchema },
-    .{ .name = "hotswap-status", .f = hotswapStatus },
 };
 
 pub fn define() !void {

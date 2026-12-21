@@ -21,6 +21,7 @@ const jump = @import("../vim/jump.zig");
 const fold = @import("../core/fold.zig");
 const org = @import("../syntax/org.zig");
 const wrap = @import("../core/wrap.zig");
+const motion_kernel = @import("../vim/motion_kernel_malm.zig");
 
 const gpa = std.heap.page_allocator;
 
@@ -222,20 +223,29 @@ fn scroll(ed: *Editor, w: *ed_mod.Window, text_w: u16) void {
     const hid = ed.hidden(w.buf);
     const so: u64 = @min(ed.opts.scrolloff, (h -| 1) / 2);
     // Rows count visible lines, so a closed fold takes one row; with no
-    // folds these are top = line - so and top = line + so + 1 - h.
-    if (fold.at(hid, w.top)) |r| w.top = r.a -| 1;
-    const up = fold.back(hid, line, so);
-    if (up < w.top) w.top = up;
+    // folds these are up = line - so and down = line + so + 1 - h.
+    const top = if (fold.at(hid, w.top)) |r| r.a -| 1 else w.top;
     const last = text.lastLine(b);
     // scrolloff near the end stops at the last line, as in Vim, so a view
     // that follows its end (a transcript) shows no empty rows under it.
     const last_shown = if (fold.at(hid, last)) |r| r.a -| 1 else last;
-    const down = fold.back(hid, line, h - 1 - so);
-    if (w.top < down) w.top = @min(down, fold.back(hid, last_shown, h - 1));
-    if (w.top > last) w.top = last;
     const col = if (text.lineLen(b, line) > text.long_line_bytes) w.cursor - text.start(b, line) else text.column(b, @min(w.cursor, b.len()), ed.opts.tabstop);
-    if (col < w.left) w.left = col;
-    if (col >= w.left + text_w) w.left = col + 1 - text_w;
+    // The clamp itself is vim/motion_kernel.malm's clamp-scroll. A new
+    // kernel goes live by rebuilding Tern: it restarts in place on the new
+    // build (SPC q r, tern.reload) with its files back.
+    var st: motion_kernel.ScrollState = .{
+        .top = top,
+        .up = fold.back(hid, line, so),
+        .down = fold.back(hid, line, h - 1 - so),
+        .cap = fold.back(hid, last_shown, h - 1),
+        .last = last,
+        .col = col,
+        .left = w.left,
+        .width = text_w,
+    };
+    motion_kernel.clamp_scroll(&st);
+    w.top = st.top;
+    w.left = st.left;
 }
 
 /// The rows cursor drawing and scrolling share, reset for each window.

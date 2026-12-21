@@ -142,11 +142,14 @@ inline fn msmoothstep(m__e0: f32, m__e1: f32, m__x: f32) f32 {
 }
 pub const WordClass = enum(u8) { space, word, punct };
 pub const ScrollState = extern struct {
-    top: u32 = 0,
-    cursor: u32 = 0,
-    lines: u32 = 1,
-    height: u32 = 24,
-    margin: u32 = 3,
+    top: u64 = 0,
+    up: u64 = 0,
+    down: u64 = 0,
+    cap: u64 = 0,
+    last: u64 = 0,
+    col: u64 = 0,
+    left: u64 = 0,
+    width: u64 = 80,
 };
 fn m_classify_byte_1(b_4: u8) WordClass {
     if (((b_4 == rt(u8, 32)) or ((b_4 == rt(u8, 9)) or ((b_4 == rt(u8, 10)) or (b_4 == rt(u8, 13)))))) { return WordClass.space; } else { if (((b_4 == rt(u8, 95)) or (((b_4 >= rt(u8, 48)) and (b_4 <= rt(u8, 57))) or (((b_4 >= rt(u8, 65)) and (b_4 <= rt(u8, 90))) or ((b_4 >= rt(u8, 97)) and (b_4 <= rt(u8, 122))))))) { return WordClass.word; } else { return WordClass.punct; } }
@@ -164,47 +167,12 @@ fn m_soft_wrap_rows_2(line_cols_6: u32, win_cols_7: u32) u32 {
 }
 fn m_clamp_scroll_3(s_9: *ScrollState) void {
     if (comptime safe_mode) {
-        if (!(((s_9.*).lines > rt(u32, 0)))) @panic("precondition failed");
-        if (!(((s_9.*).height > rt(u32, 0)))) @panic("precondition failed");
-        if (!(((s_9.*).lines < rt(u32, 10000000)))) @panic("precondition failed");
-        if (!(((s_9.*).height < rt(u32, 10000)))) @panic("precondition failed");
+        if (!(((s_9.*).width < rt(u64, 65536)))) @panic("precondition failed");
+        if (!(((s_9.*).col < rt(u64, 4611686018427387904)))) @panic("precondition failed");
+        if (!(((s_9.*).left < rt(u64, 4611686018427387904)))) @panic("precondition failed");
     }
-    _ = blk2: { { const max_cur_12: u32 = ((s_9.*).lines - rt(u32, 1)); const cur_13: u32 = @min((s_9.*).cursor, max_cur_12); const h_14: u32 = (s_9.*).height; const m_15: u32 = @min((s_9.*).margin, @divTrunc(h_14, rt(u32, 2))); const max_top_16: u32 = (if (((s_9.*).lines > h_14)) ((s_9.*).lines - h_14) else rt(u32, 0)); const t0_17: u32 = @min((s_9.*).top, max_top_16); const t1_18: u32 = (if ((cur_13 < (t0_17 + m_15))) (if ((cur_13 > m_15)) (cur_13 - m_15) else rt(u32, 0)) else t0_17); const lo_edge_19: u32 = (if ((h_14 > (m_15 + rt(u32, 1)))) (h_14 - (m_15 + rt(u32, 1))) else rt(u32, 0)); const t2_20: u32 = (if ((cur_13 > (t1_18 + lo_edge_19))) (cur_13 - lo_edge_19) else t1_18); { const vblk3: u32 = cur_13; s_9.*.cursor = vblk3; } break :blk2 blk4: { const vblk4: u32 = @min(t2_20, max_top_16); s_9.*.top = vblk4; break :blk4 vblk4; }; } };
+    _ = blk2: { { const t1_12: u64 = (if (((s_9.*).up < (s_9.*).top)) (s_9.*).up else (s_9.*).top); const t2_13: u64 = (if ((t1_12 < (s_9.*).down)) @min((s_9.*).down, (s_9.*).cap) else t1_12); const l1_14: u64 = (if (((s_9.*).col < (s_9.*).left)) (s_9.*).col else (s_9.*).left); const l2_15: u64 = (if (((s_9.*).col >= (l1_14 + (s_9.*).width))) (((s_9.*).col + rt(u64, 1)) - (s_9.*).width) else l1_14); { const vblk3: u64 = @min(t2_13, (s_9.*).last); s_9.*.top = vblk3; } break :blk2 blk4: { const vblk4: u64 = l2_15; s_9.*.left = vblk4; break :blk4 vblk4; }; } };
 }
 pub const classify_byte = m_classify_byte_1;
 pub const soft_wrap_rows = m_soft_wrap_rows_2;
 pub const clamp_scroll = m_clamp_scroll_3;
-pub const MalmModuleHeader = extern struct {
-    magic: u32 = 0x4D4C4D31,
-    abi_version: u32 = 1,
-    schema_hash: u64,
-    vtable_size: u32,
-    module_name: [*:0]const u8,
-    build_seq: u64,
-    vtable_ptr: *const anyopaque,
-};
-pub const MotionKernelVTable_abi_version: u32 = 1;
-pub const MotionKernelVTable_schema_hash: u64 = 0x61e553fa12deb3fa;
-pub const MotionKernelVTable = extern struct {
-    classify_byte: *const fn (u8) callconv(.c) WordClass,
-    soft_wrap_rows: *const fn (u32, u32) callconv(.c) u32,
-    clamp_scroll: *const fn (*ScrollState) callconv(.c) void,
-};
-fn hs_wrap_MotionKernelVTable_classify_byte(a0: u8) callconv(.c) WordClass {
-    return m_classify_byte_1(a0);
-}
-fn hs_wrap_MotionKernelVTable_soft_wrap_rows(a0: u32, a1: u32) callconv(.c) u32 {
-    return m_soft_wrap_rows_2(a0, a1);
-}
-fn hs_wrap_MotionKernelVTable_clamp_scroll(a0: *ScrollState) callconv(.c) void {
-    m_clamp_scroll_3(a0);
-}
-pub const MotionKernelVTable_default: MotionKernelVTable = .{
-    .classify_byte = &hs_wrap_MotionKernelVTable_classify_byte,
-    .soft_wrap_rows = &hs_wrap_MotionKernelVTable_soft_wrap_rows,
-    .clamp_scroll = &hs_wrap_MotionKernelVTable_clamp_scroll,
-};
-comptime {
-    if (@typeInfo(ScrollState).@"struct".layout != .@"extern") @compileError("hotswap state must be extern struct");
-    _ = @sizeOf(ScrollState);
-}

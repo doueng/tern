@@ -19,5 +19,4 @@ test {
     _ = @import("syntax/org.zig");
     _ = @import("core/fold.zig");
     _ = @import("editor.zig");
-    _ = @import("hotswap.zig");
 }
