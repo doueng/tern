@@ -45,6 +45,7 @@ pub fn build(b: *std.Build) void {
     mod.addImport("regex_engine", regex_engine);
     mod.addImport("sys", sys);
     mod.addImport("sgtg2", sgtg2);
+    mod.addImport("malm_rt", virke.module("malm_rt"));
     const exe = b.addExecutable(.{ .name = "tern", .root_module = mod, .linkage = .static });
 
     // As snabb: the raw binary boots from source, saves its image, and the
@@ -69,6 +70,7 @@ pub fn build(b: *std.Build) void {
     tmod.addImport("sys", sys);
     tmod.addImport("trace", trace);
     tmod.addImport("sgtg2", sgtg2);
+    tmod.addImport("malm_rt", virke.module("malm_rt"));
     const tests = b.addTest(.{ .root_module = tmod });
     const run_tests = b.addRunArtifact(tests);
     // ZIG_SEED / TERN_TEST_SEED / TERN_PBT_SCALE (src/core/test_seed.zig) change the cases
@@ -110,9 +112,9 @@ pub fn build(b: *std.Build) void {
     const malm_step = b.step("malm", "Regenerate the Zig modules of tern's Malm sources");
     for (malm_modules) |m| {
         const gen = if (proved_elide)
-            b.addSystemCommand(&.{ malm_bin, "emit-module", m[0], "-o", m[1], "--proved-elide" })
+            b.addSystemCommand(&.{ malm_bin, "emit-module", m[0], "-o", m[1], "--rt", "malm_rt", "--proved-elide" })
         else
-            b.addSystemCommand(&.{ malm_bin, "emit-module", m[0], "-o", m[1] });
+            b.addSystemCommand(&.{ malm_bin, "emit-module", m[0], "-o", m[1], "--rt", "malm_rt" });
         gen.setCwd(b.path("."));
         gen.has_side_effects = true;
         malm_step.dependOn(&gen.step);
