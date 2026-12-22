@@ -95,8 +95,10 @@ const view = extract((s): View => {
     afterMacro,
     // A prompt above the status line reads keys while the mode stays: M-x,
     // any picker ("References: query_   3/40") and LSP rename. Its title
-    // row starts at column 1, where text rows have the gutter's 2 columns.
-    prompt: lines.some((l) => /^\s*M-x /.test(l)) || /^ [A-Z][\w -]*: /.test(lines[n - 3] ?? ""),
+    // row starts at column 1, where text rows have the gutter's 2 columns. A
+    // picker's rows sit below its title, so its count tells it at any height.
+    prompt: lines.some((l) => /^\s*M-x /.test(l) || /^ \S.*_   \d+\/\d+\s*$/.test(l)) ||
+      /^ [A-Z][\w -]*: /.test(lines[n - 3] ?? ""),
     jumpAsked: false,
     jumpMoved: false,
     jumpOk: true,
