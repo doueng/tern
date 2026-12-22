@@ -1015,6 +1015,17 @@ fn drawSeparators(ed: *Editor) void {
     }
 }
 
+/// The window the next key goes to: the current one, except in a pair whose
+/// other terminal has the focus (a click, a window key), where the next key
+/// moves to the window there first (tern.pair/before-key!).
+fn keyWindow(ed: *const Editor) usize {
+    const split_at = ed.pair_split;
+    const on = term.focus orelse return ed.cur;
+    if (split_at == 0 or @intFromBool(ed.wins[ed.cur].y >= split_at) == on) return ed.cur;
+    for (&ed.wins, 0..) |*w, i| if (w.used and @intFromBool(w.y >= split_at) == on) return i;
+    return ed.cur;
+}
+
 /// The windows in rows [r0..r1) whose buffer has a doc (set-doc!) that
 /// still says what its lines are, for SGTG v2 to lay out in place of their
 /// cells. None while text is being inserted or selected: those show the
@@ -1027,8 +1038,11 @@ fn docViews(ed: *Editor, r0: u16, r1: u16, editing_text: bool) []const doc_sgtg2
     const p = &ed.popup;
     if (editing_text or (p.visible and p.at_cursor)) return &.{};
     const free = if (p.visible) rows -| 2 -| popupRows(p) else rows;
+    const key_win = keyWindow(ed);
+    var shown: usize = 0;
+    for (&ed.wins) |*w| shown += @intFromBool(w.used);
     var n: usize = 0;
-    for (&ed.wins) |*w| {
+    for (&ed.wins, 0..) |*w, i| {
         if (!w.used or w.y < r0 or w.y >= r1 or w.y >= free or w.w < doc.min_cols) continue;
         const s = ed.slot(w.buf) orelse continue;
         const b = s.buf orelse continue;
@@ -1043,6 +1057,7 @@ fn docViews(ed: *Editor, r0: u16, r1: u16, editing_text: bool) []const doc_sgtg2
             .top = w.top,
             .cursor = text.lineOf(b, @min(w.cursor, b.len())),
             .select = ed.local(s, "cursorline"),
+            .focus = if (shown == 1) .alone else if (i == key_win) .keys else .other,
             .hidden = ed.hidden(w.buf),
         };
         n += 1;
@@ -1123,6 +1138,7 @@ pub fn frame(ed: *Editor, v: *Vim) void {
             const bot_r = rows -| top_r;
             if (term.cellSizeOf(1)) |px| sgtg2_backend.pair.syncMetrics(px.w, px.h);
             sgtg2_backend.pair.glass = ed.opts.glass;
+            term.wantFocus();
             sgtg2_backend.global.publishGridSlice(&grid, &prev, &prev_valid, 0, top_r, cols, cy, cx, cur_style, cur_vis and cy < top_r, docViews(ed, 0, top_r, editing_text));
             sgtg2_backend.pair.publishGridSlice(&grid, &prev, &prev_pair_valid, top_r, bot_r, cols, cy -| top_r, cx, cur_style, cur_vis and cy >= top_r, docViews(ed, top_r, rows, editing_text));
         } else {
@@ -2078,4 +2094,193 @@ test "property: a window with a doc publishes the doc's layout whatever gutter T
     // a layout, some with layout left above; some windows were too narrow.
     try t.expect(compared > trials);
     try t.expect(at_cursor > 0 and beside > 0 and narrow > 0);
+}
+
+test "property: the one frame is around the window the next key goes to, whichever way the focus moved (T762)" {
+    // Two windows with docs, one over the other, on one terminal or on a
+    // pair's two, through the real frame. Oracle (model): under a pair the
+    // terminal that last reported focus gets the keys; before any report,
+    // and on one terminal, the current window does. After every step the
+    // published slots hold exactly one frame, on that window's edges, and
+    // the selection is blue there only. A page alone has none.
+    const t = std.testing;
+    const proto = @import("sgtg2");
+    const linux = std.os.linux;
+    const seed = test_seed.get(762);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const frame_rgba: u32 = 0xfffab489; // doc.col_current, opaque
+    const blue_sel: u32 = 0x2efab489;
+    var reach: struct { full: usize = 0, away: usize = 0, before: usize = 0, single: usize = 0, alone: usize = 0, blue: usize = 0 } = .{};
+    const Op = enum { select, focus, stray, idle };
+    for (0..test_seed.scale(40)) |trial| {
+        errdefer test_seed.reportCase(seed, trial, "the frame is not around the window that gets the keys");
+        const ed = try gpa.create(Editor);
+        defer gpa.destroy(ed);
+        ed.* = .{};
+        try ed.init();
+        ed.opts.glass = r.boolean();
+        const two = r.boolean();
+        // Tall ones hold more boxes than a slot has room for.
+        const top_n = if (r.uintLessThan(u8, 3) == 0) r.intRangeAtMost(u16, 140, 200) else r.intRangeAtMost(u16, 6, 40);
+        const bot_n = r.intRangeAtMost(u16, 4, 20);
+        const cols_n = r.intRangeAtMost(u16, 24, 200);
+        var hs: [2]ed_mod.Handle = undefined;
+        for (&hs, [_][]const u8{ "*varv thread*", "*varv threads*" }) |*h, name| {
+            var d: doc.Doc = .{};
+            const lines: u32 = if (r.boolean()) try doc.genDoc(r, &d, gpa) else blk: {
+                const n = r.intRangeAtMost(u32, 1, 250);
+                for (0..n) |i| try d.add(gpa, .{ .kind = .row, .tone = .on_you, .line = @intCast(i) }, &.{ "T762", "a thread", "1h", "varv" });
+                d.finish();
+                break :blk n;
+            };
+            var txt: std.ArrayList(u8) = .empty;
+            defer txt.deinit(t.allocator);
+            for (0..lines) |i| try txt.print(t.allocator, "{s}line {d}", .{ if (i > 0) "\n" else "", i });
+            h.* = try ed.scratch(name, txt.items);
+            const s = ed.slot(h.*).?;
+            d.edits = s.buf.?.edits;
+            s.doc = d;
+        }
+        defer for (hs) |h| ed.slot(h).?.doc.deinit(gpa);
+        ed.show(hs[0]);
+        const top_i: usize = ed.cur;
+
+        const saved0 = sgtg2_backend.global;
+        const saved1 = sgtg2_backend.pair;
+        defer {
+            sgtg2_backend.pair.deinit();
+            sgtg2_backend.global.deinit();
+            sgtg2_backend.global = saved0;
+            sgtg2_backend.pair = saved1;
+        }
+        sgtg2_backend.global = .{ .probed = true };
+        sgtg2_backend.pair = .{ .probed = true, .sid_hi = 0x54455250_00000000 };
+        const backs = [_]*sgtg2_backend.Backend{ &sgtg2_backend.global, &sgtg2_backend.pair };
+        const terms: usize = if (two) 2 else 1;
+        var peers: [2]i32 = @splat(-1);
+        defer for (peers) |fd| if (fd >= 0) sys.close(fd);
+        for (0..terms) |i| {
+            var sv: [2]i32 = undefined;
+            try t.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &sv));
+            peers[i] = sv[1];
+            try t.expect(backs[i].attachSocket(sv[0], true));
+            var buf: [256]u8 = undefined;
+            var fds: [proto.MAX_CTRL_FDS]i32 = @splat(-1);
+            const bind = try proto.recvMsgWithFds(sv[1], &buf, &fds);
+            for (fds[0..bind.fd_count]) |fd| _ = linux.close(fd);
+        }
+        const top = try testPty(if (two) top_n else top_n + bot_n, cols_n);
+        const bot = try testPty(bot_n, cols_n);
+        defer for ([_]std.posix.fd_t{ top.master, top.slave, bot.master }) |fd| sys.close(fd);
+        var keys_in: [2][2]i32 = undefined;
+        for (&keys_in) |*k| try t.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, k));
+        defer for ([_]i32{ keys_in[0][0], keys_in[0][1], keys_in[1][1] }) |fd| sys.close(fd);
+        const saved_out = term.fd_out;
+        const saved_in = term.fd_in;
+        defer {
+            term.fd_out = saved_out;
+            term.fd_in = saved_in;
+        }
+        term.fd_in = .{ keys_in[0][0], keys_in[1][0] };
+        term.fd_out = .{ top.slave, if (two) bot.slave else -1 };
+        // detach closes the pair's two descriptors, and forgets its focus.
+        defer if (two) term.detach() else {
+            sys.close(bot.slave);
+            sys.close(keys_in[1][0]);
+            term.focus = null;
+        };
+        defer invalidate();
+        invalidate();
+        var v = engine.Vim{ .ed = ed };
+
+        if (!two) {
+            frame(ed, &v);
+            const slab = backs[0].slab.?;
+            const slot = &slab.slots[slab.hdr.published_slot];
+            for (slot.rects[0..slot.meta.rect_count]) |*rc| try t.expect(rc.border_rgba != frame_rgba);
+            reach.alone += 1;
+        }
+        try ed.splitBelow(bot_n);
+        ed.show(hs[1]);
+        const wins = [_]usize{ top_i, ed.cur };
+        var cur: usize = 1;
+        var focus: ?usize = null;
+        // Swarm: some cases never switch windows, others never report focus.
+        var active: [@typeInfo(Op).@"enum".field_names.len]bool = undefined;
+        for (&active) |*a| a.* = r.boolean();
+        for (0..r.intRangeAtMost(usize, 1, 25)) |_| {
+            const op = r.enumValue(Op);
+            if (active[@backingInt(op)]) switch (op) {
+                .select => {
+                    cur = r.uintLessThan(usize, 2);
+                    ed.cur = @intCast(wins[cur]);
+                },
+                // Focus moves to F: F says it has it and the other that it
+                // lost it, in either order.
+                .focus => {
+                    const f = r.uintLessThan(usize, terms);
+                    const order: [2]usize = if (r.boolean()) .{ f, 1 - f } else .{ 1 - f, f };
+                    for (order) |i| if (i < terms) {
+                        const say: []const u8 = if (i == f) "\x1b[I" else "\x1b[O";
+                        try t.expectEqual(say.len, linux.write(keys_in[i][1], say.ptr, say.len));
+                        try t.expect(term.fillFrom(@intCast(i)));
+                        if (r.boolean()) while (term.pending()) {
+                            _ = term.next();
+                        };
+                    };
+                    while (term.pending()) _ = term.next();
+                    if (two) focus = f;
+                },
+                // Both lose it: another app has the focus, and coming back
+                // goes to where it was.
+                .stray => for (0..terms) |i| {
+                    const say = "\x1b[O";
+                    try t.expectEqual(say.len, linux.write(keys_in[i][1], say, say.len));
+                    try t.expect(term.fillFrom(@intCast(i)));
+                    while (term.pending()) _ = term.next();
+                },
+                .idle => {},
+            };
+            frame(ed, &v);
+            const want = focus orelse cur;
+            if (two and focus == null) reach.before += 1;
+            if (focus) |f| reach.away += @intFromBool(f != cur);
+            reach.single += @intFromBool(!two);
+            var frames: usize = 0;
+            for (backs[0..terms], 0..) |b, ti| {
+                const slab = b.slab.?;
+                const slot = &slab.slots[slab.hdr.published_slot];
+                const row0: u16 = if (ti == 1) top_n else 0;
+                if (slot.meta.rect_count == proto.MAX_RECTS) reach.full += 1;
+                const w = &ed.wins[wins[want]];
+                const cw: f32 = @floatFromInt(b.cell_w);
+                const ch: f32 = @floatFromInt(b.cell_h);
+                const y0 = @as(f32, @floatFromInt(w.y -| row0)) * ch;
+                const y1 = y0 + @as(f32, @floatFromInt(ed.textRows(w))) * ch;
+                for (slot.rects[0..slot.meta.rect_count]) |*rc| {
+                    if (rc.border_rgba == frame_rgba) {
+                        frames += 1;
+                        // The window's own box, all of it on the pane. A slot holds
+                        // MAX_CELLS: a very tall one is narrower than its window.
+                        try t.expectEqual(@as(f32, 0), rc.x_px);
+                        try t.expectEqual(@as(f32, @floatFromInt(@min(w.w, slot.meta.cols))) * cw, rc.w_px);
+                        try t.expectEqual(y0, rc.y_px);
+                        try t.expectEqual(y1, rc.y_px + rc.h_px);
+                        if (two) try t.expectEqual(want, ti);
+                    }
+                    if (rc.fill_rgba == blue_sel) {
+                        try t.expect(rc.y_px >= y0 and rc.y_px + rc.h_px <= y1);
+                        if (two) try t.expectEqual(want, ti);
+                        reach.blue += 1;
+                    }
+                }
+            }
+            try t.expectEqual(@as(usize, 1), frames);
+        }
+    }
+    // Reach: slots with no room left, focus away from the current window,
+    // pairs before any report, one terminal, a page alone, a selection.
+    try t.expect(reach.full > 0 and reach.away > 0 and reach.before > 0 and reach.single > 0 and reach.alone > 0 and reach.blue > 0);
 }

@@ -43,6 +43,10 @@ pub var fd_out = [2]posix.fd_t{ posix.STDOUT_FILENO, -1 };
 pub var out_to: u1 = 0;
 /// The terminal the key next() returned last came from.
 pub var src: u1 = 0;
+/// The terminal of a pair that last said it has the focus (?1004), or null
+/// when neither has: only wantFocus asks for the reports.
+pub var focus: ?u1 = null;
+var focus_wanted = false;
 
 /// Bytes read and not yet decoded, per terminal; in_buf and in_len are
 /// src's while a key is decoded.
@@ -119,6 +123,9 @@ pub fn attached() bool {
 /// The pair's terminal back as it was, its descriptors closed.
 pub fn detach() void {
     if (fd_out[1] < 0) return;
+    if (focus_wanted) reportFocus("\x1b[?1004l");
+    focus_wanted = false;
+    focus = null;
     to(1);
     setup_due[1] = false;
     write("\x1b[0m\x1b[?2004l\x1b[?25h\x1b[2 q\x1b[?1049l");
@@ -132,6 +139,24 @@ pub fn detach() void {
     fd_out[1] = -1;
     in_lens[1] = 0;
     if (src == 1) src = 0;
+}
+
+/// Asks both terminals of a pair to report focus, once per pair. A click or
+/// a window key moves the focus between them with no key to say so.
+pub fn wantFocus() void {
+    if (focus_wanted) return;
+    focus_wanted = true;
+    reportFocus("\x1b[?1004h");
+}
+
+fn reportFocus(mode: []const u8) void {
+    const back = out_to;
+    defer to(back);
+    for ([_]u1{ 0, 1 }) |t| {
+        to(t);
+        write(mode);
+        flushTo(t);
+    }
 }
 
 pub const Size = struct { rows: u16, cols: u16 };
@@ -386,6 +411,10 @@ fn csi(b: []const u8) Key {
         'H' => keys.home,
         'F' => keys.end,
         'Z' => keys.tab | keys.shift,
+        'I' => blk: {
+            focus = src;
+            break :blk null;
+        },
         '~' => blk: {
             if (params[0] == 200) {
                 readPaste();

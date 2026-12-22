@@ -10,6 +10,10 @@ const proto = @import("sgtg2");
 const doc = @import("doc.zig");
 const fold = @import("../core/fold.zig");
 
+/// Where the keys go, as one window sees it: it is the only window, the
+/// keys go to it, or they go to another window.
+pub const Focus = enum(u8) { alone, keys, other };
+
 /// A window showing a doc, in the slice's rows.
 pub const View = struct {
     d: *const doc.Doc,
@@ -22,15 +26,16 @@ pub const View = struct {
     top: u64 = 0,
     cursor: u64 = 0,
     select: bool = true,
+    focus: Focus = .alone,
     hidden: []const fold.Range = &.{},
 };
 
 /// Everything a view's pixels come from: the doc's hash, the window,
-/// where it is scrolled and the cursor's line. Equal for an idle redraw,
+/// where it is scrolled, the cursor's line and the focus. Equal for an idle redraw,
 /// so the frame is not published again.
 pub fn hashViews(h: *std.hash.Wyhash, views: []const View) void {
     for (views) |v| {
-        const parts = .{ v.d.hash, v.x, v.y, v.w, v.h, v.shown, v.top, v.cursor, v.select, v.hidden.len };
+        const parts = .{ v.d.hash, v.x, v.y, v.w, v.h, v.shown, v.top, v.cursor, v.select, v.focus, v.hidden.len };
         inline for (parts) |p| h.update(std.mem.asBytes(&p));
         for (v.hidden) |r| h.update(std.mem.asBytes(&r));
     }
@@ -54,6 +59,10 @@ fn faceId(f: doc.Face) u8 {
 /// Draw order and z: cards under their stripes, code frames, the
 /// selection, then pills; the slot's 128 rects go to cards first.
 const order = [_]doc.BoxKind{ .card, .stripe, .code, .select, .pill, .rule };
+
+/// The line around the window the keys go to. It stays inside the window: the
+/// grid starts at the pane's corner, so a line outside it would be cut off.
+const frame_px: f32 = 2;
 
 var out_buf: doc.Out = .{};
 
@@ -96,9 +105,13 @@ pub fn paint(slot: *proto.FrameSlot, views: []const View, cell_w: u16, cell_h: u
         const clip_y: i16 = @intFromFloat(@as(f32, @floatFromInt(v.y)) * ch);
         const clip_w: u16 = @intFromFloat(@as(f32, @floatFromInt(x1 - v.x)) * cw);
         const clip_h: u16 = @intFromFloat(@as(f32, @floatFromInt(y1 - v.y)) * ch);
+        // One rect is kept back: a page with more boxes than the slot holds,
+        // this one or one above, must not cost the frame that says where the
+        // keys go.
+        const room = proto.MAX_RECTS - 1;
         for (order) |kind| {
             for (o.boxesSlice()) |b| {
-                if (b.kind != kind or rect_n >= proto.MAX_RECTS or v.y + b.row >= y1) continue;
+                if (b.kind != kind or rect_n >= room or v.y + b.row >= y1) continue;
                 const bx = (@as(f32, @floatFromInt(v.x)) + @as(f32, @floatFromInt(b.col))) * cw;
                 const by = (@as(f32, @floatFromInt(v.y)) + @as(f32, @floatFromInt(b.row))) * ch;
                 const bw = @as(f32, @floatFromInt(b.cols)) * cw;
@@ -108,12 +121,16 @@ pub fn paint(slot: *proto.FrameSlot, views: []const View, cell_w: u16, cell_h: u
                     .card => .{ .x_px = bx, .y_px = by + 2, .w_px = bw, .h_px = bh - 4, .radius_px = 10, .border_w_px = 1, .fill_rgba = rgba(b.rgb, if (glass) 0x99 else 0xff), .border_rgba = rgba(doc.col_raised, 0xff), .z_index = 0 },
                     .stripe => .{ .x_px = bx + 1, .y_px = by + 6, .w_px = 3, .h_px = @max(bh - 12, 0), .radius_px = 1.5, .fill_rgba = rgba(b.rgb, 0xff), .z_index = 1 },
                     .code => .{ .x_px = bx, .y_px = by + 1, .w_px = bw, .h_px = bh - 2, .radius_px = 6, .fill_rgba = rgba(b.rgb, 0xcc), .z_index = 2 },
-                    .select => .{ .x_px = bx, .y_px = by + 1, .w_px = bw, .h_px = bh - 2, .radius_px = 6, .fill_rgba = rgba(b.rgb, 0x2e), .z_index = 3 },
+                    .select => .{ .x_px = bx, .y_px = by + 1, .w_px = bw, .h_px = bh - 2, .radius_px = 6, .fill_rgba = if (v.focus == .other) rgba(doc.col_dim, 0x1c) else rgba(b.rgb, 0x2e), .z_index = 3 },
                     .pill => .{ .x_px = bx, .y_px = by + 3, .w_px = bw, .h_px = bh - 6, .radius_px = (bh - 6) / 2, .fill_rgba = rgba(b.rgb, 0x30), .z_index = 4 },
                     .rule => .{ .x_px = bx, .y_px = by + bh / 2, .w_px = bw, .h_px = 1, .fill_rgba = rgba(b.rgb, 0x66), .z_index = 1 },
                 };
                 rect_n += 1;
             }
+        }
+        if (v.focus == .keys and rect_n < proto.MAX_RECTS) {
+            slot.rects[rect_n] = .{ .x_px = @floatFromInt(clip_x), .y_px = @floatFromInt(clip_y), .w_px = @floatFromInt(clip_w), .h_px = @floatFromInt(clip_h), .radius_px = 10, .border_w_px = frame_px, .border_rgba = rgba(doc.col_current, 0xff), .z_index = 5 };
+            rect_n += 1;
         }
         for (o.textsSlice()) |t| {
             if (v.y + t.row >= y1) continue;
