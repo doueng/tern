@@ -59,7 +59,7 @@
     :option (gen/hash-map :kind (gen/return :option) :n (gen/choose 1 9) :text gen-text :rec gen/boolean :pick gen/boolean)
     :kv (gen/hash-map :mark gen-mark :kind (gen/return :kv) :k (gen/elements ["Why" "trouble" "Due"]) :v gen-text)
     :section (gen/hash-map :kind (gen/return :section) :level (gen/choose 2 4)
-                           :title (gen/elements ["Details" "Answer" "Progress" "Last message from W1" "Worker"]) :folded gen/boolean)
+                           :title (gen/elements ["Details" "Answer" "Progress" "Last message from W1" "Worker" "History  3 events"]) :folded gen/boolean)
     :progress (gen/hash-map :mark gen-mark :kind (gen/return :progress) :time (gen/elements ["12-21 13:04" "13:04" "--"])
                             :who (gen/elements ["W1" "you" "them"]) :text gen-text)
     :prose (gen/hash-map :mark gen-mark :kind (gen/return :prose) :rows (gen/vector gen-text 1 3))
@@ -102,10 +102,12 @@
                          (conj out [[(fold (str (apply str (repeat level "*")) " " id " " text (when type (str "  [" type "]"))) folded)]
                                     {:kind "card" :s [id text] :depth (count cards) :folded folded}])))
           :section (let [{:keys [level title folded]} it
-                         cards (filterv #(< % level) cards)]
-                     (recur more (if (= "Progress" title) :progress :section) level cards
+                         cards (filterv #(< % level) cards)
+                         done (some-> (last (filter #(= "heading" (:kind %)) (map second out))) :s second (str/starts-with? "done"))
+                         said ({"Last message from W1" [(if done "Outcome" "Last message") "W1"] "History  3 events" ["History" "3 events"]} title [title ""])]
+                     (recur more (if (#{"Progress" "History"} (first said)) :progress :section) level cards
                             (conj out [[(fold (str (apply str (repeat level "*")) " " title) folded)]
-                                       {:kind "section" :s [title] :depth (count cards) :folded folded}])))
+                                       {:kind "section" :s said :depth (count cards) :folded folded}])))
           :option (if (= ctx :card)
                     (let [{:keys [n text rec pick]} it]
                       (recur more ctx level cards
@@ -157,6 +159,37 @@
                    (= (mapv second written)
                       (mapv seen bs (map second written))))))
           712))
+
+(def gen-piece
+  "A stretch of Org text as [marked text style], as a Worker's message has it."
+  (gen/let [w (gen/fmap #(str "b" % "e") gen-text) style (gen/elements [nil "b" "c" "l" :bare]) code (gen/elements ["~" "=" "`"])]
+    (case style
+      nil [w w nil]
+      "b" [(str "*" w "*") w "b"]
+      "c" (let [w (if (= "=" code) (str "/bin/" w) w)] [(str code w code) w "c"])
+      "l" [(str "[[file:/x/y][" w "]]") w "l"]
+      (let [path (str (if (= "~" code) "~/guix/" "/home/") (str/replace w " " "-"))] [path path "l"]))))
+
+(deftest runs-name-the-marked-text
+  ;; Promise: no mark shows, and each run covers exactly the text that was
+  ;; marked, in bytes, with its style. Oracle: the pieces the text was
+  ;; written from.
+  (let [bytes-of #(.getBytes ^String % "UTF-8")
+        home-then-code (atom 0)]
+    (holds? (* 5 trials)
+            (prop/for-all [ps (gen/vector gen-piece 1 6)]
+              ;; gen-word can spell a path of its own, which is a link too.
+              (let [ps (map (fn [[org text style :as p]] (if-not (contains? #{nil "b"} style) p (let [t (str/replace text "/" "-")] [(if style (str "*" t "*") t) t style]))) ps)
+                    [text runs] (doc/styled (str/join ", " (map first ps)))
+                    bs (vec (bytes-of text))]
+                (when (re-find #"~/guix/.*, ~b.*e~" (str/join ", " (map first ps))) (swap! home-then-code inc))
+                (and (= text (str/join ", " (map second ps)))
+                     (= (for [[_ t style] ps :when style] [(vec (bytes-of t)) style])
+                        (for [[at n style] (partition 3 (remove str/blank? (str/split runs #" ")))
+                              :let [at (parse-long at)]]
+                          [(subvec bs at (+ at (parse-long n))) style])))))
+            741)
+    (is (> @home-then-code (quot trials 20)) "reach: ~code~ after a path under ~")))
 
 (deftest wrapped-pane
   ;; Promise: the varv thread pane, wrapped to its window for the cell grid

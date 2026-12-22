@@ -543,7 +543,7 @@
         (check "varv: no line of only the thread's id over its details"
                (not-any? #(re-matches #"\s*T\d+\s*" %) (str/split-lines (shown scr))) scr)
         (check "varv: a heading's hidden stars are blanks, not stars that show on glass"
-               (not (str/includes? (shown scr) "** Progress")) scr)
+               (not (str/includes? (shown scr) "** History")) scr)
         (let [opaque (vec (remove #(nil? (bg scr % 59)) (range (rows scr))))]
           (check (str "varv: the empty cells show the terminal's background, but for the cursor's line (opaque rows: " opaque ")")
                  (= opaque [(first (cursor scr))]) scr))

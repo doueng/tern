@@ -53,7 +53,7 @@ fn faceId(f: doc.Face) u8 {
 
 /// Draw order and z: cards under their stripes, code frames, the
 /// selection, then pills; the slot's 128 rects go to cards first.
-const order = [_]doc.BoxKind{ .card, .stripe, .code, .select, .pill };
+const order = [_]doc.BoxKind{ .card, .stripe, .code, .select, .pill, .rule };
 
 var out_buf: doc.Out = .{};
 
@@ -110,6 +110,7 @@ pub fn paint(slot: *proto.FrameSlot, views: []const View, cell_w: u16, cell_h: u
                     .code => .{ .x_px = bx, .y_px = by + 1, .w_px = bw, .h_px = bh - 2, .radius_px = 6, .fill_rgba = rgba(b.rgb, 0xcc), .z_index = 2 },
                     .select => .{ .x_px = bx, .y_px = by + 1, .w_px = bw, .h_px = bh - 2, .radius_px = 6, .fill_rgba = rgba(b.rgb, 0x2e), .z_index = 3 },
                     .pill => .{ .x_px = bx, .y_px = by + 3, .w_px = bw, .h_px = bh - 6, .radius_px = (bh - 6) / 2, .fill_rgba = rgba(b.rgb, 0x30), .z_index = 4 },
+                    .rule => .{ .x_px = bx, .y_px = by + bh / 2, .w_px = bw, .h_px = 1, .fill_rgba = rgba(b.rgb, 0x66), .z_index = 1 },
                 };
                 rect_n += 1;
             }

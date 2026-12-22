@@ -2,7 +2,7 @@
 ;;   1. Startup shows a Loading… placeholder before the first fetch returns.
 ;;   2. In split mode (:lines nil), selecting a thread with :final-from shows
 ;;      the new thread immediately with a placeholder under Last message and
-;;      Progress (never leaving the previous thread's detail), then fills in
+;;      History (never leaving the previous thread's detail), then fills in
 ;;      the Markdown-rendered detail and progress once fetched.
 ;;   3. Moving while a slow refresh! is in flight never attaches the old
 ;;      thread's progress/detail to the newly selected thread, and never yanks
@@ -78,6 +78,9 @@
                               {:id id :final (get @detail-text id) :final-from (str "W" (subs id 1))
                                :progress [(str "   12-18 17:00  finished  " id " done")]})))
 (alter-var-root #'varv/tell-selection! (constantly (fn [])))
+;; A thread's History starts folded; open, the buffer shows whose progress it has.
+; test-hygiene: ok, a real fold default, less one heading
+(alter-var-root #'tern.varv.view/default-folds (fn [f] (fn [lines split?] (set (remove #(str/ends-with? % "/History") (f lines split?))))))
 (def real-pane varv/pane)
 (alter-var-root #'varv/pane (constantly (fn [s] (case s
                                                   read! (fn [ts r] (swap! read-set (if r into #(apply disj %1 %2)) ts))
@@ -103,8 +106,8 @@
     (check "T1 is selected and drawn immediately" (and (= "T1" (:selected @varv/inbox)) (str/includes? txt "T1 Thread T1")) txt)
     (check "T1 keeps a placeholder under Last message while detail loads"
            (str/includes? txt "** Last message from W1\n   …") txt)
-    (check "T1 keeps a placeholder under Progress while detail loads"
-           (str/includes? txt "** Progress\n   …") txt))
+    (check "T1 keeps a placeholder under History while detail loads"
+           (str/includes? txt "** History  loading\n   …") txt))
   (deliver g true)
   (deliver (get @detail-gate "T2") true)
   (reset! detail-gate {})

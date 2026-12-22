@@ -9,7 +9,8 @@
 ;; how many, DEPTH the decision cards around it. The strings per kind are
 ;; in doc.zig's Block.
 (ns tern.doc
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [tern.varv.md :as md]))
 
 (def flag-unseen 1)
 (def flag-recommended 1)
@@ -25,6 +26,78 @@
   "The cell a picture is drawn under (tern.varv.view/placeholder): a view
   with pictures stays the cell grid, which places them."
   (String. (Character/toChars 0x10EEEE)))
+
+;; Inline markup. A body is drawn as plain text with runs, "offset length
+;; style" triples over its UTF-8 bytes, so doc.zig measures and wraps only
+;; what shows and never sees a mark.
+
+(def ^:private markup-re
+  ;; 1 2: a link's target and words; 3 4: ~code~, =verbatim= or Markdown's
+  ;; `code`, which md leaves inside bold; 5: *bold*; 6: a bare path or URL.
+  ;; No code holds its own mark, else the ~ of ~/a would open one that a
+  ;; later ~b~ closes.
+  #"\[\[([^\]]*)\](?:\[([^\]]*)\])?\]|(?<=^|[\s\-('\"{])(?:([~=`])((?=\S)(?:(?!\3).)+(?<=\S))\3(?=$|[\s\-.,;:!?')}\[\"])|\*(\S|\S.*?\S)\*(?=$|[\s\-.,;:!?')}\[\"])|((?:/|~/|https?://)[^\s/]+/\S*[^\s.,;:!?')}\"]))")
+
+(defn- pieces
+  "Org text S as [text style] pieces; STYLE is what plain text in it gets."
+  [s style]
+  (let [m (re-matcher markup-re s)]
+    (loop [at 0 out []]
+      (if (.find m)
+        (let [out (conj out [(subs s at (.start m)) style])]
+          (recur (.end m)
+                 (cond (.group m 1) (conj out [(or (.group m 2) (str/replace (.group m 1) #"^file:" "")) "l"])
+                       (.group m 4) (conj out [(.group m 4) "c"])
+                       (.group m 5) (into out (pieces (.group m 5) "b"))
+                       :else (conj out [(.group m 6) "l"]))))
+        (filterv (comp seq first) (conj out [(subs s at) style]))))))
+
+(defn- join-pieces
+  "PIECES as [text runs]."
+  [pieces]
+  (loop [[[t style] & more] pieces at 0 runs []]
+    (if (nil? t)
+      [(str/join (map first pieces)) (str/join " " runs)]
+      (let [n (alength (.getBytes ^String t "UTF-8"))]
+        (recur more (+ at n) (if style (conj runs at n style) runs))))))
+
+(defn styled
+  "Org text S as [text runs]: its marks gone, what they meant in RUNS."
+  [s]
+  (join-pieces (pieces s nil)))
+
+(defn- styled-table-row
+  "Table row S as [text runs], each cell as wide as it was with its marks."
+  [s]
+  (if (re-matches #"\|[-+|]+" s)
+    (let [t (-> s (str/replace "-" "─") (str/replace "+" "┼") (str/replace "|" "│"))]
+      (join-pieces [[t "f"]]))
+    (join-pieces (rest (mapcat (fn [cell]
+                                 (let [ps (pieces cell nil)
+                                       pad (- (md/width cell) (md/width (str/join (map first ps))))]
+                                   (concat [["│" "f"]] ps (when (pos? pad) [[(str/join (repeat pad " ")) nil]]))))
+                               (str/split s #"\|" -1))))))
+
+(defn- styled-keys
+  "Key hints S, \"RET transcript  n note\", as [text runs]: each key marked."
+  [s]
+  (join-pieces (mapcat (fn [i hint]
+                         (let [[k words] (str/split hint #" " 2)]
+                           (concat (when (pos? i) [["  ·  " nil]]) [[k "k"]] (when words [[(str " " words) nil]]))))
+                       (range) (str/split (str/trim s) #" {2,}"))))
+
+(defn- table-row? [s] (str/starts-with? s "|"))
+
+(defn- with-runs
+  "Block B with its body's markup taken out into its last string."
+  [b]
+  (if-let [i ({"card" 8 "option" 8 "kv" 8 "progress" 9 "prose" 7 "legend" 7} (b 0))]
+    (let [s (b i)
+          [text runs] (cond (= "legend" (b 0)) (styled-keys s)
+                            (and (= "prose" (b 0)) (table-row? s)) (styled-table-row s)
+                            :else (styled s))]
+      (if (seq runs) (assoc (into b (repeat (- 11 (count b)) "")) i text 10 runs) (assoc b i text)))
+    b))
 
 ;; Thread lists: built from the rows themselves.
 
@@ -54,7 +127,9 @@
   {"WAITING" :on-you "STOPPED" :on-you "FOLLOWUPS" :on-you "NEEDS-DECISION" :on-you
    "ARCHIVED" :archived "SNOOZED" :snoozed "STUCK" :stuck})
 
-(def ^:private status-words #{"on-you" "working" "stuck" "done" "archived" "quiet" "snoozed"})
+(def ^:private status-tones
+  {"on-you" :on-you "waiting" :on-you "working" :working "stuck" :stuck "failed" :stuck "done" :done
+   "archived" :archived "quiet" :quiet "snoozed" :snoozed})
 
 (defn- thread-heading
   "A level-1 heading's title: [tone title pill source]."
@@ -65,16 +140,25 @@
         rest (or rest' rest)
         [head tail] (let [i (str/index-of rest "  ")] (if i [(subs rest 0 i) (str/trim (subs rest i))] [rest ""]))
         status (first (str/split tail #"[ ·]+"))]
-    [(or (bucket-tones bucket) (status-words status) (when bucket :quiet)) head tail src]))
+    [(or (status-tones status) (bucket-tones bucket) (when bucket :quiet)) head tail src]))
 
 (defn- card-heading
   "A deeper heading's title as a decision card, [tone id text], or nil:
   varv's asks (a12) and follow-ups (f3), utkik's numbered cards [kind]."
   [title]
   (when-let [[_ id text] (re-matches #"([af]\d+|\d+) (.*)" title)]
-    (let [[_ text' kind] (re-matches #"(.*?)\s+\[([a-z-]+)\]" text)]
+    (let [[_ text' kind note] (re-matches #"(.*?)\s+\[([a-z-]+)(?: · ([^\]]*))?\]" text)]
       [(cond kind (keyword kind) (str/starts-with? id "f") :followup (str/starts-with? id "a") :question :else :choice)
-       id (or text' text)])))
+       (if note (str id " · " note) id) (or text' text)])))
+
+(defn- section-heading
+  "A plain heading's title as [title note], under a thread whose status is
+  TONE: words after two blanks are its note (\"History  3 events\"), and a
+  finished thread's last message is its outcome."
+  [title tone]
+  (if-let [[_ who] (re-matches #"Last message(?: from (.*))?" title)]
+    [(if (= :done tone) "Outcome" "Last message") (or who "")]
+    (let [[t note] (str/split title #" {2,}" 2)] [t (or note "")])))
 
 (defn- lead [s] (count (re-find #"^ *" s)))
 
@@ -119,8 +203,10 @@
                   (if-let [[tone id text] (card-heading title)]
                     (let [cards (conj cards lv)]
                       (recur (inc i) (conj out (block :card i {:tone tone :flags fl :depth (count cards)} id text)) cards lv :card))
-                    (recur (inc i) (conj out (block :section i {:depth (count cards) :flags fl} title)) cards lv
-                           (if (= "Progress" title) :progress :section)))))
+                    (let [thread (some #(when (= "heading" (% 0)) (% 4)) (rseq out))
+                          [t note] (section-heading title (some-> thread not-empty keyword))]
+                      (recur (inc i) (conj out (block :section i {:depth (count cards) :flags fl :indent (max 0 (- lv 2))} t note)) cards lv
+                             (if (#{"Progress" "History"} t) :progress :section))))))
               (cond
                 (str/blank? s) (recur (inc i) (conj out (at :blank)) cards level ctx)
 
@@ -152,7 +238,7 @@
                               [:progress 0 time kind text]))
                           (when (and (#{:card :heading} ctx) (not wrapped))
                             (when-let [[_ k v] (re-matches #"([A-Za-z][A-Za-z -]{0,15}): +(.+)" t)]
-                              [:kv 0 k v]))
+                              (if (= "Keys" k) [:legend 0 v] [:kv 0 k v])))
                           (if-let [[_ sp mark text] (item s)]
                             [:prose 0 text (str mark " ") (count sp)]
                             [:prose 0 t "" (lead s)]))
@@ -163,23 +249,15 @@
                           ind (max 0 (- ind base))
                           ;; A wrapped line: under the text of the prose above it.
                           joins (and prev (= "prose" (prev 0)) (= (prev 3) depth) (= "" bullet)
-                                     (= ind (+ (prev 6) (count (prev 8)))))]
+                                     (= ind (+ (prev 6) (count (prev 8))))
+                                     (not (or (table-row? text) (table-row? (prev 7)))))]
                       (if joins
                         (recur (inc i) (conj (pop out) (-> prev (update 2 inc) (update 7 #(str % " " text)))) cards level ctx)
                         (recur (inc i) (conj out (block :prose i {:depth depth :indent ind} text bullet)) cards level ctx)))
-                    (recur (inc i) (conj out (apply block kind i {:depth depth :flags flags} strs)) cards level ctx))))))))))
-
-(defn- plain
-  "S, Org text, as it reads: links as their description, *bold*, ~code~
-  and =verbatim= without their marks. A ~ before a / is a path's."
-  [s]
-  (-> s
-      (str/replace #"\[\[(?:[^\]]*\]\[)?([^\]]*)\]\]" "$1")
-      (str/replace #"(?<=^|[\s\-('\"{\[])([*~=])(?!\1|[\s/])(.*?\S)\1(?=$|[\s\-.,;:!?')}\[\"\\\]])" "$2")))
-
-(def ^:private text-at
-  "Where a block of Org text has it; code and titles stay as written."
-  {"prose" 7 "kv" 8 "progress" 9})
+                    (recur (inc i) (conj out (apply block kind i {:depth depth :flags flags
+                                                                    :tone (when (= "Needs you" (first strs))
+                                                                            (if (= "nothing" (second strs)) :quiet :on-you))} strs))
+                             cards level ctx))))))))))
 
 (defn org-blocks
   "The blocks of LINES, an Org view; a folded heading ends in \" …\"
@@ -191,6 +269,5 @@
       (mapv (fn [[_ line n :as b]]
               (let [[_ from] (whole line)
                     [_ to k] (whole (+ line n -1))]
-                (cond-> (assoc b 1 from 2 (- (+ to k) from))
-                  (text-at (b 0)) (update (text-at (b 0)) plain))))
+                (with-runs (assoc b 1 from 2 (- (+ to k) from)))))
             (line-blocks (mapv first whole))))))

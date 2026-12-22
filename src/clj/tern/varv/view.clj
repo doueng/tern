@@ -15,12 +15,13 @@
 
 (defn heading-name
   "The part of a heading that names it in its parent: a thread's or ask's
-  or follow-up's id, else its words (Details, Answer, Last message, Progress)."
+  or follow-up's id, else its words (Details, Answer, Last message, History)."
   [level title]
   (let [words (str/split title #" ")]
     (cond (and (= 1 level) (re-matches #"[A-Z-]+" (first words)) (second words)) (second words)
           (re-matches #"[af]\d+" (first words)) (first words)
           (str/starts-with? title "Last message") "Last message"
+          (= 2 level) (first (str/split title #" {2,}"))
           :else title)))
 
 (defn- outline*
@@ -70,13 +71,14 @@
             (recur (inc i) (conj out (lines i)) (conj src i))))))))
 
 (defn default-folds
-  "The headings the Emacs Inbox folds when it first sees them: Details,
-  and outside the split view a thread's Last message, archived threads and
+  "The headings the Emacs Inbox folds when it first sees them: Details, a
+  thread's History and Worker, and outside the split view a thread's Last message, archived threads and
   threads with no ask."
   [lines split?]
   (set (for [{:keys [key level line]} (outline lines)
              :let [title (second (heading (nth lines line)))]
              :when (cond (str/ends-with? key "/Details") true
+                         (re-matches #"[^/]+/(?:History|Worker)" key) true
                          (str/ends-with? key "/Last message") (not split?)
                          (= 1 level) (and (not split?)
                                           (or (str/starts-with? title "ARCHIVED ")
@@ -112,6 +114,94 @@
   [lines id]
   (when-let [h (some #(when (= id (:key %)) %) (outline lines))]
     (subvec (vec lines) (:line h) (:end h))))
+
+;; One thread's page, top to bottom: what it needs from you, how it ended or
+;; where it is, the keys that act on it; what its Worker last said; the open
+;; asks and follow-ups; then the history and the Workers, folded.
+
+(defn- one-line [s] (str/trim (str/replace (str s) #"\s+" " ")))
+
+(defn needs
+  "What the thread of ROW, in SECTION, needs from you."
+  [{:keys [asks followups status]} section]
+  (let [n (fn [k word] (when (pos? k) (str k " " word (when (not= 1 k) "s"))))
+        by (frequencies (map #(if (#{:review :action} (:kind %)) (:kind %) :question) asks))
+        open (remove nil? [(n (by :question 0) "question") (n (by :review 0) "review") (n (by :action 0) "action")
+                           (n (count followups) "follow-up")])]
+    (cond (seq open) (str (str/join ", " open) (when (= :stopped (keyword section)) "; its Worker waits for the answer"))
+          (= :needs-attention (keyword section)) (if (= :stuck (keyword status)) "a look: its Worker is stuck" "a look")
+          :else "nothing")))
+
+(defn summary-rows
+  "A thread's summary LINE as [label text] rows. varv writes a finished
+  Worker's as \"W9 done, landed abc: reason. Last note: ...\": who and how
+  the page says elsewhere, and the note too once its last message shows
+  (SAID?). Any other line is the latest news."
+  [line said?]
+  (let [line (one-line line)]
+    (if-let [[_ landed reason note] (re-matches #"W\d+ (?:done|failed|cancelled)(?:, landed (\w+))?(?:: (.*?))?(?:\. Last note: (.*))?" line)]
+      (cond-> []
+        landed (conj ["Landed" landed])
+        reason (conj ["Reason" reason])
+        (and note (not said?)) (conj ["Last note" note]))
+      (if (= "" line) [] [["Latest" line]]))))
+
+(defn- card-page
+  "An ask's or follow-up's lines as the page shows them: the keys that act
+  on it in one row above its Details, who filed it by its id, no empty Answer."
+  [[head & body]]
+  (let [followup? (re-find #"^\*\* f\d" head)
+        by (when followup? (some #(second (re-find #"^   Why: .*  \(from (\S+)\)" %)) body))
+        head (if by (str/replace head #"\]$" (str " · " by "]")) head)
+        review? (str/includes? head "  [review]")
+        body (map #(str/replace % #"(?:  \(from \S+\))?  (?:a accept  d defer  x dismiss|A approve)$" "") body)
+        [top subs] (split-with #(not (str/starts-with? % "*** ")) body)
+        options (count (filter #(re-find #"^   \d+\. " %) top))
+        answer (drop-while #(not= "*** Answer" %) subs)
+        subs (if (every? str/blank? (rest answer)) (take (- (count subs) (count answer)) subs) subs)
+        hints (cond followup? ["a accept" "d defer" "x dismiss"]
+                    review? ["A approve" "i answer" "s send"]
+                    :else (concat (when (pos? options) [(if (= 1 options) "1 pick" (str "1-" options " pick"))])
+                                  (when (some #(re-find #"  \(recommended\)" %) top) [". recommended"])
+                                  ["i answer" "s send"]))]
+    (concat [head] (remove str/blank? top) [(str "   Keys: " (str/join "  " hints))] subs)))
+
+(defn thread-page
+  "The page of one thread from varv's SUBTREE of it (heading, asks, follow-ups,
+  last message; its draft note is ROW's), its ROW and SECTION, its PROGRESS lines (nil while they load)
+  and LATEST, its newest Worker."
+  [subtree {:keys [row section progress latest]}]
+  (let [[[heading & body] & parts] (reduce (fn [out l] (if (str/starts-with? l "** ") (conj out [l]) (conj (pop out) (conj (peek out) l))))
+                                           [[]] subtree)
+        note (remove str/blank? (str/split-lines (str (get-in row [:draft :note]))))
+        message? #(str/starts-with? (first %) "** Last message")
+        {:keys [line asks followups worker history]} row
+        waits? (or (seq asks) (seq followups))
+        said? (boolean (some message? parts))
+        trim-end (fn [ls] (reverse (drop-while str/blank? (reverse ls))))
+        earlier (remove #{latest} history)]
+    (concat
+     [heading]
+     (if (nil? row)
+       body
+       (concat [(str "  Needs you: " (needs row section))]
+               ;; An ask's text is its thread's line too: the card says it.
+               (for [[k v] (summary-rows (when-not (seq asks) line) said?)
+                     :when (not (and waits? (= "Latest" k)))]
+                 (str "  " k ": " v))
+               (when (seq note) (cons (str "  Your note: " (first note)) (map #(str "             " (str/trim %)) (rest note))))
+               (when-not (seq asks)
+                 [(str "  Keys: " (str/join "  " (concat (when latest ["RET transcript"]) ["n note"]
+                                                         (when (= :needs-attention (keyword section)) ["u resume"])
+                                                         (if worker ["x cancel"] ["a archive"]) ["g? all keys"])))])))
+     (mapcat #(cons "" (trim-end %)) (filter message? parts))
+     (mapcat #(cons "" (trim-end (card-page %))) (remove message? parts))
+     ["" (str "** History" (cond (nil? progress) "  loading"
+                               (seq progress) (str "  " (count progress) (if (= 1 (count progress)) " event" " events"))))]
+     (cond (nil? progress) ["   …"] (empty? progress) ["   nothing yet"] :else progress)
+     ["" (str "** Worker" (when latest (str "  " latest)))
+      (str "   " (if latest (str latest "'s transcript") "its Worker's transcript"))]
+     (when (seq earlier) [(str "   Before it: " (str/join ", " earlier))]))))
 
 ;; The thread pane's rows, wrapped to the window: Tern draws a line past the
 ;; window's edge cut off, and its own soft wrap starts again at the left

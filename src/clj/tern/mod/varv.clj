@@ -296,9 +296,11 @@
   (with-default-folds-for st lines))
 
 (defn- thread-org-lines
-  "One thread's Org lines (rendered with Markdown wrapped to COLS)."
+  "One thread's Org lines (rendered with Markdown wrapped to COLS), less its
+  draft note: varv writes that under the last card, the page near its top."
   [section row cols]
-  (let [f (try (pane 'org-thread) (catch Throwable _ nil))
+  (let [row (update row :draft dissoc :note)
+        f (try (pane 'org-thread) (catch Throwable _ nil))
         raw (if f
               (vec (str/split-lines (f section row)))
               (let [row (if (= :loading (:final row)) (assoc row :final "…") row)]
@@ -328,18 +330,14 @@
     (nil? id) [(if loaded? "No threads" "Loading…")]
     :else
     (let [entry (get threads-by-id id)
-          sub (or (when (seq lines) (v/subtree lines id))
-                  (when (nil? lines) (split-thread-subtree st id))
+          sub (or (split-thread-subtree st id)
+                  (when (seq lines) (v/subtree lines id))
                   (when (and (not loaded?) (nil? entry)) [(str "* LOADING " id) "   …"])
                   [(str "* GONE " id)])
           latest (or (:latest entry)
                      (:latest (some #(when (= id (:id %)) %) (rows (:sections st)))))]
       (v/wrap-thread
-       (concat sub
-               ["" "** Progress"]
-               (let [p (get progress id)] (cond (nil? p) ["   …"] (empty? p) ["   nothing yet"] :else p))
-               ["" "** Worker"
-                (str "   " (if latest (str latest "'s transcript") "its Worker's transcript"))])
+       (v/thread-page sub (assoc entry :progress (get progress id) :latest latest))
        (or cols (text-cols))))))
 
 (defn header-status

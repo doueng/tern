@@ -122,15 +122,17 @@ pub const flag_folded: u8 = 4;
 
 /// One block, its strings by kind:
 ///   heading   title, status pill, source badge
-///   section   title
+///   section   title, note (indent: 0 a section of the page, else a heading inside one)
 ///   card      id, text (tone: its kind)
 ///   option    number label, text (flags: recommended, picked)
 ///   kv        label, value
 ///   progress  time, kind, text
 ///   prose     text, bullet (indent: columns before the bullet)
+///   legend    text
+/// A card, option, kv, progress, prose or legend's last string is its body's
+/// runs (Runs): which parts are bold, code, a link.
 ///   code      language, body (lines joined by \n; line + 1 + j is body line j)
 ///   row       id, title, right column (asks, age), source (tone: status)
-///   legend    text
 pub const Block = struct {
     kind: Kind = .blank,
     tone: Tone = .none,
@@ -146,6 +148,37 @@ pub const Block = struct {
     wa: u16 = 0,
     wb: u16 = 0,
     s: [4]Str = @splat(.{}),
+};
+
+/// A body's runs, "offset length style" triples over its bytes in order, as
+/// tern.doc writes them. One that is malformed, out of range or inside a
+/// character is passed over.
+pub const Runs = struct {
+    it: std.mem.TokenIterator(u8, .scalar),
+    body: []const u8,
+    at: usize = 0,
+
+    pub const Run = struct { a: usize, z: usize, style: u8 };
+
+    pub fn init(runs: []const u8, body: []const u8) Runs {
+        return .{ .it = std.mem.tokenizeScalar(u8, runs, ' '), .body = body };
+    }
+
+    fn boundary(r: *const Runs, i: usize) bool {
+        return i == r.body.len or r.body[i] & 0xC0 != 0x80;
+    }
+
+    pub fn next(r: *Runs) ?Run {
+        while (true) {
+            const a = std.fmt.parseInt(u32, r.it.next() orelse return null, 10) catch return null;
+            const n = std.fmt.parseInt(u32, r.it.next() orelse return null, 10) catch return null;
+            const style = r.it.next() orelse return null;
+            const z = @as(usize, a) + n;
+            if (a < r.at or n == 0 or z > r.body.len or !r.boundary(a) or !r.boundary(z)) continue;
+            r.at = z;
+            return .{ .a = a, .z = z, .style = style[0] };
+        }
+    }
 };
 
 pub const max_blocks = 200_000;
@@ -308,7 +341,8 @@ fn wrapRow(s: []const u8, from: usize, avail: u16) Row {
         while (nx < s.len and s[nx] == ' ') nx += 1;
         return .{ .end = f.end, .next = nx, .cols = f.cols };
     }
-    // Back to the last space inside the row.
+    // Back to the last space inside the row, else to a joint of the path or
+    // URL that fills it, so no name in it is cut in two.
     var k = f.end;
     while (k > from and s[k - 1] != ' ') k -= 1;
     if (k > from) {
@@ -321,6 +355,13 @@ fn wrapRow(s: []const u8, from: usize, avail: u16) Row {
         const c = decode(s, from);
         return .{ .end = from, .next = from + c.n, .cols = 0 };
     }
+    for ([_][]const u8{ "/", "-_.?&=#:," }) |joints| {
+        const j = std.mem.lastIndexOfAny(u8, s[from..f.end], joints) orelse continue;
+        // A joint near the row's start would leave most of the row empty.
+        if (j + 1 < (f.end - from) / 3) continue;
+        const e = from + j + 1;
+        return .{ .end = e, .next = e, .cols = cols(s[from..e]) };
+    }
     return .{ .end = f.end, .next = f.end, .cols = f.cols };
 }
 
@@ -330,7 +371,8 @@ pub const Face = enum(u8) { regular, bold, italic };
 
 /// Which part of its block a text is: the body (a wrapped value, title or
 /// prose, whose rows hang under one column) or a label, mark or meta.
-pub const Part = enum(u8) { body, label, meta };
+/// A run is the rest of a body's row after a change of style.
+pub const Part = enum(u8) { body, run, label, meta };
 
 pub const Text = struct {
     row: u16,
@@ -344,7 +386,7 @@ pub const Text = struct {
     part: Part = .body,
 };
 
-pub const BoxKind = enum(u8) { card, stripe, code, select, pill };
+pub const BoxKind = enum(u8) { card, stripe, code, select, pill, rule };
 
 pub const Box = struct { kind: BoxKind, row: u16, rows: u16, col: u16, cols: u16, rgb: Rgb };
 
@@ -492,6 +534,36 @@ const Lay = struct {
         return f.cols + 1;
     }
 
+    /// S[AT..END], one row of block BI's body, each run in its own look.
+    fn styledRow(l: *Lay, y: i32, x: u16, s: []const u8, at: usize, end: usize, face: Face, rgb: Rgb, bi: u32) void {
+        const b = l.d.blocks.items[bi];
+        const runs = switch (b.kind) {
+            .card, .option, .kv, .progress, .prose, .legend => l.d.str(b.s[3]),
+            else => "",
+        };
+        var it = Runs.init(runs, s);
+        var i = at;
+        var cx = x;
+        var part: Part = .body;
+        while (it.next()) |run| {
+            const a = @max(run.a, i);
+            const z = @min(run.z, end);
+            if (run.a >= end) break;
+            if (z <= a) continue;
+            if (a > i) {
+                l.put(y, cx, s[i..a], face, rgb, bi, part);
+                cx += cols(s[i..a]);
+                part = .run;
+            }
+            const look = runLook(run.style, face, rgb);
+            l.put(y, cx, s[a..z], look.face, look.rgb, bi, part);
+            cx += cols(s[a..z]);
+            part = .run;
+            i = z;
+        }
+        l.put(y, cx, s[i..end], face, rgb, bi, part);
+    }
+
     const Para = struct { rows: u32, end_col: u16 };
 
     /// S word-wrapped: the first row from column XF to X1F, the rest
@@ -512,7 +584,7 @@ const Lay = struct {
                 break;
             }
             const row = wrapRow(s, at, lim - x);
-            l.put(y + @as(i32, @intCast(r)), x, s[at..row.end], face, rgb, bi, .body);
+            l.styledRow(y + @as(i32, @intCast(r)), x, s, at, row.end, face, rgb, bi);
             if (row.end > at or r == 0) end_col = x + row.cols;
             r += 1;
             at = row.next;
@@ -556,10 +628,12 @@ const Lay = struct {
                 }
                 var pw: u16 = 0;
                 if (s1.len > 0) {
-                    pw = @min(cols(s1), (x1 -| tx) / 3) + 2;
+                    const glyph = statusGlyph(b.tone);
+                    pw = @min(cols(s1) + 2, (x1 -| tx) / 3) + 2;
                     const pc = statusColor(b.tone);
                     l.box(.pill, y, 1, x1 - pw, pw, pc);
-                    _ = l.clip(y, x1 - pw + 1, s1, pw - 2, .bold, pc, bi, .meta);
+                    l.put(y, x1 - pw + 1, glyph, .bold, pc, bi, .meta);
+                    _ = l.clip(y, x1 - pw + 3, s1, pw -| 4, .bold, pc, bi, .meta);
                 }
                 if (folded) {
                     l.put(y, tx, "▸", .bold, col_accent, bi, .meta);
@@ -569,14 +643,23 @@ const Lay = struct {
                 rows_n = p.rows;
                 for (0..rows_n) |k| l.mark(y + @as(i32, @intCast(k)), bi, false);
             },
-            .section, .legend => {
+            .legend => {
+                const p = l.para(y, s0, x0, x1, x0, x1, .regular, col_faint, bi);
+                rows_n = p.rows;
+                for (0..rows_n) |k| l.mark(y + @as(i32, @intCast(k)), bi, true);
+            },
+            .section => {
                 var tx = x0;
                 if (folded) {
                     l.put(y, tx, "▸", .bold, col_accent, bi, .meta);
                     tx += 2;
                 }
-                const sec = b.kind == .section;
-                const p = l.para(y, s0, tx, x1, tx, x1, if (sec) .bold else .regular, if (sec) col_dim else col_faint, bi);
+                const page = b.indent == 0;
+                const p = l.para(y, s0, tx, x1, tx, x1, .bold, if (page) col_accent else col_title, bi);
+                var ex = p.end_col + 2;
+                if (p.rows == 1 and s1.len > 0 and ex < x1) ex += l.clip(y, ex, s1, x1 - ex, .regular, col_faint, bi, .meta) + 2;
+                // A section of the page runs a hairline to the edge, so each starts in plain sight.
+                if (page and p.rows == 1 and l.level() == 0 and ex < x1) l.box(.rule, y, 1, ex, x1 - ex, col_faint);
                 rows_n = p.rows;
                 for (0..rows_n) |k| l.mark(y + @as(i32, @intCast(k)), bi, true);
             },
@@ -628,7 +711,8 @@ const Lay = struct {
                 const body = if (b.kind == .progress) s2 else s1;
                 const picked = b.kind == .option and b.flags & flag_picked != 0;
                 const by: i32 = if (stacked) y + 1 else y;
-                const p = l.para(by, body, bx, x1, bx, x1, if (picked) .bold else .regular, if (picked) col_ok else col_text, bi);
+                const rgb: Rgb = if (picked) col_ok else if (b.kind == .kv and b.tone == .on_you) col_warn else if (b.kind == .kv and b.tone == .quiet) col_dim else col_text;
+                const p = l.para(by, body, bx, x1, bx, x1, if (picked or (b.kind == .kv and b.tone == .on_you)) .bold else .regular, rgb, bi);
                 rows_n = p.rows + @intFromBool(stacked);
                 if (b.kind == .option) {
                     const marks = [_]struct { f: u8, s: []const u8, rgb: Rgb }{
@@ -724,6 +808,19 @@ const Lay = struct {
         return rows_n;
     }
 };
+
+/// How a run of STYLE looks in a body of FACE and RGB: b bold, c code, l a
+/// link or path, k a key to press, f faint.
+fn runLook(style: u8, face: Face, rgb: Rgb) struct { face: Face, rgb: Rgb } {
+    return switch (style) {
+        'b' => .{ .face = .bold, .rgb = col_title },
+        'c' => .{ .face = face, .rgb = col_teal },
+        'l' => .{ .face = face, .rgb = col_current },
+        'k' => .{ .face = .bold, .rgb = col_dim },
+        'f' => .{ .face = face, .rgb = col_faint },
+        else => .{ .face = face, .rgb = rgb },
+    };
+}
 
 fn kindColor(k: []const u8) Rgb {
     if (std.mem.indexOf(u8, k, "error") != null or std.mem.indexOf(u8, k, "fail") != null or std.mem.indexOf(u8, k, "stuck") != null) return col_danger;
@@ -871,6 +968,34 @@ const tones = [_]Tone{ .on_you, .working, .stuck, .done, .archived, .quiet, .sno
 const card_tones = [_]Tone{ .approval, .choice, .triage, .draft, .review, .question, .followup };
 const sources = [_][]const u8{ "", "varv", "agy", "local", "github", "averyveryverylongsource" };
 
+/// Runs over BODY as tern.doc writes them, some of them bad (past its end,
+/// not a number), each over whole words.
+fn genRuns(r: std.Random, buf: []u8, body: []const u8) []const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    var i: usize = 0;
+    while (i < body.len and w.end + 40 < buf.len) {
+        const z = std.mem.indexOfScalarPos(u8, body, i, ' ') orelse body.len;
+        if (z > i and r.uintLessThan(u8, 3) == 0) w.print("{d} {d} {c} ", .{ i, z - i, "bclkf"[r.uintLessThan(usize, 5)] }) catch break;
+        if (r.uintLessThan(u8, 40) == 0) w.print("{d} 7 c ", .{body.len + 1}) catch break;
+        i = z + 1;
+    }
+    if (r.uintLessThan(u8, 20) == 0) w.writeAll("x 1 b") catch {};
+    return buf[0..w.end];
+}
+
+/// The bytes of BODY that RUNS give STYLE, spaces dropped.
+fn runBytes(runs: []const u8, body: []const u8, style: u8, buf: []u8) []const u8 {
+    var it = std.mem.tokenizeScalar(u8, runs, ' ');
+    var n: usize = 0;
+    while (it.next()) |a_s| {
+        const a = std.fmt.parseInt(usize, a_s, 10) catch break;
+        const len = std.fmt.parseInt(usize, it.next().?, 10) catch break;
+        if (it.next().?[0] != style or a + len > body.len) continue;
+        n += noSpaces(body[a .. a + len], buf[n..]).len;
+    }
+    return buf[0..n];
+}
+
 /// A random doc as the Inbox views build them: thread headings, nested
 /// decision cards holding options, key/value and progress rows, prose and
 /// code, list rows; its blocks on consecutive lines.
@@ -882,6 +1007,7 @@ pub fn genDoc(r: std.Random, d: *Doc, a: std.mem.Allocator) !u32 {
     var b0: [600]u8 = undefined;
     var b1: [600]u8 = undefined;
     var b2: [600]u8 = undefined;
+    var b3: [600]u8 = undefined;
     for (0..nblocks) |_| {
         const kind: Kind = @fromBackingInt(r.uintLessThan(u8, 11));
         var blk = Block{ .kind = kind, .line = line, .lines = r.intRangeAtMost(u32, 1, 3), .flags = r.int(u8) & 7 };
@@ -939,6 +1065,12 @@ pub fn genDoc(r: std.Random, d: *Doc, a: std.mem.Allocator) !u32 {
                 strs = .{ genText(r, &b0, 3), genText(r, &b1, 25), "", "" };
             },
         }
+        switch (kind) {
+            .progress => strs[3] = genRuns(r, &b3, strs[2]),
+            .prose, .legend => strs[3] = genRuns(r, &b3, strs[0]),
+            .kv, .option, .card => strs[3] = genRuns(r, &b3, strs[1]),
+            else => {},
+        }
         try d.add(a, blk, &strs);
         line += blk.lines;
     }
@@ -955,6 +1087,43 @@ fn noSpaces(s: []const u8, buf: []u8) []const u8 {
     return buf[0..n];
 }
 
+test "property: a path wider than its row breaks after a slash, not inside a name" {
+    const t = std.testing;
+    const seed = test_seed.get(741);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    var cuts: usize = 0;
+    for (0..test_seed.scale(2000)) |trial| {
+        errdefer test_seed.reportCase(seed, trial, "a path broke inside a name");
+        var buf: [400]u8 = undefined;
+        var n: usize = 0;
+        for (0..r.intRangeAtMost(usize, 2, 12)) |_| {
+            buf[n] = '/';
+            n += 1;
+            for (0..r.intRangeAtMost(usize, 1, 30)) |_| {
+                buf[n] = "abcxyz019-_."[r.uintLessThan(usize, 12)];
+                n += 1;
+            }
+        }
+        const s = buf[0..n];
+        const avail = r.intRangeAtMost(u16, 8, 100);
+        var at: usize = 0;
+        while (at < n) {
+            const row = wrapRow(s, at, avail);
+            try t.expect(row.next == row.end and row.end > at and row.cols <= avail);
+            if (row.end < n) if (std.mem.lastIndexOfScalar(u8, s[at..@min(n, at + avail)], '/')) |slash| {
+                if (slash >= avail / 3) {
+                    try t.expectEqual(at + slash + 1, row.end);
+                    cuts += 1;
+                }
+            };
+            at = row.next;
+        }
+    }
+    try t.expect(cuts > 500);
+}
+
 test "property: doc layout keeps every glyph inside the window, cards apart, wrapped rows hanging and the cursor's block in view" {
     const t = std.testing;
     const seed = test_seed.get(712);
@@ -965,7 +1134,7 @@ test "property: doc layout keeps every glyph inside the window, cards apart, wra
     defer d.deinit(t.allocator);
     const out = try t.allocator.create(Out);
     defer t.allocator.destroy(out);
-    var reach = struct { wrapped_progress: usize = 0, nested: usize = 0, scrolled: usize = 0, cut_words: usize = 0, phone: usize = 0, wide: usize = 0 }{};
+    var reach = struct { wrapped_progress: usize = 0, nested: usize = 0, scrolled: usize = 0, cut_words: usize = 0, code_runs: usize = 0, phone: usize = 0, wide: usize = 0 }{};
     const trials = test_seed.scale(1500);
     for (0..trials) |trial| {
         errdefer test_seed.reportCase(seed, trial, "a layout broke its promise");
@@ -1050,6 +1219,8 @@ test "property: doc layout keeps every glyph inside the window, cards apart, wra
                 }
                 var got: [4096]u8 = undefined;
                 var gn: usize = 0;
+                var code: [4096]u8 = undefined;
+                var cn: usize = 0;
                 var drawn = false;
                 var bottom = false;
                 for (out.block[0..max_rows], 0..) |bk, row| if (bk == bi + 1) {
@@ -1058,17 +1229,19 @@ test "property: doc layout keeps every glyph inside the window, cards apart, wra
                 };
                 if (!drawn or out.dropped > 0) continue;
                 for (out.textsSlice()) |x| {
-                    if (x.block != bi or x.part != .body) continue;
-                    for (x.bytes) |c| if (c != ' ' and gn < got.len) {
-                        got[gn] = c;
-                        gn += 1;
-                    };
+                    if (x.block != bi or (x.part != .body and x.part != .run)) continue;
+                    gn += noSpaces(x.bytes, got[gn..]).len;
+                    if (std.meta.eql(x.rgb, col_teal)) cn += noSpaces(x.bytes, code[cn..]).len;
                 }
                 if (bottom) continue;
                 var want_buf: [4096]u8 = undefined;
                 const body = d.str(if (b.kind == .progress) b.s[2] else b.s[if (b.kind == .prose) 0 else 1]);
                 const want = noSpaces(body, &want_buf);
                 try t.expectEqualStrings(want, got[0..gn]);
+                // Code runs, and only they, are in the code colour.
+                const want_code = runBytes(d.str(b.s[3]), body, 'c', &want_buf);
+                try t.expectEqualStrings(want_code, code[0..cn]);
+                if (cn > 0) reach.code_runs += 1;
                 if (std.mem.indexOf(u8, body, "verylongidentifier") != null or std.mem.indexOf(u8, body, "https://") != null) reach.cut_words += 1;
             }
         }
@@ -1078,6 +1251,7 @@ test "property: doc layout keeps every glyph inside the window, cards apart, wra
     try t.expect(reach.nested > 50);
     try t.expect(reach.scrolled > 100);
     try t.expect(reach.cut_words > 100);
+    try t.expect(reach.code_runs > 100);
     try t.expect(reach.phone > 100);
     try t.expect(reach.wide > 100);
 }

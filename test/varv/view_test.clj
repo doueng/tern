@@ -417,6 +417,88 @@
              ;; add a spacer around, must come back as it went in.
              (or (not fits) (some str/blank? lines) (some card? lines) (= lines whole)))))))
 
+(def gen-page
+  "A thread as varv sends it, each text in it a word of its own."
+  (gen/let [section (gen/elements [:waiting :stopped :needs-attention :working :quiet])
+            asks (gen/vector (gen/hash-map :kind (gen/elements [:question :review :action]) :options (gen/choose 0 3) :answer gen/boolean) 0 3)
+            followups (gen/vector (gen/hash-map :evidence gen/boolean) 0 3)
+            final (gen/one-of [(gen/return 0) (gen/choose 1 4)])
+            [landed reason noted worker loading] (gen/vector gen/boolean 5)
+            draft (gen/choose 0 3)
+            events (gen/choose 0 4)
+            finished (gen/elements ["done" "failed" "cancelled" nil])]
+    {:section section :asks (map-indexed #(assoc %2 :id (str "a" %1)) asks) :followups (map-indexed #(assoc %2 :id (str "f" %1)) followups)
+     :final final :landed landed :reason reason :noted noted :draft draft :worker worker :events (when-not loading events) :finished finished}))
+
+(defn- page-input
+  "Thread T as thread-page takes it: varv's subtree (varv.super.pane/org-thread) and the row it comes from."
+  [{:keys [section asks followups final landed reason noted draft worker events finished]}]
+  (let [line (if finished
+               (str "W9 " finished (when landed ", landed abc123") (when reason ": thereason") (when noted ". Last note: thenote"))
+               "thenews")]
+    [(concat [(str "* " (str/upper-case (name section)) " T5 thetitle  working · 3h")]
+             (if (or (seq asks) (seq followups))
+               (concat
+                (mapcat (fn [{:keys [id kind options answer]}]
+                          (concat [(str "** " id " text-" id (when (not= :question kind) (str "  [" (name kind) "]")))]
+                                  (when (= :review kind) [(str "   revision rev-" id "  evidence 12345678  A approve")])
+                                  (for [i (range options)] (str "   " (inc i) ". option-" id "-" i (when (zero? i) "  (recommended)")))
+                                  ["*** Details" (str "    details-" id) "*** Answer" (if answer (str "    answer-" id) "")]))
+                        asks)
+                (mapcat (fn [{:keys [id evidence]}]
+                          (concat [(str "** " id " text-" id "  [follow-up · low]")
+                                   (str "   Why: why-" id "  (from by-" id ")  a accept  d defer  x dismiss")
+                                   "*** Details" (str "    details-" id)]
+                                  (when evidence [(str "    evidence-" id)])))
+                        followups))
+               [(str "  " line)])
+             (when (pos? final) (cons "** Last message from W9" (map #(str "   final-" %) (range final)))))
+     {:row {:id "T5" :line line :asks asks :followups followups :worker (when worker "W9") :history ["W8" "W9"]
+            :draft {:note (str/join "\n\n" (map #(str "draft-" %) (range draft)))}}
+      :section section :latest "W9" :progress (when events (vec (for [i (range events)] (str "   12-22 06:09  note      event-" i))))}]))
+
+(def thread-page-property
+  (prop/for-all [t gen-page]
+    (let [{:keys [section asks followups final landed reason noted draft events finished]} t
+          lines (vec (apply v/thread-page (page-input t)))
+          heads (v/outline lines)
+          waits? (boolean (or (seq asks) (seq followups)))
+          needs (some #(second (re-matches #"  Needs you: (.*)" %)) lines)
+          times (fn [w] (count (re-seq (re-pattern (str "(?<![\\w-])" w "(?![\\w-])")) (str/join "\n" lines))))
+          said? (pos? final)]
+      (and
+       ;; What it needs is the first row, and it counts what is open.
+       (str/starts-with? (nth lines 1) "  Needs you: ")
+       (= (+ (count asks) (count followups)) (reduce + 0 (map parse-long (re-seq #"\d+" needs))))
+       (= (= "nothing" needs) (not (or waits? (= :needs-attention section))))
+       ;; Your note, every line of it, is in that first part, so never folded.
+       (= (map #(str "draft-" %) (range draft))
+          (vec (re-seq #"draft-\d+" (str/join "\n" (take-while #(not (str/starts-with? % "** ")) lines)))))
+       ;; Then the last message, the open cards, and the history last, folded.
+       (= (concat ["T5"] (when said? ["Last message"]) (map :id asks) (map :id followups) ["History" "Worker"])
+          (map #(last (str/split (:key %) #"/")) (remove #(> (:level %) 2) heads)))
+       (every? (v/default-folds lines true) ["T5/History" "T5/Worker"])
+       (= (+ (count asks) (count followups) (if (seq asks) 0 1)) (count (filter #(re-find #"^ +Keys: " %) lines)))
+       ;; Each thing the thread says is on the page once.
+       (every? #(= 1 (times %))
+               (concat ["thetitle"] (for [i (range draft)] (str "draft-" i))
+                       (for [i (range final)] (str "final-" i))
+                       (for [i (range (or events 0))] (str "event-" i))
+                       (for [{:keys [id]} (concat asks followups) w ["text-" "details-"]] (str w id))
+                       (for [{:keys [id answer]} asks :when answer] (str "answer-" id))
+                       (for [{:keys [id kind]} asks :when (= :review kind)] (str "rev-" id))
+                       (for [{:keys [id options]} asks i (range options)] (str "option-" id "-" i))
+                       (for [{:keys [id]} followups w ["why-" "by-"]] (str w id))
+                       (for [{:keys [id evidence]} followups :when evidence] (str "evidence-" id))
+                       (when (and finished (empty? asks)) (concat (when landed ["abc123"]) (when reason ["thereason"])))
+                       (when (and finished noted (empty? asks) (not said?)) ["thenote"])
+                       (when-not (or finished waits?) ["thenews"])))
+       ;; The last message says what the Worker's last note said.
+       (or (not said?) (zero? (times "thenote")))))))
+
+(deftest thread-page-says-each-thing-once
+  (holds? 400 thread-page-property 741))
+
 (deftest wrap-thread-wraps-under-its-own-text
   (holds? 300 wrap-thread-property 706))
 
