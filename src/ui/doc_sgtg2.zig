@@ -62,7 +62,10 @@ const order = [_]doc.BoxKind{ .card, .stripe, .code, .select, .pill, .rule };
 
 /// The line around the window the keys go to. It stays inside the window: the
 /// grid starts at the pane's corner, so a line outside it would be cut off.
-const frame_px: f32 = 2;
+/// See-through, as it is always on screen and must not pull the eye. A pane may
+/// end between two pixels, where a 1px line all but fades out.
+const frame_px: f32 = 1.5;
+pub const frame_rgba = rgba(doc.col_current, 0x73);
 
 var out_buf: doc.Out = .{};
 
@@ -129,7 +132,7 @@ pub fn paint(slot: *proto.FrameSlot, views: []const View, cell_w: u16, cell_h: u
             }
         }
         if (v.focus == .keys and rect_n < proto.MAX_RECTS) {
-            slot.rects[rect_n] = .{ .x_px = @floatFromInt(clip_x), .y_px = @floatFromInt(clip_y), .w_px = @floatFromInt(clip_w), .h_px = @floatFromInt(clip_h), .radius_px = 10, .border_w_px = frame_px, .border_rgba = rgba(doc.col_current, 0xff), .z_index = 5 };
+            slot.rects[rect_n] = .{ .x_px = @floatFromInt(clip_x), .y_px = @floatFromInt(clip_y), .w_px = @floatFromInt(clip_w), .h_px = @floatFromInt(clip_h), .radius_px = 10, .border_w_px = frame_px, .border_rgba = frame_rgba, .z_index = 5 };
             rect_n += 1;
         }
         for (o.textsSlice()) |t| {

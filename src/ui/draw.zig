@@ -2110,7 +2110,7 @@ test "property: the one frame is around the window the next key goes to, whichev
     errdefer test_seed.report(seed);
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
-    const frame_rgba: u32 = 0xfffab489; // doc.col_current, opaque
+    const frame_rgba = doc_sgtg2.frame_rgba;
     const blue_sel: u32 = 0x2efab489;
     var reach: struct { full: usize = 0, away: usize = 0, before: usize = 0, single: usize = 0, alone: usize = 0, blue: usize = 0 } = .{};
     const Op = enum { select, focus, stray, idle };
