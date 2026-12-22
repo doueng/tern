@@ -15,6 +15,7 @@ const proto = @import("sgtg2");
 const draw = @import("draw.zig");
 const doc_sgtg2 = @import("doc_sgtg2.zig");
 const doc = @import("doc.zig");
+const select = @import("select.zig");
 const keys = @import("../keys.zig");
 
 pub const Backend = struct {
@@ -51,6 +52,16 @@ pub const Backend = struct {
     /// (100 ms while timers run), and publishing an unchanged frame woke the
     /// host to repaint it, ~12 frames/s on an idle inbox. Null: none yet.
     last_sig: ?u64 = null,
+    /// Text selected with the pointer, over the last frame published.
+    sel: select.Selection = .{},
+    /// Rows and columns of that frame: a selection does not outlive them.
+    shape: [2]u16 = .{ 0, 0 },
+    /// Whether that frame shows a selection.
+    painted_sel: bool = false,
+    /// The pointer or the copy key did something (takePointer).
+    pointer: ?Pointer = null,
+
+    pub const Pointer = enum { selected, copy };
 
     pub fn probe(self: *Backend) bool {
         if (self.probed) return self.active;
@@ -283,10 +294,11 @@ pub const Backend = struct {
     /// The next Tern key from the InputRing, or null when it is empty: a key
     /// press or repeat as keyOf reads it (unless ring_keys is off: under Kaj
     /// keys come through the PTY), a scroll as one C-e (down) or C-y (up) per
-    /// whole line. Releases, pointer motion and buttons, focus and resize are
-    /// drained and give no key.
+    /// whole line. Releases, focus and resize are drained and give no key; nor
+    /// do the pointer's selecting and the copy key, which takePointer tells of.
     pub fn nextKey(self: *Backend) ?keys.Key {
         while (true) {
+            if (self.scroll_lines != 0) self.sel = .{};
             if (self.scroll_lines > 0) {
                 self.scroll_lines -= 1;
                 return keys.ctrlKey('e');
@@ -297,16 +309,53 @@ pub const Backend = struct {
             }
             const ev = self.pollInput() orelse return null;
             switch (ev.kind) {
-                @intFromEnum(proto.InputKind.key) => if (self.ring_keys) {
+                @intFromEnum(proto.InputKind.key) => if (ev.keysym == keysym_copy) {
+                    if (ev.state != 0) self.pointer = .copy;
+                } else if (self.ring_keys) {
                     if (keyOf(ev)) |k| return k;
                 },
                 @intFromEnum(proto.InputKind.pointer_scroll) => {
                     // A flung touchpad must not queue minutes of scrolling.
                     self.scroll_lines = std.math.clamp(self.applyScrollDelta(ev.dy_px), -scroll_lines_max, scroll_lines_max);
                 },
+                @intFromEnum(proto.InputKind.pointer_button) => self.point(ev, if (ev.state == 0) .release else .press),
+                @intFromEnum(proto.InputKind.pointer_motion) => self.point(ev, .drag),
                 else => {},
             }
         }
+    }
+
+    /// A step of the selecting Kaj forwards: the left button (its click count
+    /// in keycode), and motion while it is held, in the surface's pixels.
+    fn point(self: *Backend, ev: proto.InputEvent, step: enum { press, drag, release }) void {
+        if (step == .release) self.sel.held = false;
+        if (step == .release or (step == .drag and !self.sel.held)) return;
+        const t = self.shown() orelse return;
+        const p = t.at(ev.x_px, ev.y_px);
+        if (step == .press) self.sel.press(t, p, ev.keycode) else self.sel.drag(t, p);
+        if (self.pointer == null) self.pointer = .selected;
+    }
+
+    /// The last frame published, by cell; null before the first.
+    fn shown(self: *Backend) ?*const select.Screen {
+        const s = self.slab orelse return null;
+        screen.read(&s.slots[s.hdr.published_slot]);
+        return if (screen.rows == 0 or screen.cols == 0) null else &screen;
+    }
+
+    /// Whether the pointer selected something, so a frame is due, or the copy
+    /// key came, since the last call.
+    pub fn takePointer(self: *Backend) ?Pointer {
+        defer self.pointer = null;
+        return self.pointer;
+    }
+
+    /// The selected text into OUT, or null when nothing is selected.
+    pub fn selectedText(self: *Backend, out: []u8) ?[]const u8 {
+        const r = self.sel.range() orelse return null;
+        const t = self.shown() orelse return null;
+        const s = t.text(r, out);
+        return if (s.len == 0) null else s;
     }
 
     /// Translate rows [row_offset .. row_offset + rows) of Tern's 128-bit Cell
@@ -326,6 +375,8 @@ pub const Backend = struct {
         views: []const doc_sgtg2.View,
     ) void {
         if (!self.active or self.slab == null) return;
+        if (!std.meta.eql(self.shape, .{ rows, cols })) self.sel = .{};
+        self.shape = .{ rows, cols };
         const sig = self.frameSig(grid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, views);
         // Invalidated (prev_valid false) still publishes: the host is owed a full frame.
         if (prev_valid.* and self.last_sig == sig) return;
@@ -334,6 +385,10 @@ pub const Backend = struct {
         // Prose headings come from cells, so not where a doc draws.
         translateGridSliceToSlot(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.prose_mode and views.len == 0, self.glass);
         if (views.len > 0) doc_sgtg2.paint(slot, views, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.glass);
+        if (self.sel.range()) |r| select.paint(slot, r);
+        // Rows a selection left or took have cells the grid did not change.
+        if (self.sel.on or self.painted_sel) slot.meta.markAllRowsDirty();
+        self.painted_sel = self.sel.on;
         _ = self.writer.commitFrame();
         if (self.wake_fd >= 0) proto.signalWake(self.wake_fd);
     }
@@ -359,6 +414,7 @@ pub const Backend = struct {
         for (grid[r0..r1]) |*row| h.update(std.mem.sliceAsBytes(row[0..c1]));
         const scalars = .{ row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, @as(u32, @bitCast(self.scroll_y_px)), self.prose_mode, self.glass };
         inline for (scalars) |v| h.update(std.mem.asBytes(&v));
+        if (self.sel.range()) |r| h.update(std.mem.asBytes(&r));
         doc_sgtg2.hashViews(&h, views);
         return h.final();
     }
@@ -383,6 +439,11 @@ pub var global: Backend = .{};
 pub var pair: Backend = .{ .probed = true, .sid_hi = 0x54455250_00000000 };
 
 const scroll_lines_max: i32 = 200;
+
+/// XF86Copy: the key Kaj sends for its copy shortcut, whichever keys that is.
+const keysym_copy: u32 = 0x1008FF57;
+
+var screen: select.Screen = .{};
 
 /// A key InputEvent as the Tern key a terminal would have sent for it:
 /// text from utf8 (else the keysym, which the host has already shifted),

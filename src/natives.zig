@@ -98,6 +98,22 @@ var loop_wait: u8 = 0;
 /// How often read-key looks at the SGTG v2 InputRing while it waits.
 const ring_poll_ms: i64 = 16;
 
+/// The next key from the SGTG v2 InputRings; nil when the pointer only
+/// selected text there, so the loop draws it; null when they are empty.
+/// The copy key is Kaj's to notice and ours to answer: the text is here.
+fn ringKey() ?Value {
+    if (sgtg2_backend.global.nextKey()) |k| return fixV(term.fromSurface(k));
+    if (sgtg2_backend.pair.nextKey()) |k| return fixV(term.fromSurfaceOf(1, k));
+    var drew = false;
+    for ([_]*sgtg2_backend.Backend{ &sgtg2_backend.global, &sgtg2_backend.pair }) |b| {
+        const did = b.takePointer() orelse continue;
+        drew = true;
+        if (did == .copy) if (b.selectedText(&copy_buf)) |s| engine.clipboardCopy(.char, s);
+    }
+    return if (drew) .nil else null;
+}
+var copy_buf: [65536]u8 = undefined;
+
 /// (read-key ms): the next key, or nil after ms (negative: wait) or a
 /// wake!. Waits by parking this fiber on stdin, so other fibers (LSP,
 /// processes) run.
@@ -106,8 +122,7 @@ fn readKey(args: []Value) E!Value {
     const ms = try int(args[0], "read-key");
     if (term.resized.swap(false, .acq_rel)) return fixV(keys.resize);
     if (!term.pending()) {
-        if (sgtg2_backend.global.nextKey()) |k| return fixV(term.fromSurface(k));
-        if (sgtg2_backend.pair.nextKey()) |k| return fixV(term.fromSurfaceOf(1, k));
+        if (ringKey()) |k| return k;
         // An SGTG v2 surface's InputRing (scroll; keys too on a standalone
         // segel surface, under Kaj the PTY carries them: T602) has no
         // descriptor to wait on: wait on stdin (the pane's PTY) in slices of
@@ -120,8 +135,7 @@ fn readKey(args: []Value) E!Value {
             const w = try api.fiber.park(@intFromPtr(&loop_wait), std.posix.STDIN_FILENO, std.posix.POLL.IN, slice);
             if (term.resized.swap(false, .acq_rel)) return fixV(keys.resize);
             if (native and w == .timeout) {
-                if (sgtg2_backend.global.nextKey()) |k| return fixV(term.fromSurface(k));
-                if (sgtg2_backend.pair.nextKey()) |k| return fixV(term.fromSurfaceOf(1, k));
+                if (ringKey()) |k| return k;
                 if (left >= 0 and left <= ring_poll_ms) return .nil;
                 continue;
             }
@@ -136,6 +150,9 @@ fn readKey(args: []Value) E!Value {
     }
     const k = term.next();
     if (k == keys.none) return .nil;
+    // Typing lets a selection go, as in a terminal.
+    sgtg2_backend.global.sel = .{};
+    sgtg2_backend.pair.sel = .{};
     return fixV(k);
 }
 

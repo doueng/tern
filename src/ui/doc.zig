@@ -284,7 +284,7 @@ pub const Doc = struct {
 
 // Text measure.
 
-fn decode(s: []const u8, i: usize) struct { cp: u21, n: usize } {
+pub fn decode(s: []const u8, i: usize) struct { cp: u21, n: usize } {
     const n = std.unicode.utf8ByteSequenceLength(s[i]) catch return .{ .cp = '?', .n = 1 };
     if (i + n > s.len) return .{ .cp = '?', .n = 1 };
     const cp = std.unicode.utf8Decode(s[i .. i + n]) catch return .{ .cp = '?', .n = 1 };

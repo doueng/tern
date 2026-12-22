@@ -15,6 +15,7 @@ test {
     _ = @import("syntax/lex.zig");
     _ = @import("ui/draw.zig");
     _ = @import("ui/sgtg2.zig");
+    _ = @import("ui/select_test.zig");
     _ = @import("ui/doc.zig");
     _ = @import("syntax/org.zig");
     _ = @import("core/fold.zig");

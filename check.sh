@@ -31,6 +31,8 @@
 #   TERN_ORG_FILES=a.org:b.org   your Org files for the round-trip test
 #   TERN_ORG_ALIGNED=cv.org      files whose tables Emacs aligned
 #   QUINT_SRC=DIR                quint.checks' source: runs specs/quint
+#   KAJ_BIN=FILE                 a kaj that forwards the pointer to native panes;
+#                                one without this fails the Inbox selection gate
 #   PARINFER_BB=FILE             parinfer.bb: checks Lisp files are stable
 # A gate whose tool is not named says SKIPPED instead of failing.
 # Zig 0.17.1: ZIG=path, else through guix shell with snabb's zig.scm when
@@ -260,6 +262,11 @@ if [ $status = 2 ]; then echo 'skip: no kajdrive (KAJDRIVE)'; elif [ $status != 
 echo '== pair (T415): the bottom windows in a Kaj pair pane of their own: rows, keys from either pane, C-j and C-k move Kaj focus, closing the pane'
 status=0; snabb test/pair_e2e.clj rel/tern || status=$?
 if [ $status = 2 ]; then echo 'skip: no kajdrive (KAJDRIVE)'; elif [ $status != 0 ]; then exit $status; fi
+
+echo '== pointer selection in the varv Inbox (T763): a drag, a double- and a triple-click select and copy in both native panes (headless segel)'
+if [ -z "${KAJ_BIN:-}" ]; then echo 'SKIPPED: no KAJ_BIN'
+elif ! command -v "${SEGEL:-segel}" >/dev/null || ! command -v wl-copy >/dev/null; then echo 'SKIPPED: needs segel and wl-clipboard on PATH'
+else test/varv/inbox_select_e2e.sh; fi
 
 echo '== file tree planner (properties: apply then re-read is the edited buffer, no text lost, undo restores)'
 snabb -cp src/clj test/tree/plan_test.clj 300
