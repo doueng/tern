@@ -220,6 +220,7 @@
                    (expires? before) 250
                    :else 1000)
         k (tern.core/read-key wait)]
+    (when k (reload/key-seen!))
     (if k
       (if (pair/attached?)
         (do (pair/before-key!)

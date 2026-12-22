@@ -292,10 +292,16 @@
        (wait-for #(str/includes? (slurp (reg b)) "refused") 3 [b])
        (check "the Tern in Insert mode refuses and says so"
               (and (str/includes? (slurp (reg b)) "busy") (str/includes? (msg b) "restart: busy")) b)
+       (wait-for (constantly false) 4 [b])
+       (check "it stays as long as it is in Insert mode" (str/includes? (slurp (reg b)) "refused") b)
        (send! b "\u001b")
-       (send! b " qr")
-       (let [ok (wait-for #(str/includes? (msg b) "restarted on the new build") 8 [b])]
-         (check "SPC q r restarts it, keeping b.txt" (and ok (str/includes? (status b) "b.txt")) b))
+       (let [ok (wait-for #(str/includes? (msg b) "restarted on the new build") 12 [b])]
+         (check "back in Normal mode it restarts by itself, keeping b.txt" (and ok (str/includes? (status b) "b.txt")) b))
+       (let [started #(some->> (try (slurp (reg b)) (catch Exception _ nil)) (re-find #":started (\d+)") second)
+             t0 (started)]
+         (send! b " qr")
+         (let [ok (wait-for #(let [t (started)] (and t (not= t t0) (str/includes? (status b) "b.txt"))) 8 [b])]
+           (check "SPC q r restarts it too, keeping b.txt" (and t0 ok) b)))
        (let [argv0 (first (str/split (slurp (str "/proc/" (pid b) "/cmdline")) #"\u0000"))]
          (check "run as varv, it restarts as Tern, still named varv"
                 (and (= (str (fs/real-path (str "/proc/" (pid b) "/exe"))) (str (fs/real-path (path bin "tern"))))

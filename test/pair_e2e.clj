@@ -67,6 +67,18 @@
           (wait "normal mode again" #(not (str/includes? (str (screen top) (screen bottom)) "INSERT")))
           (send top ":w\r")
           (wait "keys from the top pane edit b.txt" #(= "ybeta 1\nbeta 2\n" (slurp (str d "/b.txt"))))
+          ;; Insert is the buffer's: a box left open for typing in one pane
+          ;; must not swallow the other's keys, and typing goes on where it was.
+          (send top "iQ")
+          (wait "insert mode from the top pane" #(str/includes? (str (screen top) (screen bottom)) "INSERT"))
+          (send bottom "x:w\r")
+          (wait "the bottom pane's keys are Normal mode's while the top one is left in Insert"
+                #(= "alpha 1\nalpha 2\n" (slurp (str d "/a.txt"))))
+          (send top "Z")
+          (send top "\u001b")
+          (send top ":w\r")
+          (wait "back in the top pane, typing goes on in Insert at its cursor"
+                #(= "QZybeta 1\nbeta 2\n" (slurp (str d "/b.txt"))))
           (kd/ctl k "pair.close" bottom)
           (wait "closing the bottom pane leaves one pane" #(= 0 (:pair_id (tab))))
           (wait "Tern draws every window in its own pane again" #(let [t (screen top)] (and (str/includes? t "beta 1") (str/includes? t "alpha 1"))))

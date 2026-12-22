@@ -209,11 +209,11 @@
   (let [p (or (System/getenv "TERN_KEYLEADER") (str (System/getenv "HOME") "/.local/bin/keyleader"))]
     (when (and (seq p) (.exists (java.io.File. ^String p))) p)))
 
-(defn navigate [dir]
-  (let [before (tern.core/window)
-        cmd ({"left" "h" "down" "j" "up" "k" "right" "l"} dir)
-        n-before (count (tern.core/buffers))
-        m (tern.core/mode)]
+(defn switch-window!
+  "Runs GO, which moves the focus to another window: the buffer left keeps
+  its Insert or Replace, and the one arrived at gets back its own."
+  [go]
+  (let [m (tern.core/mode)]
     (prune-left-in-insert!)
     ;; <C-w> in Insert/Replace edits the buffer: leave it first.
     ;; Leaving a buffer in Normal/Visual clears any stale saved Insert/Replace state.
@@ -221,8 +221,14 @@
       (do (swap! left-in-insert assoc (:handle (t/buffer)) {:cursor (tern.core/cursor) :mode m})
           (tern.core/feed-keys "<Esc>"))
       (swap! left-in-insert dissoc (:handle (t/buffer))))
-    (tern.core/feed-keys (str "<C-w>" cmd))
-    (resume-insert!)
+    (go)
+    (resume-insert!)))
+
+(defn navigate [dir]
+  (let [before (tern.core/window)
+        cmd ({"left" "h" "down" "j" "up" "k" "right" "l"} dir)
+        n-before (count (tern.core/buffers))]
+    (switch-window! #(tern.core/feed-keys (str "<C-w>" cmd)))
     (when (= before (tern.core/window))
       (when-let [kl (keyleader)]
         (future (try (t/sh "/" kl "nav" dir "from Tern edge") (catch Throwable _ nil)))))

@@ -209,14 +209,16 @@
 
 (defn before-key!
   "A key came from terminal :key-from: when Tern's focus is in the other
-  pane, the person moved to this one, so a window here takes the focus."
+  pane, the person moved to this one, so a window here takes the focus, as
+  C-j and C-k move it: a box left in Insert there does not leave this
+  window's keys dead."
   []
   (when (attached?)
     (when-let [{:keys [screen key-from split]} (info)]
       (swap! state assoc :focused key-from)
       (when (not= screen key-from)
         (when-let [w (first-window-on key-from split)]
-          (tern.core/select-window! (:index w)))))))
+          ((requiring-resolve 'tern.default/switch-window!) #(tern.core/select-window! (:index w))))))))
 
 (defn after-key!
   "After a command: when it moved Tern's focus into the other pane, Rex

@@ -148,6 +148,16 @@
 (defonce restart-status (atom nil))
 (defonce handled (atom nil))
 
+(defonce due
+  ;; True when a refresh found this Tern busy: it restarts once it is idle.
+  (atom false))
+
+(defonce last-key (atom 0))
+
+(def quiet-ms "How long without a key before a due restart." 2000)
+
+(defn key-seen! [] (reset! last-key (System/currentTimeMillis)))
+
 (defn- write-atomic! [path s]
   (let [tmp (java.io.File. (str path ".tmp"))]
     (spit tmp s)
@@ -275,20 +285,32 @@
   (when (= op :refresh)
     (when-let [b (new-build)]
       (or (restart! :auto? true :pending? pending?)
-          (t/message (str "restart: " (:refused @restart-status) "; SPC q r restarts on the new build")))))
+          (do (reset! due true)
+              (swap! restart-status assoc :due true)
+              (t/message (str "restart: " (:refused @restart-status) "; it restarts on the new build once idle, SPC q r does now"))))))
   (register!))
+
+(defn- check-due!
+  "The restart a refresh asked for while this Tern was busy, now that it is
+  idle and no key came for quiet-ms."
+  [pending?]
+  (when (and @due (>= (- (System/currentTimeMillis) @last-key) quiet-ms) (not (refusal true pending?)))
+    (reset! due false)
+    (when (new-build) (restart! :auto? true :pending? pending?))))
 
 (defonce request-mtime (atom nil))
 
 (defn check-requests!
-  "A new request.edn from another Tern or a script: act on it once."
+  "A new request.edn from another Tern or a script: act on it once. A
+  restart it asked for in vain is tried again when this Tern is idle."
   [pending?]
   (let [m (mtime (request-file))]
     (when (not= m @request-mtime)
       (reset! request-mtime m)
       (let [r (read-request)]
         (when (and (:id r) (not= (:id r) @handled))
-          (handle-request! r pending?))))))
+          (handle-request! r pending?)))))
+  (check-due! pending?))
 
 (defn start!
   "At start: who this Tern is, registered; requests made before it
