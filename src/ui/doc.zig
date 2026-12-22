@@ -629,7 +629,7 @@ const Lay = struct {
                 var pw: u16 = 0;
                 if (s1.len > 0) {
                     const glyph = statusGlyph(b.tone);
-                    pw = @min(cols(s1) + 2, (x1 -| tx) / 3) + 2;
+                    pw = @min(cols(s1) +| 2, (x1 -| tx) / 3) + 2;
                     const pc = statusColor(b.tone);
                     l.box(.pill, y, 1, x1 - pw, pw, pc);
                     l.put(y, x1 - pw + 1, glyph, .bold, pc, bi, .meta);
@@ -683,7 +683,7 @@ const Lay = struct {
                     p = l.para(hy + 1, s1, x0, x1, x0, x1, .bold, col_title, bi);
                     p.rows += 1;
                 } else {
-                    p = l.para(hy, s1, tx, x1, x0, x1, .bold, col_title, bi);
+                    p = l.para(hy, s1, tx, x1, tx, x1, .bold, col_title, bi);
                 }
                 rows_n = 1 + p.rows;
                 for (1..rows_n) |k| l.mark(y + @as(i32, @intCast(k)), bi, true);
@@ -1134,7 +1134,7 @@ test "property: doc layout keeps every glyph inside the window, cards apart, wra
     defer d.deinit(t.allocator);
     const out = try t.allocator.create(Out);
     defer t.allocator.destroy(out);
-    var reach = struct { wrapped_progress: usize = 0, nested: usize = 0, scrolled: usize = 0, cut_words: usize = 0, code_runs: usize = 0, phone: usize = 0, wide: usize = 0 }{};
+    var reach = struct { wrapped_progress: usize = 0, wrapped_card: usize = 0, nested: usize = 0, scrolled: usize = 0, cut_words: usize = 0, code_runs: usize = 0, phone: usize = 0, wide: usize = 0 }{};
     const trials = test_seed.scale(1500);
     for (0..trials) |trial| {
         errdefer test_seed.reportCase(seed, trial, "a layout broke its promise");
@@ -1183,10 +1183,10 @@ test "property: doc layout keeps every glyph inside the window, cards apart, wra
                 try t.expect(apart);
             }
         }
-        // A wrapped value, progress text, option or paragraph hangs every row under one column.
+        // A wrapped title, question, value, progress text, option or paragraph hangs every row under one column.
         for (d.blocks.items, 0..) |b, bi| {
             switch (b.kind) {
-                .progress, .kv, .option, .prose => {},
+                .heading, .section, .legend, .card, .progress, .kv, .option, .prose => {},
                 else => continue,
             }
             var col: ?u16 = null;
@@ -1197,6 +1197,7 @@ test "property: doc layout keeps every glyph inside the window, cards apart, wra
                 if (col) |c| try t.expectEqual(c, x.col) else col = x.col;
             }
             if (b.kind == .progress and rows_seen > 1) reach.wrapped_progress += 1;
+            if (b.kind == .card and rows_seen > 1) reach.wrapped_card += 1;
         }
         // The cursor's block is drawn.
         var cb: ?usize = null;
@@ -1247,7 +1248,7 @@ test "property: doc layout keeps every glyph inside the window, cards apart, wra
         }
     }
     // Reach: what the promise is about happened, often.
-    try t.expect(reach.wrapped_progress > 50);
+    try t.expect(reach.wrapped_progress > 50 and reach.wrapped_card > 50);
     try t.expect(reach.nested > 50);
     try t.expect(reach.scrolled > 100);
     try t.expect(reach.cut_words > 100);
