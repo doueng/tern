@@ -194,12 +194,12 @@ TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/design_faces_test.c
 
 echo '== varv popup (Cmd+I: RET breaks a line in insert and sends in normal, C-n sends, ESC keeps the draft, C-c C-k discards, a refusal keeps the text)'
 cfg=$(mktemp -d)
-XDG_STATE_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/popup_test.clj")'
+XDG_RUNTIME_DIR=$cfg XDG_STATE_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/popup_test.clj")'
 rm -rf "$cfg"
 
 echo '== varv nav+popup properties (seeded state machines for left-in-insert and popup drafts)'
 cfg=$(mktemp -d)
-XDG_STATE_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/nav_popup_property_test.clj")'
+XDG_RUNTIME_DIR=$cfg XDG_STATE_HOME=$cfg TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/nav_popup_property_test.clj")'
 rm -rf "$cfg"
 
 echo '== notifications (SPC n lists segel'\''s newest first; RET opens a varv thread, d dismisses, c clears; which-key names it)'
@@ -236,6 +236,8 @@ echo '== clipboard (y and d copy, p reads it, a bracketed paste (Cmd+V) is p; a 
 snabb test/screen.clj clipboard rel/tern
 echo '== popup wrap (Cmd+I: glass like the Inbox, keeping its cursor; a long message wraps within the window, again on resize, j by visual row, and sends unchanged)'
 snabb test/screen.clj popup rel/tern
+echo '== varv popup typing with a hung disk'
+snabb test/screen.clj popup-stall rel/tern
 echo '== glass (T426: :setlocal nostatus noeob glass takes the mode line and ~ away and writes plain cells with the terminal'\''s background; varv'\''s Inbox panes use them)'
 snabb test/screen.clj glass rel/tern
 snabb test/screen.clj varv-glass rel/tern

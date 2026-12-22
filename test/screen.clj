@@ -7,6 +7,7 @@
 ;; Each check prints what it saw and exits 1 on a failure.
 (ns screen
   (:require [babashka.fs :as fs]
+            [babashka.process :as p]
             [clojure.string :as str]
             [snabb.pty :as pty]))
 
@@ -379,6 +380,37 @@
   (vec (remove str/blank? (str/split (str/join " " (map #(str/join " " (remove str/blank? (str/split % #"\s+"))) rows)) #"\s+"))))
 
 (declare tildes)
+
+(defn popup-stall-check
+  "The popup answers keys while its draft's disk hangs: the .tmp file
+  its save writes on disk is a FIFO nobody reads, so opening it never
+  returns. Killed with the disk still hung, it leaves its text to the next."
+  [tern]
+  (let [d (tmpdir "tern-popup-stall.")
+        [cfg home state src] (map #(path d %) ["cfg" "home" "state" "varv-src"])
+        fifo (path state "varv" "popup-draft.md.tmp")
+        env {"HOME" home "TERN_LEADER" "/dev/null" "XDG_RUNTIME_DIR" d "XDG_CONFIG_HOME" cfg
+             "XDG_STATE_HOME" state "TERN_VARV" "popup" "TERN_VARV_SRC" src}
+        start #(doto (screen [(abs tern)] 40 16 env d) (pump 0.15 5))
+        shows? (fn [scr s] (wait-for #(str/includes? (text scr 0) s) 5.0 [scr]))]
+    (doseq [x [(path cfg "tern") home (path state "varv") src]] (fs/create-dirs x))
+    (spit (path cfg "tern" "init.clj") "(ns user.config (:require [tern.api :as t]))\n(t/reload-on-save! false)\n(t/modules! :varv)\n")
+    (p/check (p/sh "mkfifo" fifo))
+    (try
+      (let [scr (start)]
+        (try
+          ;; Each word waits out the 300 ms draft timer, so a save falls between them.
+          (doseq [[word so-far] [["one " "one"] ["two " "one two"] ["three" "one two three"]]]
+            (send! scr word)
+            (check (str "popup: with its disk hung, " (pr-str word) " shows") (shows? scr so-far) scr)
+            (pump scr 0.7 0.7))
+          (finally (close! scr))))
+      (fs/delete fifo)
+      (let [scr (start)]
+        (try
+          (check "popup: the next one opens with the killed one's text" (shows? scr "one two three") scr)
+          (finally (close! scr))))
+      (finally (fs/delete-tree d)))))
 
 (defn popup-check
   "Cmd+I's popup (TERN_VARV=popup): a message longer than the window wraps
@@ -811,7 +843,7 @@
 
 (when (= *file* (System/getProperty "babashka.file"))
   (let [[what tern] *command-line-args*]
-    ((get {"wrap" wrap-org-check "reload" reload-check "clipboard" clipboard-check "popup" popup-check
+    ((get {"wrap" wrap-org-check "reload" reload-check "clipboard" clipboard-check "popup" popup-check "popup-stall" popup-stall-check
            "glass" glass-check "varv-glass" varv-glass-check "varv-pages" varv-pages-check "latin1" latin1-check "anchor" anchor-check
            "messages" messages-check "shebang" shebang-check "filecolor" filecolor-check} what) tern)
     (System/exit (if (seq @fails) 1 0))))

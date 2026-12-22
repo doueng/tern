@@ -1420,7 +1420,8 @@
 ;;; TERN_VARV=popup, a box to write to the Router and nothing else. C-n, or
 ;;; RET in Normal state, sends it as [popup] and closes; ESC in Normal state
 ;;; or C-c C-c closes and keeps the draft for next time; C-c C-k discards.
-;;; The draft is saved as you type, so a window closed by accident keeps it.
+;;; The draft is saved as you type, so a window closed by accident keeps it:
+;;; in memory (popup-live-file) while the popup is open, on disk once it closes.
 ;;; With TERN_VARV_POPUP_IMAGE, a screenshot's path (Cmd+Shift+I, T353), the
 ;;; picture shows above the box and goes with what you send, which may then
 ;;; be empty; closing without sending deletes it.
@@ -1429,6 +1430,16 @@
 
 (defn popup-draft-file []
   (str (app-dir (or (not-empty (System/getenv "XDG_STATE_HOME")) (str (System/getenv "HOME") "/.local/state"))) "/popup-draft.md"))
+
+(defn popup-live-file
+  "The draft while the popup is open, in the runtime directory's tmpfs: a
+  write to a busy disk can wait for seconds, and it would hold up typing
+  (a future is a fiber on the same thread, so it would too). Newer
+  than popup-draft-file while it exists. Named after that file, so another
+  state directory has its own. Nil without XDG_RUNTIME_DIR."
+  []
+  (when-let [run (not-empty (System/getenv "XDG_RUNTIME_DIR"))]
+    (str run "/tern/popup-draft-" (Integer/toHexString (.hashCode (popup-draft-file))) ".md")))
 
 (defonce popup (atom nil)) ; {:saved text :sending bool :done bool :image path :sent bool}, while this Tern is the popup
 
@@ -1492,19 +1503,33 @@
       (in-window (window-of popup-buf) #(tern.core/text 0 (tern.core/buf-len))))
     ""))
 
+(defn- write-draft! [path text]
+  (let [f (java.io.File. path) tmp (java.io.File. (str path ".tmp"))]
+    (.mkdirs (.getParentFile f))
+    (spit tmp text)
+    (.renameTo tmp f)))
+
+(defn- keep-draft!
+  "TEXT is the draft on disk, a blank one none; the live file goes after."
+  [text]
+  (when (not= text (:kept @popup))
+    (if (str/blank? text)
+      (.delete (java.io.File. (popup-draft-file)))
+      (write-draft! (popup-draft-file) text))
+    (swap! popup assoc :kept text))
+  (some-> (popup-live-file) java.io.File. .delete)
+  (swap! popup assoc :saved text))
+
 (defn- save-draft!
-  "Keep TEXT, else what the box holds, as the draft; a blank one removes it."
-  ([] (when (and (handle-of popup-buf) (not (:done @popup))) (save-draft! (popup-text))))
-  ([text]
-   (when (not= text (:saved @popup))
-     (let [f (java.io.File. (popup-draft-file))]
-       (if (str/blank? text)
-         (.delete f)
-         (let [tmp (java.io.File. (str f ".tmp"))]
-           (.mkdirs (.getParentFile f))
-           (spit tmp text)
-           (.renameTo tmp f)))
-       (swap! popup assoc :saved text)))))
+  "Keep what the box holds as the draft while the popup is open."
+  []
+  (when (and (handle-of popup-buf) (not (:done @popup)))
+    (let [text (popup-text)]
+      (when (not= text (:saved @popup))
+        (if-let [live (popup-live-file)]
+          (do (write-draft! live text)
+              (swap! popup assoc :saved text))
+          (keep-draft! text))))))
 
 (defn- notify!
   "A desktop notification, which Dusk shows; it outlives this Tern. Only a
@@ -1520,7 +1545,8 @@
   draft, and the :quit hook must not save it again. A screenshot not sent is
   deleted either way."
   [keep]
-  (if keep (save-draft!) (do (save-draft! "") (swap! popup assoc :done true)))
+  (keep-draft! (if keep (popup-text) ""))
+  (swap! popup assoc :done true)
   (drop-shot!)
   (t/ex! "qa!"))
 
@@ -1538,7 +1564,7 @@
       (:sending @popup) (t/message "sending...")
       (and (str/blank? text) (not image)) (t/message "write something first")
       :else
-      (do (save-draft! raw)
+      (do (save-draft!)
           (swap! popup assoc :sending true)
           (t/message "sending...")
           (async! #(if image (say! text :router :popup [image]) (say! text :router :popup))
@@ -1570,11 +1596,14 @@
 (defn open-popup!
   "The popup: the box as the whole window, holding the last draft, in Insert."
   []
-  (reset! popup {:saved nil})
-  (let [f (java.io.File. (popup-draft-file))
-        draft (if (.exists f) (slurp f) "")
+  (let [text-of (fn [path] (when (and path (.exists (java.io.File. path))) (slurp path)))
+        kept (or (text-of (popup-draft-file)) "")
+        live (text-of (popup-live-file))
+        draft (or live kept)
         image (popup-image)]
-    (swap! popup assoc :saved draft :image image)
+    (reset! popup {:saved draft :kept kept :image image})
+    ;; Left by a popup that did not get to close.
+    (when live (keep-draft! draft))
     (t/ex! "only")
     (when image
       (show-shot! image)
@@ -1593,7 +1622,9 @@
                  ["C-c C-c" popup-close!] ["C-c C-k" popup-discard!]]]
     (t/bind! [:buffer popup-buf] k f))
   (t/every! ::popup-draft 300 save-draft!)
-  (t/add-hook! :quit ::popup-draft #(do (t/cancel! ::popup-shot) (save-draft!) (drop-shot!)))
+  (t/add-hook! :quit ::popup-draft #(do (t/cancel! ::popup-shot)
+                                      (when (and (handle-of popup-buf) (not (:done @popup))) (keep-draft! (popup-text)))
+                                      (drop-shot!)))
   ;; varv's code loads now, not on the first send.
   (future (try (load-varv!) (catch Throwable _ nil)))
   (t/message (if (:image @popup)

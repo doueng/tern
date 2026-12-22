@@ -13,6 +13,8 @@
 ;;      - accepted send with no concurrent edit sends exact text, closes, and deletes draft
 ;;      - refused send keeps popup open, buffer intact, and draft saved
 ;;      - edits made while a send is in flight keep popup open and preserve the edited draft
+;;      - saving while the popup is open leaves the disk alone, and a popup killed
+;;        then leaves its text to the next one, which puts it on disk
 ;;
 ;;   XDG_STATE_HOME=$(mktemp -d) TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/nav_popup_property_test.clj")'
 (require '[clojure.string :as str]
@@ -200,7 +202,9 @@
 (defn run-popup-property! []
   (let [r (java.util.Random. (long popup-seed))
         draft-file (java.io.File. (varv/popup-draft-file))
-        draft-text #(when (.exists draft-file) (slurp draft-file))
+        live-file (java.io.File. (varv/popup-live-file))
+        disk-text #(when (.exists draft-file) (slurp draft-file))
+        draft-text #(if (.exists live-file) (slurp live-file) (disk-text))
         ex0 t/ex!
         quits (atom 0)
         sent (atom [])
@@ -235,7 +239,7 @@
             (let [word (nth ["hi" "ok" "msg" "abc" "" "  "] (rand-int-n r 6))]
               (doseq [ch word] (press (if (= ch \space) "SPC" (str ch))))
               (let [full-text (buf-text)
-                    action (rand-int-n r 5)
+                    action (rand-int-n r 6)
                     q0 @quits
                     s0 (count @sent)]
                 (case action
@@ -245,7 +249,8 @@
                         (reset! model-draft (when-not (str/blank? full-text) full-text))
                         (check (str "popup-esc-closes-" trial) (= (inc q0) @quits) [q0 @quits])
                         (check (str "popup-esc-no-send-" trial) (= s0 (count @sent)))
-                        (check (str "popup-esc-draft-" trial) (= @model-draft (draft-text)) [@model-draft (draft-text)]))
+                        (check (str "popup-esc-draft-on-disk-" trial) (= @model-draft (disk-text)) [@model-draft (disk-text)])
+                        (check (str "popup-esc-live-gone-" trial) (not (.exists live-file))))
                   ;; 1: C-c C-k -> close & discard draft (nothing sent)
                   1 (do (hit! popup-counts :cancel)
                         (press "C-c C-k")
@@ -292,6 +297,12 @@
                         (check (str "popup-refuse-no-send-" trial) (= s0 (count @sent)))
                         (check (str "popup-refuse-keeps-text-" trial) (= full-text (buf-text)) [full-text (buf-text)])
                         (check (str "popup-refuse-keeps-draft-" trial) (= full-text (draft-text)) [full-text (draft-text)])))
+                  ;; 5: The draft timer runs, then the window is killed: no :quit.
+                  5 (let [disk (disk-text)]
+                      (hit! popup-counts (if (= full-text (or @model-draft "")) :killed-unchanged :killed))
+                      ((get-in @t/timers [::varv/popup-draft :f]))
+                      (check (str "popup-killed-disk-untouched-" trial) (= disk (disk-text)) [disk (disk-text)])
+                      (reset! model-draft full-text))
                   ;; 4: Concurrent edit during in-flight send -> stays open, keeps edited text & draft
                   4 (if (str/blank? full-text)
                       (do (hit! popup-counts :send-blank)
@@ -329,7 +340,7 @@
 ;; Verify reach minimums across every state-machine branch.
 (doseq [k [:enter-insert :enter-replace :leave-mode :nav-edge :nav-restore-insert :nav-restore-replace :nav-normal :non-nav :pruned-closed :replace-keymap-nav]]
   (check (str "nav-reach-" (name k)) (pos? (get @nav-counts k 0)) [@nav-counts]))
-(doseq [k [:esc :cancel :send-ok :send-blank :send-refuse :send-inflight]]
+(doseq [k [:esc :cancel :send-ok :send-blank :send-refuse :send-inflight :killed]]
   (check (str "popup-reach-" (name k)) (pos? (get @popup-counts k 0)) [@popup-counts]))
 
 (if (seq @fails)

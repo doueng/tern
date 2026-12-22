@@ -16,7 +16,15 @@
 (defn press [s] (doseq [k (t/parse-keys s)] (tern.main/handle-key k)))
 (defn text [] (tern.core/text 0 (tern.core/buf-len)))
 (def draft (java.io.File. (varv/popup-draft-file)))
-(defn draft-text [] (when (.exists draft) (slurp draft)))
+(def live-draft (java.io.File. (varv/popup-live-file)))
+(defn kept-text
+  "The draft on disk once the popup closed; nil while the live one is left."
+  []
+  (when (and (.exists draft) (not (.exists live-draft))) (slurp draft)))
+(defn draft-text
+  "The draft the next popup opens with: the open popup's, else the one on disk."
+  []
+  (some #(when (.exists %) (slurp %)) [live-draft draft]))
 (def quits (atom 0))
 (def sent (atom []))
 (def refuse (atom false))
@@ -33,7 +41,7 @@
     (reset! t/inbox clojure.lang.PersistentQueue/EMPTY)
     (doseq [f q] (f))))
 
-(.delete draft)
+(run! #(.delete %) [live-draft draft])
 (with-redefs [t/ex! (fn [s] (if (= "qa!" s) (swap! quits inc) (ex0 s)))
               varv/say! (fn [text to origin]
                          (when @refuse (throw (ex-info "no-router" {:error :no-router})))
@@ -51,7 +59,7 @@
   (check "and does not close" (zero? @quits))
   (press "ESC")
   (check "ESC in normal closes" (= 1 @quits) @quits)
-  (check "and keeps the draft" (= "hi\nthere" (draft-text)) (draft-text))
+  (check "and keeps the draft on disk" (= "hi\nthere" (kept-text)) (kept-text))
   (check "nothing was sent" (empty? @sent) @sent)
 
   (varv/open-popup!)
@@ -110,7 +118,7 @@
 
 ;; With a screenshot (Cmd+Shift+I, T353): it shows above the box, goes with
 ;; the words, which may be none, and ESC deletes it without sending.
-(.delete draft)
+(run! #(.delete %) [live-draft draft])
 (def shots (atom []))
 (defn shot-file []
   (let [f (java.io.File/createTempFile "popup-shot" ".png")]
@@ -144,9 +152,9 @@
       (check "ESC closes the popup with a shot" (= (+ 2 quits0) @quits) @quits)
       (check "without sending" (= 1 (count @shots)) @shots)
       (check "and deletes the shot" (not (.exists (java.io.File. img2))))
-      (check "but keeps the words" (= "look" (draft-text)) (draft-text)))))
+      (check "but keeps the words on disk" (= "look" (kept-text)) (kept-text)))))
 
-(.delete draft)
+(run! #(.delete %) [live-draft draft])
 (if (seq @fails)
   (do (println "FAIL" (pr-str @fails)) (System/exit 1))
   (println "varv popup:" @passes "checks pass"))
