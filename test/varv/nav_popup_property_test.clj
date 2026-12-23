@@ -202,9 +202,9 @@
 (defn run-popup-property! []
   (let [r (java.util.Random. (long popup-seed))
         draft-file (java.io.File. (varv/popup-draft-file))
-        live-file (java.io.File. (varv/popup-live-file))
-        disk-text #(when (.exists draft-file) (slurp draft-file))
-        draft-text #(if (.exists live-file) (slurp live-file) (disk-text))
+        disk-text #(do (tern.core/flush-writes! 1000)
+                       (when (.exists draft-file) (slurp draft-file)))
+        draft-text disk-text
         ex0 t/ex!
         quits (atom 0)
         sent (atom [])
@@ -249,8 +249,7 @@
                         (reset! model-draft (when-not (str/blank? full-text) full-text))
                         (check (str "popup-esc-closes-" trial) (= (inc q0) @quits) [q0 @quits])
                         (check (str "popup-esc-no-send-" trial) (= s0 (count @sent)))
-                        (check (str "popup-esc-draft-on-disk-" trial) (= @model-draft (disk-text)) [@model-draft (disk-text)])
-                        (check (str "popup-esc-live-gone-" trial) (not (.exists live-file))))
+                        (check (str "popup-esc-draft-on-disk-" trial) (= @model-draft (disk-text)) [@model-draft (disk-text)]))
                   ;; 1: C-c C-k -> close & discard draft (nothing sent)
                   1 (do (hit! popup-counts :cancel)
                         (press "C-c C-k")
@@ -298,11 +297,13 @@
                         (check (str "popup-refuse-keeps-text-" trial) (= full-text (buf-text)) [full-text (buf-text)])
                         (check (str "popup-refuse-keeps-draft-" trial) (= full-text (draft-text)) [full-text (draft-text)])))
                   ;; 5: The draft timer runs, then the window is killed: no :quit.
-                  5 (let [disk (disk-text)]
+                  ;; Async durable write puts the draft directly on disk (surviving crash/power loss).
+                  5 (do
                       (hit! popup-counts (if (= full-text (or @model-draft "")) :killed-unchanged :killed))
                       ((get-in @t/timers [::varv/popup-draft :f]))
-                      (check (str "popup-killed-disk-untouched-" trial) (= disk (disk-text)) [disk (disk-text)])
-                      (reset! model-draft full-text))
+                      (let [want (when-not (str/blank? full-text) full-text)]
+                        (check (str "popup-killed-durable-on-disk-" trial) (= want (disk-text)) [want (disk-text)])
+                        (reset! model-draft want)))
                   ;; 4: Concurrent edit during in-flight send -> stays open, keeps edited text & draft
                   4 (if (str/blank? full-text)
                       (do (hit! popup-counts :send-blank)

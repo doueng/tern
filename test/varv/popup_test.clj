@@ -16,15 +16,12 @@
 (defn press [s] (doseq [k (t/parse-keys s)] (tern.main/handle-key k)))
 (defn text [] (tern.core/text 0 (tern.core/buf-len)))
 (def draft (java.io.File. (varv/popup-draft-file)))
-(def live-draft (java.io.File. (varv/popup-live-file)))
-(defn kept-text
-  "The draft on disk once the popup closed; nil while the live one is left."
-  []
-  (when (and (.exists draft) (not (.exists live-draft))) (slurp draft)))
 (defn draft-text
-  "The draft the next popup opens with: the open popup's, else the one on disk."
+  "The durable draft on disk, flushed."
   []
-  (some #(when (.exists %) (slurp %)) [live-draft draft]))
+  (tern.core/flush-writes! 1000)
+  (when (.exists draft) (slurp draft)))
+(def kept-text draft-text)
 (def quits (atom 0))
 (def sent (atom []))
 (def refuse (atom false))
@@ -41,7 +38,7 @@
     (reset! t/inbox clojure.lang.PersistentQueue/EMPTY)
     (doseq [f q] (f))))
 
-(run! #(.delete %) [live-draft draft])
+(.delete draft)
 (with-redefs [t/ex! (fn [s] (if (= "qa!" s) (swap! quits inc) (ex0 s)))
               varv/say! (fn [text to origin]
                          (when @refuse (throw (ex-info "no-router" {:error :no-router})))
@@ -118,7 +115,7 @@
 
 ;; With a screenshot (Cmd+Shift+I, T353): it shows above the box, goes with
 ;; the words, which may be none, and ESC deletes it without sending.
-(run! #(.delete %) [live-draft draft])
+(.delete draft)
 (def shots (atom []))
 (defn shot-file []
   (let [f (java.io.File/createTempFile "popup-shot" ".png")]
@@ -154,7 +151,7 @@
       (check "and deletes the shot" (not (.exists (java.io.File. img2))))
       (check "but keeps the words on disk" (= "look" (kept-text)) (kept-text)))))
 
-(run! #(.delete %) [live-draft draft])
+(.delete draft)
 (if (seq @fails)
   (do (println "FAIL" (pr-str @fails)) (System/exit 1))
   (println "varv popup:" @passes "checks pass"))

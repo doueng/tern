@@ -64,8 +64,9 @@
   "Loads init.clj; how says why, for the message: :start, :saved, :key (SPC
   h r r here) or :request (another Tern, or a script's refresh). On an error the
   config before it stays, and the message names the file and line."
-  ([] (load-config! :start))
-  ([how]
+  ([] (load-config! :start true))
+  ([how] (load-config! how true))
+  ([how register?]
    (let [p (init-file)
          m (mtime p)]
      ;; Watched even while missing, so the first one loads once saved.
@@ -94,7 +95,7 @@
                       msg (str where ": " (or (ex-message e) (str e)))]
                   (reset! status {:at (System/currentTimeMillis) :ok? false :error msg :mtime m})
                   (t/error-message (str msg "; kept the old config")))))
-         (register!)
+         (when register? (register!))
          (:ok? @status))))))
 
 (defn check-reload!
@@ -258,14 +259,18 @@
   "Restarts this Tern on the build its launcher names now, in place (same
   pid and terminal), reopening its file buffers at their cursors. Saves
   file buffers first; refuses while a buffer without a file has typed text."
-  [& {:keys [auto? pending?]}]
+  [& {:keys [auto? pending? register?] :or {register? true}}]
   (when (and (some #(and (:dirty %) (:path %)) (tern.core/buffers))
              (not (and auto? (refusal auto? pending?))))
     (t/ex! "wa"))
   (if-let [why (refusal auto? pending?)]
-    (do (reset! restart-status {:at (System/currentTimeMillis) :refused why})
-        (register!)
-        (t/error-message (str "restart: " why))
+    (do (when auto? (reset! due true))
+        (reset! restart-status (cond-> {:at (System/currentTimeMillis) :refused why}
+                                 auto? (assoc :due true)))
+        (when register? (register!))
+        (if auto?
+          (t/message (str "restart: " why "; it restarts on the new build once idle, SPC q r does now"))
+          (t/error-message (str "restart: " why)))
         nil)
     ;; A Tern the terminal can resume (tern.resume) restarts on its own
     ;; state file, so the terminal's record still names the right file.
@@ -281,22 +286,21 @@
 
 (defn- handle-request! [{:keys [id op]} pending?]
   (reset! handled id)
-  (load-config! :request)
+  (load-config! :request false)
   (when (= op :refresh)
-    (when-let [b (new-build)]
-      (or (restart! :auto? true :pending? pending?)
-          (do (reset! due true)
-              (swap! restart-status assoc :due true)
-              (t/message (str "restart: " (:refused @restart-status) "; it restarts on the new build once idle, SPC q r does now"))))))
+    (when (new-build)
+      (restart! :auto? true :pending? pending? :register? false)))
   (register!))
 
 (defn- check-due!
   "The restart a refresh asked for while this Tern was busy, now that it is
-  idle and no key came for quiet-ms."
+  idle and no key came for quiet-ms. Keeps @due true if restart! refuses."
   [pending?]
   (when (and @due (>= (- (System/currentTimeMillis) @last-key) quiet-ms) (not (refusal true pending?)))
-    (reset! due false)
-    (when (new-build) (restart! :auto? true :pending? pending?))))
+    (if (new-build)
+      (when (restart! :auto? true :pending? pending?)
+        (reset! due false))
+      (reset! due false))))
 
 (defonce request-mtime (atom nil))
 

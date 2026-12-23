@@ -1098,8 +1098,147 @@ fn deadline(args: []Value) E!Value {
     return .nil;
 }
 
+const AsyncWriter = struct {
+    const Job = struct { path: []u8, data: ?[]u8 };
+
+    var mu: sys.Mutex = .{};
+    var cond: sys.Condition = .{};
+    var done_cond: sys.Condition = .{};
+    var queue: std.ArrayList(Job) = .empty;
+    var started = false;
+    var busy = false;
+
+    fn enqueue(path: []const u8, data: ?[]const u8) !void {
+        const path_copy = try gpa.dupe(u8, path);
+        errdefer gpa.free(path_copy);
+        const data_copy: ?[]u8 = if (data) |d| try gpa.dupe(u8, d) else null;
+        errdefer if (data_copy) |d| gpa.free(d);
+
+        mu.lock();
+        defer mu.unlock();
+        // Coalesce latest-wins per path so rapid typing while disk is busy
+        // never queues redundant writes.
+        for (queue.items) |*j| {
+            if (std.mem.eql(u8, j.path, path_copy)) {
+                if (j.data) |old| gpa.free(old);
+                j.data = data_copy;
+                gpa.free(path_copy);
+                cond.signal();
+                return;
+            }
+        }
+        try queue.append(gpa, .{ .path = path_copy, .data = data_copy });
+        if (!started) {
+            const th = try std.Thread.spawn(.{}, workerLoop, .{});
+            th.detach();
+            started = true;
+        }
+        cond.signal();
+    }
+
+    fn flush(timeout_ms: u64) bool {
+        mu.lock();
+        defer mu.unlock();
+        if (!started) return true;
+        const deadline_ns = sys.monotonicNs() + timeout_ms * std.time.ns_per_ms;
+        while (queue.items.len > 0 or busy) {
+            const now = sys.monotonicNs();
+            if (now >= deadline_ns) return false;
+            done_cond.timedWait(&mu, deadline_ns - now) catch return (queue.items.len == 0 and !busy);
+        }
+        return true;
+    }
+
+    fn writeAtomic(path: []const u8, data: []const u8) void {
+        if (std.fs.path.dirname(path)) |dir| {
+            std.Io.Dir.cwd().createDirPath(sys.io(), dir) catch {};
+        }
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
+        if (path.len + 5 > path_buf.len) return;
+        @memcpy(path_buf[0..path.len], path);
+        path_buf[path.len] = 0;
+        @memcpy(tmp_buf[0..path.len], path);
+        @memcpy(tmp_buf[path.len .. path.len + 4], ".tmp");
+        tmp_buf[path.len + 4] = 0;
+        const path_z: [*:0]const u8 = @ptrCast(&path_buf);
+        const tmp_z: [*:0]const u8 = @ptrCast(&tmp_buf);
+
+        const open_rc = std.os.linux.open(tmp_z, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600);
+        if (std.os.linux.errno(open_rc) != .SUCCESS) return;
+        const fd: i32 = @intCast(open_rc);
+        const is_reg = if (sys.fstat(fd)) |st| (st.mode & std.os.linux.S.IFMT) == std.os.linux.S.IFREG else |_| false;
+        var off: usize = 0;
+        var ok = true;
+        while (off < data.len) {
+            const rc = std.os.linux.write(fd, data[off..].ptr, data.len - off);
+            const e = std.os.linux.errno(rc);
+            if (e == .INTR) continue;
+            if (e != .SUCCESS or rc == 0) {
+                ok = false;
+                break;
+            }
+            off += rc;
+        }
+        _ = std.os.linux.close(fd);
+        if (ok and is_reg) {
+            _ = std.os.linux.rename(tmp_z, path_z);
+        }
+    }
+
+    fn unlinkPath(path: []const u8) void {
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        if (path.len + 1 > path_buf.len) return;
+        @memcpy(path_buf[0..path.len], path);
+        path_buf[path.len] = 0;
+        _ = std.os.linux.unlink(@ptrCast(&path_buf));
+    }
+
+    fn workerLoop() void {
+        while (true) {
+            mu.lock();
+            while (queue.items.len == 0) {
+                busy = false;
+                done_cond.broadcast();
+                cond.wait(&mu);
+            }
+            const job = queue.orderedRemove(0);
+            busy = true;
+            mu.unlock();
+
+            if (job.data) |data| {
+                writeAtomic(job.path, data);
+                gpa.free(data);
+            } else {
+                unlinkPath(job.path);
+            }
+            gpa.free(job.path);
+        }
+    }
+};
+
+/// (write-file-async! path text): atomically write text to path (or delete
+/// path when text is nil) on a dedicated background OS thread so typing never
+/// stalls on disk I/O. Repeated calls for the same path coalesce latest-wins.
+fn writeFileAsync(args: []Value) E!Value {
+    try arity(args, 2, "write-file-async!");
+    const path = try bytes(args[0], "write-file-async!");
+    const data: ?[]const u8 = if (args[1] == .nil) null else try bytes(args[1], "write-file-async!");
+    AsyncWriter.enqueue(path, data) catch return api.err.outOfMemory();
+    return .nil;
+}
+
+/// (flush-writes! timeout-ms): wait up to timeout-ms for queued async disk
+/// writes to finish; returns true when drained, false on timeout.
+fn flushWrites(args: []Value) E!Value {
+    try arity(args, 1, "flush-writes!");
+    const ms = try uint(args[0], "flush-writes!");
+    return Value.bool_(AsyncWriter.flush(ms));
+}
+
 fn leaveTerminal(args: []Value) E!Value {
     try arity(args, 0, "leave-terminal!");
+    _ = AsyncWriter.flush(1000);
     if (in_terminal) term.leave();
     in_terminal = false;
     // Every clean exit comes here: give kaj panes back their terminals.
@@ -1140,6 +1279,7 @@ fn execBang(args: []Value) E!Value {
     }
     const path_z = a.dupeSentinel(u8, path, 0) catch return api.err.outOfMemory();
     sys.accessZ(path_z, std.posix.X_OK) catch return fail("exec!: {s} is not executable", .{path});
+    _ = AsyncWriter.flush(1000);
     const was = in_terminal;
     if (in_terminal) term.leave();
     in_terminal = false;
@@ -1458,6 +1598,8 @@ const entries = [_]Entry{
     .{ .name = "deadline!", .f = deadline },
     .{ .name = "leave-terminal!", .f = leaveTerminal },
     .{ .name = "enter-terminal!", .f = enterTerminal },
+    .{ .name = "write-file-async!", .f = writeFileAsync },
+    .{ .name = "flush-writes!", .f = flushWrites },
     .{ .name = "exec!", .f = execBang },
     .{ .name = "register", .f = register },
     .{ .name = "set-register!", .f = setRegister },

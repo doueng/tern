@@ -290,10 +290,16 @@
        (send! a " zz")
        (check "and it loaded the config as it is now" (str/includes? (msg a) "hi-v4") a)
        (wait-for #(str/includes? (slurp (reg b)) "refused") 3 [b])
-       (check "the Tern in Insert mode refuses and says so"
-              (and (str/includes? (slurp (reg b)) "busy") (str/includes? (msg b) "restart: busy")) b)
-       (wait-for (constantly false) 4 [b])
-       (check "it stays as long as it is in Insert mode" (str/includes? (slurp (reg b)) "refused") b)
+       (let [breg (slurp (reg b))
+             started #(some->> (try (slurp (reg b)) (catch Exception _ nil)) (re-find #":started (\d+)") second)
+             t0 (started)]
+         (check "the Tern in Insert mode refuses and registers :due true atomically"
+                (and (str/includes? breg "busy") (str/includes? breg ":due true") (str/includes? (msg b) "restart: busy")) b)
+         (send! b "y")
+         (check "it stays in Insert mode without restarting while busy"
+                (and (wait-for #(str/includes? (text b 0) "xyb line 1") 2 [b])
+                     (= t0 (started))
+                     (str/includes? (slurp (reg b)) ":due true")) b))
        (send! b "\u001b")
        (let [ok (wait-for #(str/includes? (msg b) "restarted on the new build") 12 [b])]
          (check "back in Normal mode it restarts by itself, keeping b.txt" (and ok (str/includes? (status b) "b.txt")) b))
@@ -388,12 +394,15 @@
 (declare tildes)
 
 (defn popup-stall-check
-  "The popup answers keys while its draft's disk hangs: the .tmp file
-  its save writes on disk is a FIFO nobody reads, so opening it never
-  returns. Killed with the disk still hung, it leaves its text to the next."
+  "The popup answers keys while its durable disk draft target blocks: the .tmp
+  file on disk is a FIFO nobody reads, so the background OS writer blocks in
+  open() while typing continues without stalling. No tmpfs shadow file is
+  created; once the FIFO unblocks, the latest coalesced text lands directly on
+  the durable draft file and survives into the next popup."
   [tern]
   (let [d (tmpdir "tern-popup-stall.")
         [cfg home state src] (map #(path d %) ["cfg" "home" "state" "varv-src"])
+        draft (path state "varv" "popup-draft.md")
         fifo (path state "varv" "popup-draft.md.tmp")
         env {"HOME" home "TERN_LEADER" "/dev/null" "XDG_RUNTIME_DIR" d "XDG_CONFIG_HOME" cfg
              "XDG_STATE_HOME" state "TERN_VARV" "popup" "TERN_VARV_SRC" src}
@@ -410,11 +419,20 @@
             (send! scr word)
             (check (str "popup: with its disk hung, " (pr-str word) " shows") (shows? scr so-far) scr)
             (pump scr 0.7 0.7))
+          (check "popup: no tmpfs shadow draft file is created"
+                 (empty? (fs/glob (path d "tern") "popup-draft-*.md")) scr)
+          ;; Rename the FIFO out of the way BEFORE opening its read end so the
+          ;; worker wakes up on the old inode and immediately writes the latest
+          ;; coalesced draft to a fresh regular .tmp file -> durable draft path.
+          (let [old (str fifo ".old")]
+            (fs/move fifo old)
+            (p/check (p/sh "sh" "-c" "cat \"$1\" >/dev/null && rm -f \"$1\"" "_" old)))
+          (check "popup: once disk unblocks, durable draft on disk gets the coalesced text"
+                 (wait-for #(= "one two three" (slurp? draft)) 5.0 [scr]) scr)
           (finally (close! scr))))
-      (fs/delete fifo)
       (let [scr (start)]
         (try
-          (check "popup: the next one opens with the killed one's text" (shows? scr "one two three") scr)
+          (check "popup: the next one opens with the durable draft text" (shows? scr "one two three") scr)
           (finally (close! scr))))
       (finally (fs/delete-tree d)))))
 
