@@ -120,6 +120,38 @@
                                                       (block :section i {:flags (if open? 0 flag-folded)} (str n " archived")))))
                     shown)))
 
+(defn thread-blocks
+  "Direct structured doc blocks for a varv thread page from ITEMS (produced by
+  tern.varv.view/thread-doc-page) and its folded view {:lines VL :src SRC}.
+  No Org round-trip, no wrap/unwrap, no regex reparsing. Returns nil when a
+  visible line holds a Kitty image placeholder."
+  [items vl src]
+  (when-not (some #(str/includes? % placeholder) vl)
+    (let [n-src (count src)]
+      (loop [[it & more] items j 0 out (transient [])]
+        (if (or (nil? it) (>= j n-src))
+          (persistent! out)
+          (let [start (:start it)
+                end (:end it)
+                ;; Skip any src indices before start (shouldn't happen when items partition source).
+                j0 (loop [k j] (if (and (< k n-src) (< (src k) start)) (recur (inc k)) k))
+                j1 (loop [k j0] (if (and (< k n-src) (< (src k) end)) (recur (inc k)) k))]
+            (if (> j1 j0)
+              (let [{:keys [kind depth tone indent recommended picked s]} it
+                    folded (and (#{:heading :section :card} kind)
+                                (str/ends-with? (vl j0) " …"))
+                    flags (bit-or (if recommended flag-recommended 0)
+                                  (if picked flag-picked 0)
+                                  (if folded flag-folded 0))
+                    opts {:lines (- j1 j0)
+                          :depth (or depth 0)
+                          :tone tone
+                          :flags flags
+                          :indent (or indent 0)}
+                    b (with-runs (apply block kind j0 opts s))]
+                (recur more j1 (conj! out b)))
+              (recur more j0 out))))))))
+
 ;; Detail and outline views: their Org lines, as tern.varv.view,
 ;; tern.utkik.view and tern.varv.md write them.
 

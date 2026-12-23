@@ -129,8 +129,8 @@ pub const flag_folded: u8 = 4;
 ///   progress  time, kind, text
 ///   prose     text, bullet (indent: columns before the bullet)
 ///   legend    text
-/// A card, option, kv, progress, prose or legend's last string is its body's
-/// runs (Runs): which parts are bold, code, a link.
+/// A card, option, kv, progress, prose or legend's inline style runs are
+/// parsed once in Doc.add into Doc.runs[runs_off..][0..runs_len].
 ///   code      language, body (lines joined by \n; line + 1 + j is body line j)
 ///   row       id, title, right column (asks, age), source (tone: status)
 pub const Block = struct {
@@ -147,18 +147,31 @@ pub const Block = struct {
     /// time or id column (wa) and a progress row's kind column (wb).
     wa: u16 = 0,
     wb: u16 = 0,
+    /// Pre-parsed style runs in Doc.runs (parsed once during setDoc / Doc.add).
+    runs_off: u32 = 0,
+    runs_len: u32 = 0,
     s: [4]Str = @splat(.{}),
 };
 
-/// A body's runs, "offset length style" triples over its bytes in order, as
-/// tern.doc writes them. One that is malformed, out of range or inside a
-/// character is passed over.
+/// One inline style run over a block body's UTF-8 bytes [a, z).
+pub const Run = struct { a: u32, z: u32, style: u8 };
+
+fn bodyIndex(k: Kind) ?usize {
+    return switch (k) {
+        .progress => 2,
+        .prose, .legend => 0,
+        .kv, .option, .card => 1,
+        else => null,
+    };
+}
+
+/// Parser for "offset length style" triples over a body's UTF-8 bytes in
+/// order, as tern.doc writes them. Used once in Doc.add (setDoc); one that is
+/// malformed, out of range or inside a character is passed over.
 pub const Runs = struct {
     it: std.mem.TokenIterator(u8, .scalar),
     body: []const u8,
     at: usize = 0,
-
-    pub const Run = struct { a: usize, z: usize, style: u8 };
 
     pub fn init(runs: []const u8, body: []const u8) Runs {
         return .{ .it = std.mem.tokenizeScalar(u8, runs, ' '), .body = body };
@@ -176,7 +189,7 @@ pub const Runs = struct {
             const z = @as(usize, a) + n;
             if (a < r.at or n == 0 or z > r.body.len or !r.boundary(a) or !r.boundary(z)) continue;
             r.at = z;
-            return .{ .a = a, .z = z, .style = style[0] };
+            return .{ .a = a, .z = @intCast(z), .style = style[0] };
         }
     }
 };
@@ -187,7 +200,8 @@ const max_str = 64 * 1024;
 pub const Doc = struct {
     blocks: std.ArrayList(Block) = .empty,
     bytes: std.ArrayList(u8) = .empty,
-    /// Of blocks and strings: a frame of an unchanged doc is not published again.
+    runs: std.ArrayList(Run) = .empty,
+    /// Of blocks, strings and runs: a frame of an unchanged doc is not published again.
     hash: u64 = 0,
     /// The buffer's edit count when the doc was set: once the text changes
     /// without a new doc, the doc no longer says what the lines are and is
@@ -200,9 +214,14 @@ pub const Doc = struct {
         return d.bytes.items[s.off..][0..s.len];
     }
 
+    pub fn runsOf(d: *const Doc, b: Block) []const Run {
+        return d.runs.items[b.runs_off..][0..b.runs_len];
+    }
+
     pub fn clear(d: *Doc) void {
         d.blocks.clearRetainingCapacity();
         d.bytes.clearRetainingCapacity();
+        d.runs.clearRetainingCapacity();
         d.hash = 0;
         d.ok = false;
         d.edits = std.math.maxInt(u64);
@@ -211,18 +230,24 @@ pub const Doc = struct {
     pub fn deinit(d: *Doc, a: std.mem.Allocator) void {
         d.blocks.deinit(a);
         d.bytes.deinit(a);
+        d.runs.deinit(a);
         d.* = .{};
     }
 
     /// Block B with STRS (at most 4) copied in. Control characters become
     /// spaces (a code body keeps its newlines) and bytes that are not UTF-8
-    /// become '?', so the layout's widths are the glyphs drawn.
+    /// become '?', so the layout's widths are the glyphs drawn. For kinds
+    /// carrying inline style runs, strs[3] is parsed once into d.runs.
     pub fn add(d: *Doc, a: std.mem.Allocator, b: Block, strs: []const []const u8) !void {
         if (d.blocks.items.len >= max_blocks) return;
         var blk = b;
         blk.lines = @max(blk.lines, 1);
         blk.depth = @min(blk.depth, 6);
-        for (strs[0..@min(strs.len, 4)], 0..) |s0, i| {
+        blk.runs_off = 0;
+        blk.runs_len = 0;
+        const body_idx = bodyIndex(blk.kind);
+        const copy_n = @min(strs.len, if (body_idx != null) @as(usize, 3) else @as(usize, 4));
+        for (strs[0..copy_n], 0..) |s0, i| {
             const s = s0[0..@min(s0.len, max_str)];
             const off: u32 = @intCast(d.bytes.items.len);
             try d.bytes.ensureUnusedCapacity(a, s.len);
@@ -233,6 +258,16 @@ pub const Doc = struct {
                 d.bytes.appendAssumeCapacity(out);
             }
             blk.s[i] = .{ .off = off, .len = @intCast(s.len) };
+        }
+        if (body_idx) |bi| {
+            if (strs.len > 3 and strs[3].len > 0) {
+                const body = d.str(blk.s[bi]);
+                const off: u32 = @intCast(d.runs.items.len);
+                var it = Runs.init(strs[3], body);
+                while (it.next()) |run| try d.runs.append(a, run);
+                blk.runs_off = off;
+                blk.runs_len = @intCast(d.runs.items.len - off);
+            }
         }
         try d.blocks.append(a, blk);
     }
@@ -278,6 +313,7 @@ pub const Doc = struct {
         var h = std.hash.Wyhash.init(0x7e9d);
         for (bs) |b| std.hash.autoHash(&h, b);
         h.update(d.bytes.items);
+        for (d.runs.items) |run| std.hash.autoHash(&h, run);
         d.hash = h.final();
     }
 };
@@ -534,21 +570,23 @@ const Lay = struct {
         return f.cols + 1;
     }
 
-    /// S[AT..END], one row of block BI's body, each run in its own look.
+    /// S[AT..END], one row of block BI's body, each pre-parsed run in its own look.
     fn styledRow(l: *Lay, y: i32, x: u16, s: []const u8, at: usize, end: usize, face: Face, rgb: Rgb, bi: u32) void {
         const b = l.d.blocks.items[bi];
-        const runs = switch (b.kind) {
-            .card, .option, .kv, .progress, .prose, .legend => l.d.str(b.s[3]),
-            else => "",
-        };
-        var it = Runs.init(runs, s);
+        const runs = l.d.runsOf(b);
         var i = at;
         var cx = x;
         var part: Part = .body;
-        while (it.next()) |run| {
-            const a = @max(run.a, i);
-            const z = @min(run.z, end);
+        var lo: usize = 0;
+        var hi: usize = runs.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (runs[mid].z <= at) lo = mid + 1 else hi = mid;
+        }
+        for (runs[lo..]) |run| {
             if (run.a >= end) break;
+            const a = @max(@as(usize, run.a), i);
+            const z = @min(@as(usize, run.z), end);
             if (z <= a) continue;
             if (a > i) {
                 l.put(y, cx, s[i..a], face, rgb, bi, part);
@@ -983,7 +1021,17 @@ fn genRuns(r: std.Random, buf: []u8, body: []const u8) []const u8 {
     return buf[0..w.end];
 }
 
-/// The bytes of BODY that RUNS give STYLE, spaces dropped.
+/// The bytes of BODY that parsed RUNS give STYLE, spaces dropped.
+fn parsedRunBytes(runs: []const Run, body: []const u8, style: u8, buf: []u8) []const u8 {
+    var n: usize = 0;
+    for (runs) |run| {
+        if (run.style != style) continue;
+        n += noSpaces(body[run.a..run.z], buf[n..]).len;
+    }
+    return buf[0..n];
+}
+
+/// The bytes of BODY that RUNS string gives STYLE, spaces dropped.
 fn runBytes(runs: []const u8, body: []const u8, style: u8, buf: []u8) []const u8 {
     var it = std.mem.tokenizeScalar(u8, runs, ' ');
     var n: usize = 0;
@@ -1240,7 +1288,7 @@ test "property: doc layout keeps every glyph inside the window, cards apart, wra
                 const want = noSpaces(body, &want_buf);
                 try t.expectEqualStrings(want, got[0..gn]);
                 // Code runs, and only they, are in the code colour.
-                const want_code = runBytes(d.str(b.s[3]), body, 'c', &want_buf);
+                const want_code = parsedRunBytes(d.runsOf(b), body, 'c', &want_buf);
                 try t.expectEqualStrings(want_code, code[0..cn]);
                 if (cn > 0) reach.code_runs += 1;
                 if (std.mem.indexOf(u8, body, "verylongidentifier") != null or std.mem.indexOf(u8, body, "https://") != null) reach.cut_words += 1;
@@ -1255,4 +1303,50 @@ test "property: doc layout keeps every glyph inside the window, cards apart, wra
     try t.expect(reach.code_runs > 100);
     try t.expect(reach.phone > 100);
     try t.expect(reach.wide > 100);
+}
+
+test "property: Doc.add parses inline style runs once, dropping malformed and mid-UTF8 entries" {
+    const t = std.testing;
+    const seed = test_seed.get(742);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    var d: Doc = .{};
+    defer d.deinit(t.allocator);
+    var body_buf: [600]u8 = undefined;
+    var runs_buf: [600]u8 = undefined;
+    var want_buf: [600]u8 = undefined;
+    var got_buf: [600]u8 = undefined;
+    var total_runs: usize = 0;
+    for (0..test_seed.scale(500)) |_| {
+        d.clear();
+        const body = genText(r, &body_buf, 16);
+        const runs_str = genRuns(r, &runs_buf, body);
+        try d.add(t.allocator, .{ .kind = .prose, .line = 0, .lines = 1 }, &.{ body, "", "", runs_str });
+        d.finish();
+        const b = d.blocks.items[0];
+        // Raw runs string is not kept in d.bytes for run-bearing blocks.
+        try t.expectEqual(@as(u32, 0), b.s[3].len);
+        const parsed = d.runsOf(b);
+        total_runs += parsed.len;
+        // Every parsed run is strictly ascending, non-empty, in bounds, on UTF-8 boundaries.
+        var prev_z: u32 = 0;
+        for (parsed) |run| {
+            try t.expect(run.a >= prev_z and run.z > run.a and run.z <= body.len);
+            try t.expect(body[run.a] & 0xC0 != 0x80);
+            try t.expect(run.z == body.len or body[run.z] & 0xC0 != 0x80);
+            prev_z = run.z;
+        }
+        for ("bclkf") |st| {
+            try t.expectEqualStrings(runBytes(runs_str, body, st, &want_buf), parsedRunBytes(parsed, body, st, &got_buf));
+        }
+    }
+    try t.expect(total_runs > 200);
+    // Mid-UTF-8 byte offset inside 'é' (2 bytes) is rejected cleanly.
+    d.clear();
+    try d.add(t.allocator, .{ .kind = .prose, .line = 0, .lines = 1 }, &.{ "é ok", "", "", "1 2 b 3 2 c" });
+    d.finish();
+    const got = d.runsOf(d.blocks.items[0]);
+    try t.expectEqual(@as(usize, 1), got.len);
+    try t.expectEqual(Run{ .a = 3, .z = 5, .style = 'c' }, got[0]);
 }

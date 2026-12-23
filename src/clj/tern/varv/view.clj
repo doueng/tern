@@ -305,6 +305,217 @@
                (reduce conj! out rows)
                (reduce conj! (conj! from l) (repeat (dec (count rows)) nil)))))))
 
+(def ^:private thread-status-tones
+  {:on-you :on-you :waiting :on-you :working :working :stuck :stuck :failed :stuck
+   :done :done :archived :archived :quiet :quiet :snoozed :snoozed})
+
+(def ^:private thread-section-tones
+  {:waiting :on-you :stopped :on-you :followups :on-you :needs-decision :on-you
+   :archived :archived :snoozed :snoozed :stuck :stuck})
+
+(defn- wrap-item-line
+  "Wrap one plain-text line L for a cell grid COLS wide (using hang-wrap),
+  keeping the structured doc item whole across all wrapped lines."
+  [l cols]
+  (if (or (nil? cols) (<= (md/width l) cols))
+    [l]
+    (if-let [parts (hang-parts l cols)]
+      (apply hang-wrap (conj parts cols))
+      [l])))
+
+(defn- md-doc-items
+  "Markdown TEXT under LEVEL as structured doc items at DEPTH, wrapped to COLS
+  for the plain-text buffer, trailing blank items trimmed."
+  [text level depth cols]
+  (let [raw (md/convert-items text {:level level :cols cols})
+        trimmed (loop [xs raw]
+                  (if (and (seq xs) (= :blank (:kind (peek xs))))
+                    (recur (pop xs))
+                    xs))]
+    (mapv (fn [{:keys [kind level lines] :as it}]
+            (let [it (assoc it :depth depth)]
+              (if (= :section kind)
+                (assoc it
+                       :indent (max 0 (- level 2))
+                       :lines (vec (mapcat #(wrap-item-line % cols) lines)))
+                it)))
+          trimmed)))
+
+(defn- progress-item
+  "One progress entry P ({:time :kind :text} map or formatted string) as a
+  structured doc item."
+  [p cols]
+  (if (map? p)
+    (let [{:keys [time kind text]} p
+          t (str time)
+          k (str kind)
+          txt (str text)
+          l (format "   %s  %-9s %s" t k txt)]
+      {:lines (wrap-item-line l cols) :kind :progress :depth 0 :s [t k txt]})
+    (let [s (str p)]
+      (if-let [[_ t k txt] (re-matches #"\s*(\S+(?: \d\d:\d\d)?)  (\S+) +(.*)" s)]
+        {:lines (wrap-item-line s cols) :kind :progress :depth 0 :s [t k txt]}
+        {:lines (wrap-item-line s cols) :kind :prose :depth 0 :indent 0 :s [(str/trim s) ""]}))))
+
+(defn thread-doc-page
+  "Direct structured thread page from ROW, SECTION, PROGRESS (seq of
+  {:time :kind :text} maps or formatted strings, nil while loading), LATEST
+  worker, AGE string, and COLS for plain-text wrapping. Returns
+  {:lines [...] :items [...]} where :lines is the plain-text Org buffer and
+  each item carries its source line range [:start :end) and doc block data,
+  avoiding Org serialization + wrap/unwrap + regex reparsing."
+  [{:keys [section row progress latest age]} cols]
+  (let [{:keys [id title came-back model execution asks followups line draft
+                worker history final final-from final-preview status]} row
+        sec-kw (keyword (or section :quiet))
+        exec-kw (when-not (contains? #{nil :none} execution) (keyword execution))
+        tail (str/join " · " (remove str/blank? [(when exec-kw (name exec-kw)) age]))
+        head-title (str id " " title
+                        (when came-back " (came back)")
+                        (when model (str " [" model "]")))
+        head-line (str "* " (str/upper-case (name sec-kw)) " " head-title
+                       (when-not (str/blank? tail) (str "  " tail)))
+        tone (or (thread-status-tones exec-kw)
+                 (thread-section-tones sec-kw)
+                 (when status (thread-status-tones (keyword status)))
+                 :quiet)
+        waits? (boolean (or (seq asks) (seq followups)))
+        said? (boolean (and final-from (or final final-preview)))
+        needs-text (needs row sec-kw)
+        note (remove str/blank? (str/split-lines (str (get-in row [:draft :note]))))
+        earlier (remove #{latest} history)
+        blank0 {:lines [""] :kind :blank :depth 0}
+        items (transient [])]
+    (conj! items {:lines (wrap-item-line head-line cols)
+                  :kind :heading :depth 0 :tone tone
+                  :s [head-title tail ""]})
+    (conj! items {:lines (wrap-item-line (str "  Needs you: " needs-text) cols)
+                  :kind :kv :depth 0 :tone (if (= "nothing" needs-text) :quiet :on-you)
+                  :s ["Needs you" needs-text]})
+    (doseq [[k v] (summary-rows (when-not (seq asks) line) said?)
+            :when (not (and waits? (= "Latest" k)))]
+      (conj! items {:lines (wrap-item-line (str "  " k ": " v) cols)
+                    :kind :kv :depth 0 :s [k v]}))
+    (when (seq note)
+      (let [note-lines (vec (mapcat #(wrap-item-line % cols)
+                                    (cons (str "  Your note: " (first note))
+                                          (map #(str "             " (str/trim %)) (rest note)))))]
+        (conj! items {:lines note-lines :kind :kv :depth 0
+                      :s ["Your note" (str/join " " (map str/trim note))]})))
+    (when-not (seq asks)
+      (let [hints (str/join "  " (concat (when latest ["RET transcript"]) ["n note"]
+                                         (when (= :needs-attention sec-kw) ["u resume"])
+                                         (if worker ["x cancel"] ["a archive"]) ["g? all keys"]))]
+        (conj! items {:lines (wrap-item-line (str "  Keys: " hints) cols)
+                      :kind :legend :depth 0 :s [hints]})))
+    (when said?
+      (conj! items blank0)
+      (conj! items {:lines (wrap-item-line (str "** Last message from " final-from) cols)
+                    :kind :section :depth 0 :indent 0
+                    :s [(if (= :done tone) "Outcome" "Last message") (str final-from)]})
+      (if (= :loading final)
+        (conj! items {:lines ["   …"] :kind :prose :depth 0 :indent 0 :s ["…" ""]})
+        (doseq [it (md-doc-items (or final final-preview) 2 0 cols)]
+          (conj! items it))))
+    (doseq [{aid :id :keys [text options recommended kind revision evidence-sha details evidence]} asks
+            :let [ask-kind (or (some-> kind keyword) :question)
+                  picked (get-in draft [:picks aid])
+                  answer (get-in draft [:answers aid])
+                  review? (= :review ask-kind)
+                  head-l (str "** " aid " " text
+                              (when (not= :question ask-kind) (str "  [" (name ask-kind) "]")))]]
+      (conj! items blank0)
+      (conj! items {:lines (wrap-item-line head-l cols)
+                    :kind :card :depth 1 :tone ask-kind
+                    :s [(str aid) (str text)]})
+      (when review?
+        (let [rev-text (str "revision " revision "  evidence " (subs (str evidence-sha "        ") 0 8))]
+          (conj! items {:lines (wrap-item-line (str "   " rev-text) cols)
+                        :kind :prose :depth 1 :indent 0 :s [rev-text ""]})))
+      (doseq [[i {oid :id label :label}] (map-indexed vector options)
+              :let [rec? (and (some? recommended) (= oid recommended))
+                    pick? (and (some? picked) (= oid picked))
+                    num (str (inc i) ".")
+                    opt-l (str "   " num " " label
+                               (when rec? "  (recommended)")
+                               (when pick? "  <- picked"))]]
+        (conj! items {:lines (wrap-item-line opt-l cols)
+                      :kind :option :depth 1 :recommended rec? :picked pick?
+                      :s [num (str label)]}))
+      (let [hints (str/join "  " (if review?
+                                   ["A approve" "i answer" "s send"]
+                                   (concat (when (seq options)
+                                             [(if (= 1 (count options)) "1 pick" (str "1-" (count options) " pick"))])
+                                           (when (some #(and (some? recommended) (= (:id %) recommended)) options)
+                                             [". recommended"])
+                                           ["i answer" "s send"])))]
+        (conj! items {:lines (wrap-item-line (str "   Keys: " hints) cols)
+                      :kind :legend :depth 1 :s [hints]}))
+      (when (or details evidence)
+        (conj! items {:lines ["*** Details"] :kind :section :depth 1 :indent 1 :s ["Details" ""]})
+        (when details
+          (doseq [it (md-doc-items details 3 1 cols)]
+            (conj! items it)))
+        (when evidence
+          (let [ev (if (str/starts-with? evidence "/") (str "[[file:" evidence "][" evidence "]]") evidence)]
+            (conj! items {:lines (wrap-item-line (str "    " ev) cols)
+                          :kind :prose :depth 1 :indent 0 :s [ev ""]}))))
+      (when-not (str/blank? answer)
+        (conj! items {:lines ["*** Answer"] :kind :section :depth 1 :indent 1 :s ["Answer" ""]})
+        (doseq [al (str/split-lines (str answer))]
+          (conj! items {:lines (wrap-item-line (str "    " al) cols)
+                        :kind :prose :depth 1 :indent 0 :s [(str/trim al) ""]}))))
+    (doseq [{fid :id ftitle :title :keys [severity why brief evidence due by imported]} followups
+            :let [sev (if severity (name severity) "normal")
+                  note-parts (remove nil? [sev (when due "due again") (when imported "imported") by])
+                  note-str (str/join " · " note-parts)
+                  card-id (str fid " · " note-str)
+                  head-l (str "** " fid " " ftitle "  [follow-up · " note-str "]")
+                  why-line (first (str/split-lines (str why)))]]
+      (conj! items blank0)
+      (conj! items {:lines (wrap-item-line head-l cols)
+                    :kind :card :depth 1 :tone :followup
+                    :s [card-id (str ftitle)]})
+      (conj! items {:lines (wrap-item-line (str "   Why: " why-line) cols)
+                    :kind :kv :depth 1 :s ["Why" why-line]})
+      (conj! items {:lines (wrap-item-line "   Keys: a accept  d defer  x dismiss" cols)
+                    :kind :legend :depth 1 :s ["a accept  d defer  x dismiss"]})
+      (conj! items {:lines ["*** Details"] :kind :section :depth 1 :indent 1 :s ["Details" ""]})
+      (when-not (str/blank? brief)
+        (doseq [it (md-doc-items brief 3 1 cols)]
+          (conj! items it)))
+      (when evidence
+        (let [ev (if (str/starts-with? evidence "/") (str "[[file:" evidence "][" evidence "]]") evidence)]
+          (conj! items {:lines (wrap-item-line (str "    " ev) cols)
+                        :kind :prose :depth 1 :indent 0 :s [ev ""]}))))
+    (conj! items blank0)
+    (let [hnote (cond (nil? progress) "loading"
+                      (seq progress) (str (count progress) (if (= 1 (count progress)) " event" " events"))
+                      :else "")]
+      (conj! items {:lines (wrap-item-line (str "** History" (when (seq hnote) (str "  " hnote))) cols)
+                    :kind :section :depth 0 :indent 0 :s ["History" hnote]}))
+    (cond
+      (nil? progress) (conj! items {:lines ["   …"] :kind :prose :depth 0 :indent 0 :s ["…" ""]})
+      (empty? progress) (conj! items {:lines ["   nothing yet"] :kind :prose :depth 0 :indent 0 :s ["nothing yet" ""]})
+      :else (doseq [p progress] (conj! items (progress-item p cols))))
+    (conj! items blank0)
+    (conj! items {:lines (wrap-item-line (str "** Worker" (when latest (str "  " latest))) cols)
+                  :kind :section :depth 0 :indent 0 :s ["Worker" (or latest "")]})
+    (let [wt (if latest (str latest "'s transcript") "its Worker's transcript")]
+      (conj! items {:lines (wrap-item-line (str "   " wt) cols)
+                    :kind :prose :depth 0 :indent 0 :s [wt ""]}))
+    (when (seq earlier)
+      (let [et (str "Before it: " (str/join ", " earlier))]
+        (conj! items {:lines (wrap-item-line (str "   " et) cols)
+                      :kind :prose :depth 0 :indent 0 :s [et ""]})))
+    (loop [[it & more] (persistent! items) i 0 ls (transient []) out (transient [])]
+      (if (nil? it)
+        {:lines (persistent! ls) :items (persistent! out)}
+        (let [n (count (:lines it))]
+          (recur more (+ i n)
+                 (reduce conj! ls (:lines it))
+                 (conj! out (assoc (dissoc it :lines) :start i :end (+ i n)))))))))
+
 (defn split-header [text]
   (let [[header & more] (str/split-lines (str text))] [header (vec more)]))
 

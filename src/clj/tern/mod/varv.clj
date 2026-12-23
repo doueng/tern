@@ -236,7 +236,7 @@
 (defn- format-progress [id events]
   (vec (for [l ((pane 'split-progress) id events 8)
              :let [[_ time kind text] (str/split (subs l (count "#+progress: ")) #"\t" 4)]]
-         (format "   %s  %-9s %s" time kind text))))
+         {:time time :kind kind :text text})))
 
 (defn fetch-progress [id]
   (when id
@@ -295,23 +295,11 @@
   [{:keys [lines] :as st}]
   (with-default-folds-for st lines))
 
-(defn- thread-org-lines
-  "One thread's Org lines (rendered with Markdown wrapped to COLS), less its
-  draft note: varv writes that under the last card, the page near its top."
-  [section row cols]
-  (let [row (update row :draft dissoc :note)
-        f (try (pane 'org-thread) (catch Throwable _ nil))
-        raw (if f
-              (vec (str/split-lines (f section row)))
-              (let [row (if (= :loading (:final row)) (assoc row :final "…") row)]
-                (vec (str/split-lines ((pane 'org-view) {:sections [{:section section :threads [row]}]})))))]
-    (md/render raw cols)))
-
-(defn- split-thread-subtree
-  "Thread ID's rendered Org subtree in split mode (on-demand for just ID),
-  keeping a placeholder under Last message while its detail loads."
-  [{:keys [threads-by-id details cols]} id]
-  (when-let [{:keys [section row]} (get threads-by-id id)]
+(defn- merged-thread-row
+  "Thread ID's structured {:section :row :latest} merged with any loaded detail,
+  keeping :final :loading while its detail is in flight."
+  [{:keys [threads-by-id details]} id]
+  (when-let [{:keys [section row latest]} (get threads-by-id id)]
     (let [d (get details id)
           merged (cond
                    (string? (:final row)) row
@@ -320,25 +308,38 @@
                                   (dissoc row :final :final-preview :final-from))
                    (or (:final-from row) (:final-preview row)) (assoc row :final :loading)
                    :else row)]
-      (thread-org-lines section merged (or cols (text-cols))))))
+      {:section section :row merged :latest latest})))
+
+(defn- thread-page-data
+  "The right side for thread ID as {:lines [...] :items [...]}. Builds directly
+  from the structured thread map when present (no Org round-trip or regex
+  reparsing), falling back to outline lines only when no thread map exists."
+  [{:keys [lines progress loaded? cols] :as st} id]
+  (let [c (or cols (text-cols))]
+    (cond
+      (nil? id)
+      (let [msg (if loaded? "No threads" "Loading…")]
+        {:lines [msg] :items [{:start 0 :end 1 :kind :prose :depth 0 :indent 0 :s [msg ""]}]})
+
+      :else
+      (if-let [{:keys [section row latest]} (merged-thread-row st id)]
+        (let [latest (or latest (:latest (some #(when (= id (:id %)) %) (rows (:sections st)))))]
+          (v/thread-doc-page {:section section
+                              :row row
+                              :progress (get progress id)
+                              :latest latest
+                              :age (age (:updated-at row))}
+                             c))
+        (let [sub (or (when (seq lines) (v/subtree lines id))
+                      (when-not loaded? [(str "* LOADING " id) "   …"])
+                      [(str "* GONE " id)])
+              tl (v/wrap-thread (v/thread-page sub {:progress (get progress id)}) c)]
+          {:lines tl :items nil})))))
 
 (defn thread-lines
-  "The right side for thread ID: its subtree, its progress, its Worker, each
-  row wrapped to the pane under its own text (v/wrap-thread)."
-  [{:keys [lines progress threads-by-id loaded? cols] :as st} id]
-  (cond
-    (nil? id) [(if loaded? "No threads" "Loading…")]
-    :else
-    (let [entry (get threads-by-id id)
-          sub (or (split-thread-subtree st id)
-                  (when (seq lines) (v/subtree lines id))
-                  (when (and (not loaded?) (nil? entry)) [(str "* LOADING " id) "   …"])
-                  [(str "* GONE " id)])
-          latest (or (:latest entry)
-                     (:latest (some #(when (= id (:id %)) %) (rows (:sections st)))))]
-      (v/wrap-thread
-       (v/thread-page sub (assoc entry :progress (get progress id) :latest latest))
-       (or cols (text-cols))))))
+  "The right side for thread ID: plain-text Org lines wrapped to the pane."
+  [st id]
+  (:lines (thread-page-data st id)))
 
 (defn header-status
   "varv's Inbox header as a quiet status for g?, the Inbox showing no header
@@ -369,17 +370,19 @@
   "The selected thread, folded, in *varv thread*; the cursor keeps its place."
   []
   (let [{:keys [selected] :as st} @inbox
-        tl (thread-lines st selected)
+        {tl :lines items :items} (thread-page-data st selected)
         st' (if (and selected (nil? (:lines st))) (with-default-folds-for st tl) st)
         folds (:folds st')
         {vl :lines src :src} (v/fold-view tl folds)
-        before (when (= selected (:thread-shown st)) (place (:thread-lines st) (:thread-src st) (cursor-line thread-buf)))]
+        before (when (= selected (:thread-shown st)) (place (:thread-lines st) (:thread-src st) (cursor-line thread-buf)))
+        doc-blocks (if items
+                     (doc/thread-blocks items vl src)
+                     (doc/org-blocks vl (when-let [from (:origins (meta tl))] (mapv from src))))]
     (swap! inbox (fn [cur]
                    (-> (if (and selected (nil? (:lines cur))) (with-default-folds-for cur tl) cur)
                        (assoc :thread-lines tl :thread-src src :thread-view vl :thread-shown selected))))
     (when (or (window-of thread-buf) (current? thread-buf))
-      (show! thread-buf (str/join "\n" vl) "org" :wrap true :glass true
-             :doc (doc/org-blocks vl (when-let [from (:origins (meta tl))] (mapv from src))))
+      (show! thread-buf (str/join "\n" vl) "org" :wrap true :glass true :doc doc-blocks)
       (goto-line! thread-buf (if before
                                (land tl src before)
                                (or (some (fn [[i l]] (when (re-find #"^\*\* [af]\d+" l) i)) (map-indexed vector vl)) 0))))))

@@ -256,10 +256,11 @@
               (recur (inc i) (if best (min best d) d)))
             (recur (inc i) best)))))))
 
-(defn convert
-  "Markdown TEXT (a string, or its lines) under a heading of LEVEL, as Org
-  lines: its body indented LEVEL+1, under a subheading one more; lines
-  wrapped to COLS cells when given."
+(defn convert-items
+  "Markdown TEXT (a string, or its lines) under a heading of LEVEL, as
+  structured items [{:lines [org-lines...] :kind :code|:blank|:section|:prose ...}]
+  so a doc view builds both its plain-text Org lines (wrapped to COLS when
+  given) and its doc blocks in one pass without reparsing Org."
   [text {:keys [level cols] :or {level 1}}]
   (let [lines (vec (if (string? text) (str/split-lines text) text))
         top (top-heading-depth lines)]
@@ -272,51 +273,89 @@
             ;; A frame, ours: as it is.
             (str/starts-with? s frame-open)
             (let [end (or (some #(when (str/starts-with? (lines %) frame-close) %) (range (inc i) (count lines))) (count lines))
-                  body (subvec lines (inc i) end)]
+                  body (subvec lines (inc i) end)
+                  out-lines (-> [s]
+                                (into (map #(if (str/blank? %) "" (str ind (if (str/starts-with? % "  ") % (str "  " (str/triml %))))) body))
+                                (conj frame-close))
+                  raw-body (mapv #(if (str/starts-with? % "  ") (subs % 2) (str/triml %)) body)]
               (recur (min (count lines) (inc end)) cur md
-                     (-> out (conj s)
-                         (into (map #(if (str/blank? %) "" (str ind (if (str/starts-with? % "  ") % (str "  " (str/triml %))))) body))
-                         (conj frame-close))))
+                     (conj out {:lines out-lines :kind :code :s [(subs s (count frame-open)) (str/join "\n" raw-body)]})))
 
             (fence s)
             (let [[_ fi marks lang] (fence s)
                   close? #(re-matches (re-pattern (str " *" (subs marks 0 1) "{" (count marks) ",}\\s*")) %)
                   end (or (some #(when (close? (lines %)) %) (range (inc i) (count lines))) (count lines))
                   body (subvec lines (inc i) end)
-                  drop-ind #(let [k (min (lead %) (count fi))] (subs % k))]
+                  drop-ind #(let [k (min (lead %) (count fi))] (subs % k))
+                  label (case lang "" "code" "result" "code result" lang)
+                  raw-body (mapv drop-ind body)
+                  out-lines (-> [(str frame-open label)]
+                                (into (map #(if (str/blank? %) "" (str ind "  " %)) raw-body))
+                                (conj frame-close))]
               (recur (min (count lines) (inc end)) cur md
-                     (-> out (conj (str frame-open (case lang "" "code" "result" "code result" lang)))
-                         (into (map #(if (str/blank? %) "" (str ind "  " (drop-ind %))) body))
-                         (conj frame-close))))
+                     (conj out {:lines out-lines :kind :code :s [label (str/join "\n" raw-body)]})))
 
-            (str/blank? s) (recur (inc i) cur md (conj out ""))
+            (str/blank? s)
+            (recur (inc i) cur md (conj out {:lines [""] :kind :blank}))
 
             (md-heading s)
             (let [[_ hashes title] (md-heading s)
-                  lv (+ level 1 (- (count hashes) top))]
-              (recur (inc i) lv lv (conj out (str (apply str (repeat lv \*)) " " (inline title)))))
+                  lv (+ level 1 (- (count hashes) top))
+                  t (inline title)]
+              (recur (inc i) lv lv (conj out {:lines [(str (apply str (repeat lv \*)) " " t)]
+                                              :kind :section :level lv :s [t ""]})))
 
             (bold-line s)
-            (let [lv (if md (inc md) (inc level))]
-              (recur (inc i) lv md (conj out (str (apply str (repeat lv \*)) " " (inline (bold-line s))))))
+            (let [lv (if md (inc md) (inc level))
+                  t (inline (bold-line s))]
+              (recur (inc i) lv md (conj out {:lines [(str (apply str (repeat lv \*)) " " t)]
+                                              :kind :section :level lv :s [t ""]})))
 
-            (hrule? s) (recur (inc i) cur md (conj out (str ind "-----")))
+            (hrule? s)
+            (recur (inc i) cur md (conj out {:lines [(str ind "-----")] :kind :prose :indent 0 :s ["-----" ""]}))
 
             (str/starts-with? (str/triml s) "|")
             (let [end (or (some #(when-not (str/starts-with? (str/triml (lines %)) "|") %) (range i (count lines))) (count lines))
                   rows (subvec lines i end)]
               (if (some #(re-matches rule-re %) rows)
-                (recur end cur md (into out (table rows (inc cur) cols)))
-                (recur end cur md (into out (mapcat #(wrap (str ind (inline %)) (+ (inc cur) (lead %)) cols) rows)))))
+                (let [trows (table rows (inc cur) cols)]
+                  (recur end cur md (into out (map (fn [r] {:lines [r] :kind :prose :indent 0 :s [(str/trim r) ""]}) trows))))
+                (recur end cur md
+                       (into out (map (fn [r]
+                                        (let [t (inline r)
+                                              ls (wrap (str ind t) (+ (inc cur) (lead r)) cols)]
+                                          {:lines ls :kind :prose :indent (lead r) :s [(str/trim t) ""]}))
+                                      rows)))))
 
             (item s)
-            (let [[_ sp bullet gap body] (item s)
+            (let [[_ sp bullet _ body] (item s)
                   bullet (if (#{"*" "+"} bullet) "-" bullet)
-                  line (str ind sp bullet " " (inline body))]
-              (recur (inc i) cur md (into out (wrap line (+ (inc cur) (count sp) (count bullet) 1) cols))))
+                  b (inline body)
+                  line (str ind sp bullet " " b)
+                  ls (wrap line (+ (inc cur) (count sp) (count bullet) 1) cols)]
+              (recur (inc i) cur md (conj out {:lines ls :kind :prose :indent (count sp) :s [b (str bullet " ")]})))
 
             :else
-            (recur (inc i) cur md (into out (wrap (str ind (inline s)) (+ (inc cur) (lead s)) cols)))))))))
+            (let [t (inline s)
+                  ls (wrap (str ind t) (+ (inc cur) (lead s)) cols)
+                  sp (lead s)
+                  trimmed (str/trim t)
+                  prev (peek out)
+                  joins (and prev (= :prose (:kind prev)) (= "" (second (:s prev)))
+                             (= sp (:indent prev))
+                             (not (str/starts-with? trimmed "|"))
+                             (not (str/starts-with? (first (:s prev)) "|")))]
+              (if joins
+                (recur (inc i) cur md
+                       (conj (pop out) (-> prev (update :lines into ls) (update-in [:s 0] #(str % " " trimmed)))))
+                (recur (inc i) cur md (conj out {:lines ls :kind :prose :indent sp :s [trimmed ""]}))))))))))
+
+(defn convert
+  "Markdown TEXT (a string, or its lines) under a heading of LEVEL, as Org
+  lines: its body indented LEVEL+1, under a subheading one more; lines
+  wrapped to COLS cells when given."
+  [text opts]
+  (vec (mapcat :lines (convert-items text opts))))
 
 ;; The Inbox: the bodies under some headings, and every heading under those.
 

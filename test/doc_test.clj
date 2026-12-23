@@ -293,5 +293,94 @@
                         (map (juxt identity unseen) (filter string? (:ids vl))))))))
           714))
 
+(def gen-varv-thread-page
+  (gen/let [section (gen/elements [:waiting :stopped :followups :needs-attention :working :quiet])
+            execution (gen/elements [:working :done :stuck :none nil])
+            title gen-text
+            asks (gen/vector
+                  (gen/let [kind (gen/elements [:question :review :action])
+                            text gen-text
+                            opts (gen/vector gen-text 0 3)
+                            rec-idx (gen/one-of [(gen/return nil) (gen/choose 0 2)])
+                            pick-idx (gen/one-of [(gen/return nil) (gen/choose 0 2)])
+                            details (gen/one-of [(gen/return nil) (gen/return "See `foo` and **bar**\n```sh\necho hi\n```")])
+                            ans (gen/one-of [(gen/return nil) gen-text])]
+                    {:kind kind :text text :opts opts :rec-idx rec-idx :pick-idx pick-idx :details details :ans ans})
+                  0 3)
+            followups (gen/vector
+                       (gen/hash-map :title gen-text
+                                     :severity (gen/elements [:high :medium :low])
+                                     :why gen-text
+                                     :brief gen-text
+                                     :by (gen/elements ["W1" "W2"]))
+                       0 2)
+            final (gen/elements [nil :loading "Done with **bold** and `code`.\n\n**Next**\n- item one\n- item two"])
+            note (gen/one-of [(gen/return nil) gen-text])
+            progress (gen/one-of [(gen/return nil) (gen/return [])
+                                  (gen/vector (gen/hash-map :time (gen/return "12-22 10:00")
+                                                            :kind (gen/elements ["note" "milestone" "finished"])
+                                                            :text gen-text)
+                                              1 4)])
+            cols (gen/choose 36 120)
+            fold-seed (gen/vector gen/boolean 20)]
+    (let [asks (vec (map-indexed (fn [i {:keys [kind text opts rec-idx pick-idx details ans]}]
+                                   (let [os (vec (map-indexed (fn [j l] {:id (str "o" j) :label l}) opts))]
+                                     (cond-> {:id (str "a" (inc i)) :kind kind :text text :options os}
+                                       (and rec-idx (< rec-idx (count os))) (assoc :recommended (str "o" rec-idx))
+                                       (and pick-idx (< pick-idx (count os))) (assoc :picked (str "o" pick-idx))
+                                       (= kind :review) (assoc :revision "r1" :evidence-sha "1234567890")
+                                       details (assoc :details details)
+                                       ans (assoc :ans ans))))
+                                 asks))
+          followups (vec (map-indexed (fn [i f] (assoc f :id (str "f" (inc i)))) followups))
+          draft {:picks (into {} (keep #(when (:picked %) [(:id %) (:picked %)]) asks))
+                 :answers (into {} (keep #(when (:ans %) [(:id %) (:ans %)]) asks))
+                 :note note}]
+      {:section section
+       :row (cond-> {:id "T42" :title title :execution execution :asks asks :followups followups
+                     :draft draft :worker "W9" :history ["W8" "W9"] :line "latest update"}
+              final (assoc :final final :final-from "W9"))
+       :progress progress
+       :latest "W9"
+       :age "2h"
+       :cols cols
+       :fold-seed fold-seed})))
+
+(deftest varv-direct-thread-blocks
+  ;; Promise: varv's direct structured thread-doc-page + thread-blocks covers
+  ;; every visible line consecutively under any width and fold set, preserves
+  ;; every open ask/follow-up card, option flags, folded flags, and progress rows
+  ;; without round-tripping through Org text or regex reparsing.
+  (let [folded-seen (atom 0)
+        cards-seen (atom 0)
+        prog-seen (atom 0)]
+    (holds? trials
+            (prop/for-all [{:keys [section row progress latest age cols fold-seed]} gen-varv-thread-page]
+              (let [{:keys [lines items]} (vv/thread-doc-page {:section section :row row :progress progress :latest latest :age age} cols)
+                    heads (vv/outline lines)
+                    folds (set (keep (fn [[h f]] (when f (:key h))) (map vector heads (concat fold-seed (repeat false)))))
+                    {vl :lines src :src} (vv/fold-view lines folds)
+                    bs (doc/thread-blocks items vl src)
+                    vis-cards (filter #(= "card" (first %)) bs)
+                    vis-progs (filter #(= "progress" (first %)) bs)]
+                (swap! folded-seen + (count (filter #(pos? (bit-and (nth % 5) doc/flag-folded)) bs)))
+                (swap! cards-seen + (count vis-cards))
+                (swap! prog-seen + (count vis-progs))
+                (and (covers? bs (count vl))
+                     (= "heading" (first (first bs)))
+                     ;; When top heading is not folded, every ask & follow-up card appears with exact id and depth 1.
+                     (if (contains? folds "T42")
+                       (pos? (bit-and (nth (first bs) 5) doc/flag-folded))
+                       (and (= (concat (map :id (:asks row)) (map :id (:followups row)))
+                               (map #(first (str/split (nth % 7) #" · ")) vis-cards))
+                            (every? #(= 1 (nth % 3)) vis-cards)
+                            (or (contains? folds "T42/History")
+                                (not (seq progress))
+                                (= (count progress) (count vis-progs))))))))
+            716)
+    (is (> @folded-seen 10) "reach: folded headings")
+    (is (> @cards-seen 50) "reach: ask/follow-up cards")
+    (is (> @prog-seen 20) "reach: progress rows")))
+
 (let [{:keys [fail error]} (run-tests 'doc-test)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

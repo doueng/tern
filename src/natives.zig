@@ -889,7 +889,8 @@ fn sgtg2Prose(args: []Value) E!Value {
 
 /// (set-doc! handle [[kind line lines depth tone flags indent s0 s1 s2 s3] ...]):
 /// what the buffer's lines are, as doc.zig's blocks (kind and tone their
-/// names as strings), for SGTG v2 to lay out in place of its cells. Set
+/// names as strings), for SGTG v2 to lay out in place of its cells. Inline
+/// style runs in s3 are parsed once here into Doc.runs (doc.Doc.add). Set
 /// after the text: an edit since makes the doc stale until it is set again.
 /// An empty vector or nil takes the doc away.
 fn setDoc(args: []Value) E!Value {
