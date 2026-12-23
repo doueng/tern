@@ -52,6 +52,9 @@ const libs = [_]snabb.Lib{
 /// At the end of a boot from source: the natives, so the image has them.
 fn init() anyerror!void {
     try natives.define();
+    // tern.core already exists as a namespace from natives.define(), so load
+    // its Clojure wrapper explicitly before requiring the rest of Tern.
+    _ = try eval(libs[0].src);
     // Tern's namespaces are read and compiled here, once, so the image
     // holds them and a start only maps it.
     _ = try eval("(require 'tern.api 'tern.reload 'tern.resume 'tern.control 'tern.pair 'tern.main 'tern.default 'tern.mod.lisp 'tern.mod.org 'tern.mod.jj 'tern.mod.lsp 'tern.mod.rex 'tern.tree.plan 'tern.tree.fs 'tern.mod.tree 'tern.varv.view 'tern.mod.varv 'tern.mod.notify 'tern.utkik.client 'tern.utkik.view 'tern.mod.utkik)");

@@ -46,6 +46,7 @@ pub var src: u1 = 0;
 /// The terminal of a pair that last said it has the focus (?1004), or null
 /// when neither has: only wantFocus asks for the reports.
 pub var focus: ?u1 = null;
+var focus_event: ?u1 = null;
 var focus_wanted = false;
 
 /// Bytes read and not yet decoded, per terminal; in_buf and in_len are
@@ -122,6 +123,7 @@ pub fn attach(in: posix.fd_t, out_fd: posix.fd_t) !void {
     write("\x1b[>1u");
     flushTo(1);
     to(0);
+    wantFocus();
     setup_due[1] = true;
 }
 
@@ -135,6 +137,7 @@ pub fn detach() void {
     if (focus_wanted) reportFocus("\x1b[?1004l");
     focus_wanted = false;
     focus = null;
+    focus_event = null;
     to(1);
     setup_due[1] = false;
     write("\x1b[<u\x1b[0m\x1b[?2004l\x1b[?25h\x1b[2 q\x1b[?1049l");
@@ -148,6 +151,14 @@ pub fn detach() void {
     fd_out[1] = -1;
     in_lens[1] = 0;
     if (src == 1) src = 0;
+}
+
+/// The terminal of a pair that last reported focus-in (\x1b[I]) since the
+/// last sync, or null. Consumed once so ed.cur stays the single source of
+/// truth for focus.
+pub fn takeFocus() ?u1 {
+    defer focus_event = null;
+    return focus_event;
 }
 
 /// Asks both terminals of a pair to report focus, once per pair. A click or
@@ -422,6 +433,11 @@ fn csi(b: []const u8) Key {
         'Z' => keys.tab | keys.shift,
         'I' => blk: {
             focus = src;
+            focus_event = src;
+            break :blk null;
+        },
+        'O' => blk: {
+            if (focus == src) focus = null;
             break :blk null;
         },
         '~' => blk: {

@@ -177,6 +177,10 @@ pub fn run(v: *Vim, line_: []const u8) anyerror!void {
     line = line;
 }
 
+fn leaveInsert(v: *Vim) void {
+    if (v.mode == .insert or v.mode == .replace) v.feed(keys.esc, true, false) catch {};
+}
+
 fn startsWithAny(s: []const u8, ps: []const []const u8) bool {
     for (ps) |p| if (std.mem.startsWith(u8, s, p)) return true;
     return false;
@@ -279,14 +283,21 @@ fn runOne(v: *Vim, line: []const u8) !void {
         ed.show(try ed.scratch("[No Name]", ""));
         return;
     }
-    if (eql(u8, full, "buffer")) return bufferCmd(v, arg, r);
-    if (eql(u8, full, "bnext") or eql(u8, full, "bprevious")) return cycle(v, eql(u8, full, "bnext"));
+    if (eql(u8, full, "buffer")) {
+        leaveInsert(v);
+        return bufferCmd(v, arg, r);
+    }
+    if (eql(u8, full, "bnext") or eql(u8, full, "bprevious")) {
+        leaveInsert(v);
+        return cycle(v, eql(u8, full, "bnext"));
+    }
     if (eql(u8, full, "bdelete")) {
         const h = ed.win().buf;
         if (!bang and b.dirty() and !ed.curSlot().scratch) {
             ed.errorMsg("E89: No write since last change for buffer (add ! to override)", .{});
             return;
         }
+        leaveInsert(v);
         try ed.closeBuffer(h);
         return;
     }
@@ -301,8 +312,12 @@ fn runOne(v: *Vim, line: []const u8) !void {
         if (eql(u8, full, "vnew")) ed.show(try ed.scratch("[No Name]", "")) else if (arg.len > 0) ed.show(try ed.visit(arg));
         return;
     }
-    if (eql(u8, full, "only")) return ed.onlyWindow();
+    if (eql(u8, full, "only")) {
+        leaveInsert(v);
+        return ed.onlyWindow();
+    }
     if (eql(u8, full, "close")) {
+        leaveInsert(v);
         if (!ed.closeWindow()) ed.errorMsg("E444: Cannot close last window", .{});
         return;
     }

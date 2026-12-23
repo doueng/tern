@@ -60,8 +60,8 @@
 
 (defn in-window [w f]
   (let [back (tern.core/window)]
-    (tern.core/select-window! (:index w))
-    (try (f) (finally (tern.core/select-window! back)))))
+    (tern.core/select-window! (:index w) :raw)
+    (try (f) (finally (tern.core/select-window! back :raw)))))
 
 (defn glass! [& {:keys [cursor]}]
   (t/ex! (str "setlocal " glass-style (if cursor " cursor nocursorline" " nocursor cursorline"))))

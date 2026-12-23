@@ -218,7 +218,7 @@
       (swap! state assoc :focused key-from)
       (when (not= screen key-from)
         (when-let [w (first-window-on key-from split)]
-          ((requiring-resolve 'tern.default/switch-window!) #(tern.core/select-window! (:index w))))))))
+          (tern.core/select-window! (:index w)))))))
 
 (defn after-key!
   "After a command: when it moved Tern's focus into the other pane, Rex

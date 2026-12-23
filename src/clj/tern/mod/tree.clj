@@ -31,10 +31,10 @@
   before, unless f closed it."
   [i f]
   (let [before (tern.core/window)]
-    (tern.core/select-window! i)
+    (tern.core/select-window! i :raw)
     (try (f)
          (finally (when (some #(= before (:index %)) (tern.core/windows))
-                    (tern.core/select-window! before))))))
+                    (tern.core/select-window! before :raw))))))
 
 (defn- in-tree [f] (when-let [i (tree-window)] (in-window i f)))
 

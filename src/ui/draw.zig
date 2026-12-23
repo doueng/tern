@@ -8,6 +8,7 @@ const test_seed = @import("../core/test_seed.zig");
 const trace = @import("trace");
 const sys = @import("sys");
 const term = @import("term.zig");
+const keys = @import("../keys.zig");
 const sgtg2_backend = @import("sgtg2.zig");
 const doc = @import("doc.zig");
 const doc_sgtg2 = @import("doc_sgtg2.zig");
@@ -1015,15 +1016,18 @@ fn drawSeparators(ed: *Editor) void {
     }
 }
 
-/// The window the next key goes to: the current one, except in a pair whose
-/// other terminal has the focus (a click, a window key), where the next key
-/// moves to the window there first (tern.pair/before-key!).
-fn keyWindow(ed: *const Editor) usize {
+/// Syncs ed.cur with any terminal focus-in report (\x1b[I]) from a pair
+/// terminal, so ed.cur is the single source of truth for focus. Leaving a
+/// window that was in Insert or Replace returns it to Normal mode cleanly.
+pub fn syncFocus(ed: *Editor, v: *Vim) void {
+    const on = term.takeFocus() orelse return;
     const split_at = ed.pair_split;
-    const on = term.focus orelse return ed.cur;
-    if (split_at == 0 or @intFromBool(ed.wins[ed.cur].y >= split_at) == on) return ed.cur;
-    for (&ed.wins, 0..) |*w, i| if (w.used and @intFromBool(w.y >= split_at) == on) return i;
-    return ed.cur;
+    if (split_at == 0 or @intFromBool(ed.wins[ed.cur].y >= split_at) == on) return;
+    for (&ed.wins, 0..) |*w, i| if (w.used and @intFromBool(w.y >= split_at) == on) {
+        if (v.mode == .insert or v.mode == .replace) v.feed(keys.esc, true, false) catch {};
+        ed.cur = @intCast(i);
+        return;
+    };
 }
 
 /// The windows in rows [r0..r1) whose buffer has a doc (set-doc!) that
@@ -1038,7 +1042,6 @@ fn docViews(ed: *Editor, r0: u16, r1: u16, editing_text: bool) []const doc_sgtg2
     const p = &ed.popup;
     if (editing_text or (p.visible and p.at_cursor)) return &.{};
     const free = if (p.visible) rows -| 2 -| popupRows(p) else rows;
-    const key_win = keyWindow(ed);
     var shown: usize = 0;
     for (&ed.wins) |*w| shown += @intFromBool(w.used);
     var n: usize = 0;
@@ -1057,7 +1060,7 @@ fn docViews(ed: *Editor, r0: u16, r1: u16, editing_text: bool) []const doc_sgtg2
             .top = w.top,
             .cursor = text.lineOf(b, @min(w.cursor, b.len())),
             .select = ed.local(s, "cursorline"),
-            .focus = if (shown == 1) .alone else if (i == key_win) .keys else .other,
+            .focus = if (shown == 1) .alone else if (i == ed.cur) .keys else .other,
             .hidden = ed.hidden(w.buf),
         };
         n += 1;
@@ -1099,6 +1102,7 @@ pub fn frame(ed: *Editor, v: *Vim) void {
     // module runs) changes the layout without a resize. A walk of at
     // most 64 windows.
     ed.arrange();
+    syncFocus(ed, v);
     for (grid[0..rows]) |*row| @memset(row[0..cols], .{});
     for (&ed.wins, 0..) |*w, i| if (w.used) drawWindow(ed, v, i, i == ed.cur);
     drawSeparators(ed);
@@ -1138,7 +1142,6 @@ pub fn frame(ed: *Editor, v: *Vim) void {
             const bot_r = rows -| top_r;
             if (term.cellSizeOf(1)) |px| sgtg2_backend.pair.syncMetrics(px.w, px.h);
             sgtg2_backend.pair.glass = ed.opts.glass;
-            term.wantFocus();
             sgtg2_backend.global.publishGridSlice(&grid, &prev, &prev_valid, 0, top_r, cols, cy, cx, cur_style, cur_vis and cy < top_r, docViews(ed, 0, top_r, editing_text));
             sgtg2_backend.pair.publishGridSlice(&grid, &prev, &prev_pair_valid, top_r, bot_r, cols, cy -| top_r, cx, cur_style, cur_vis and cy >= top_r, docViews(ed, top_r, rows, editing_text));
         } else {
@@ -1919,6 +1922,7 @@ test "a pair attached shows no blank screen before its first frame, and its firs
     try drain(bot.master, &got);
     // Before the first frame: only keyboard/focus setup, no alternate screen or clear.
     try t.expect(countOf(got.items, "\x1b[>1u") == 1);
+    try t.expect(countOf(got.items, "\x1b[?1004h") == 1);
     try t.expect(countOf(got.items, "\x1b[?1049h") == 0);
     try t.expect(countOf(got.items, "\x1b[2J") == 0);
     got.clearRetainingCapacity();
@@ -2193,6 +2197,7 @@ test "property: the one frame is around the window the next key goes to, whichev
             sys.close(bot.slave);
             sys.close(keys_in[1][0]);
             term.focus = null;
+            _ = term.takeFocus();
         };
         defer invalidate();
         invalidate();
@@ -2208,17 +2213,18 @@ test "property: the one frame is around the window the next key goes to, whichev
         try ed.splitBelow(bot_n);
         ed.show(hs[1]);
         const wins = [_]usize{ top_i, ed.cur };
-        var cur: usize = 1;
-        var focus: ?usize = null;
+        var want: usize = 1;
+        var had_focus = false;
         // Swarm: some cases never switch windows, others never report focus.
         var active: [@typeInfo(Op).@"enum".field_names.len]bool = undefined;
         for (&active) |*a| a.* = r.boolean();
         for (0..r.intRangeAtMost(usize, 1, 25)) |_| {
             const op = r.enumValue(Op);
+            const before = want;
             if (active[@backingInt(op)]) switch (op) {
                 .select => {
-                    cur = r.uintLessThan(usize, 2);
-                    ed.cur = @intCast(wins[cur]);
+                    want = r.uintLessThan(usize, 2);
+                    ed.cur = @intCast(wins[want]);
                 },
                 // Focus moves to F: F says it has it and the other that it
                 // lost it, in either order.
@@ -2234,7 +2240,11 @@ test "property: the one frame is around the window the next key goes to, whichev
                         };
                     };
                     while (term.pending()) _ = term.next();
-                    if (two) focus = f;
+                    if (two) {
+                        want = f;
+                        had_focus = true;
+                        reach.away += @intFromBool(f != before);
+                    }
                 },
                 // Both lose it: another app has the focus, and coming back
                 // goes to where it was.
@@ -2247,9 +2257,8 @@ test "property: the one frame is around the window the next key goes to, whichev
                 .idle => {},
             };
             frame(ed, &v);
-            const want = focus orelse cur;
-            if (two and focus == null) reach.before += 1;
-            if (focus) |f| reach.away += @intFromBool(f != cur);
+            try t.expectEqual(wins[want], ed.cur);
+            if (two and !had_focus) reach.before += 1;
             reach.single += @intFromBool(!two);
             var frames: usize = 0;
             for (backs[0..terms], 0..) |b, ti| {

@@ -149,6 +149,7 @@ fn readKey(args: []Value) E!Value {
         }
     }
     const k = term.next();
+    draw.syncFocus(&ed, &vim);
     if (k == keys.none) return .nil;
     // Typing lets a selection go, as in a terminal.
     sgtg2_backend.global.sel = .{};
@@ -1446,6 +1447,7 @@ const entries = [_]Entry{
     .{ .name = "pair-detach!", .f = pairDetach },
     .{ .name = "pair-close!", .f = pairClose },
     .{ .name = "pair", .f = pairInfo },
+    .{ .name = "select-window-raw!", .f = selectWindow },
     .{ .name = "select-window!", .f = selectWindow },
     .{ .name = "scroll-window!", .f = scrollWindow },
     .{ .name = "split-below!", .f = splitBelow },

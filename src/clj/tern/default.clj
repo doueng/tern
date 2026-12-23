@@ -133,14 +133,14 @@
   (let [cur (:handle (t/buffer))
         bs (sort-by #(if (= cur (:handle %)) 1 0) (tern.core/buffers))]
     (when-let [b (t/select "Buffer: " bs :display (fn [b] (str (:name b) (when (:dirty b) " ●") "  " (or (:path b) ""))))]
-      (tern.core/show-buffer! (:handle b)))))
+      (tern.core/switch-window! #(tern.core/show-buffer! (:handle b)) {:save? false :restore? false}))))
 
 (defcommand save-buffer "Write this buffer." [] (t/ex! "w"))
 (defcommand save-all "Write every changed buffer." [] (t/ex! "wa"))
-(defcommand kill-buffer "Close this buffer." [] (t/ex! "bd"))
-(defcommand next-buffer "The next buffer." [] (t/ex! "bn"))
-(defcommand previous-buffer "The previous buffer." [] (t/ex! "bp"))
-(defcommand last-buffer "The buffer shown before this one." [] (t/ex! "b#"))
+(defcommand kill-buffer "Close this buffer." [] (tern.core/switch-window! #(t/ex! "bd") {:save? false :restore? false}))
+(defcommand next-buffer "The next buffer." [] (tern.core/switch-window! #(t/ex! "bn") {:save? false :restore? false}))
+(defcommand previous-buffer "The previous buffer." [] (tern.core/switch-window! #(t/ex! "bp") {:save? false :restore? false}))
+(defcommand last-buffer "The buffer shown before this one." [] (tern.core/switch-window! #(t/ex! "b#") {:save? false :restore? false}))
 (defcommand quit "Quit, asking about unsaved buffers." [] (t/ex! "qa"))
 (defcommand quit-force "Quit without saving." [] (t/ex! "qa!"))
 
@@ -180,25 +180,10 @@
 ;; Windows: inside Tern first, then Kaj panes and segel windows at the
 ;; edge, through keyleader when it is installed.
 
-;; Insert/Replace state is the buffer's, as in evil: C-k from a box you type in
-;; leaves Insert there, and C-j back returns to the mode and cursor you left.
-(defonce left-in-insert (atom {}))
-
-(defn- prune-left-in-insert!
-  "Drop handles of closed buffers so left-in-insert stays bounded."
-  []
-  (let [live (into #{} (map :handle) (tern.core/buffers))]
-    (swap! left-in-insert (fn [m] (into {} (filter (fn [[h _]] (live h))) m)))))
-
-(defn- resume-insert!
-  "Back in Insert or Replace at the cursor this buffer had when focus left it."
-  []
-  (let [h (:handle (t/buffer))]
-    (when-let [{:keys [cursor mode]} (get @left-in-insert h)]
-      (swap! left-in-insert dissoc h)
-      (when-not (= mode (tern.core/mode))
-        (tern.core/feed-keys (if (= mode :replace) "R" "i"))
-        (tern.core/set-cursor! (min cursor (tern.core/buf-len)))))))
+;; Insert/Replace state lives centrally in tern.core so select-window!,
+;; pair clicks, navigate, and window/buffer commands all share one path.
+(def left-in-insert tern.core/left-in-insert)
+(def switch-window! tern.core/switch-window!)
 
 (defn keyleader
   "The desktop's keyleader, which Tern's window keys fall through to at its
@@ -209,26 +194,11 @@
   (let [p (or (System/getenv "TERN_KEYLEADER") (str (System/getenv "HOME") "/.local/bin/keyleader"))]
     (when (and (seq p) (.exists (java.io.File. ^String p))) p)))
 
-(defn switch-window!
-  "Runs GO, which moves the focus to another window: the buffer left keeps
-  its Insert or Replace, and the one arrived at gets back its own."
-  [go]
-  (let [m (tern.core/mode)]
-    (prune-left-in-insert!)
-    ;; <C-w> in Insert/Replace edits the buffer: leave it first.
-    ;; Leaving a buffer in Normal/Visual clears any stale saved Insert/Replace state.
-    (if (#{:insert :replace} m)
-      (do (swap! left-in-insert assoc (:handle (t/buffer)) {:cursor (tern.core/cursor) :mode m})
-          (tern.core/feed-keys "<Esc>"))
-      (swap! left-in-insert dissoc (:handle (t/buffer))))
-    (go)
-    (resume-insert!)))
-
 (defn navigate [dir]
   (let [before (tern.core/window)
         cmd ({"left" "h" "down" "j" "up" "k" "right" "l"} dir)
         n-before (count (tern.core/buffers))]
-    (switch-window! #(tern.core/feed-keys (str "<C-w>" cmd)))
+    (tern.core/switch-window! #(tern.core/feed-keys (str "<C-w>" cmd)))
     (when (= before (tern.core/window))
       (when-let [kl (keyleader)]
         (future (try (t/sh "/" kl "nav" dir "from Tern edge") (catch Throwable _ nil)))))
@@ -239,9 +209,9 @@
 
 (defcommand split-below "Split the window, the new one below." [] (t/ex! "split"))
 (defcommand split-right "Split the window, the new one right." [] (t/ex! "vsplit"))
-(defcommand close-window "Close this window." [] (t/ex! "close"))
-(defcommand only-window "Keep only this window (maximize)." [] (t/ex! "only"))
-(defcommand next-window "The next window." [] (tern.core/feed-keys "<C-w>w"))
+(defcommand close-window "Close this window." [] (tern.core/switch-window! #(t/ex! "close") {:save? false :restore? false}))
+(defcommand only-window "Keep only this window (maximize)." [] (tern.core/switch-window! #(t/ex! "only") {:save? false :restore? false}))
+(defcommand next-window "The next window." [] (tern.core/switch-window! #(tern.core/feed-keys "<C-w>w") {:save? false :restore? false}))
 (defcommand balance-windows "Make the windows the same size (they always are)." [] (t/message "windows split evenly"))
 
 ;; Line numbers start off. SPC t l cycles this

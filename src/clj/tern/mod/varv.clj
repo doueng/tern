@@ -95,8 +95,8 @@
   "(F) with window W current, then the one that was."
   [w f]
   (let [back (tern.core/window)]
-    (tern.core/select-window! (:index w))
-    (try (f) (finally (tern.core/select-window! back)))))
+    (tern.core/select-window! (:index w) :raw)
+    (try (f) (finally (tern.core/select-window! back :raw)))))
 
 (def glass-style
   "varv's look, on every surface (T426): no mode line and no ~ after the end
