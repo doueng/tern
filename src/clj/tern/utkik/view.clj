@@ -17,7 +17,7 @@
 
 (def filters
   "The source filter f cycles through: every source, then one each."
-  [nil :varv :agy :local])
+  [nil :ticket :varv :agy :obs :local])
 
 (defn next-filter
   "The filter after F in `filters`; one not in it goes back to all."
@@ -29,10 +29,18 @@
 
 (defn source-tag
   "The compact tag of SOURCE: [varv], [agy], [local], or the first five
-  letters of another source's name."
-  [source]
-  (let [n (if (some? source) (name source) "?")]
-    (str "[" (subs n 0 (min 5 (count n))) "]")))
+  letters of another source's name. A thread T with :meta :ticket shows
+  [NEON] or [OPUS] for its active executor."
+  ([source]
+   (let [n (if (some? source) (name source) "?")]
+     (str "[" (subs n 0 (min 5 (count n))) "]")))
+  ([source meta]
+   (if-let [exec (get-in meta [:ticket :executor])]
+     (case (kw exec)
+       :agy "[NEON]"
+       :varv "[OPUS]"
+       (source-tag source))
+     (source-tag source))))
 
 (defn handle-of
   "Thread T's short display handle: :handle, else the external id, else what
@@ -110,12 +118,12 @@
 
 (defn row-line
   "Thread T as one list line of WIDTH columns at NOW-MS: unseen dot, status,
-  source tag, handle, title, open cards (2? decisions, 1t triage) and age."
+  source/executor tag, handle, title, open cards (2? decisions, 1t triage) and age."
   [t width now-ms]
   (let [right (row-right t now-ms)
         rw (max 4 (count right))
         prefix (str (if (:unread t) "•" " ") (get glyphs (kw (:status t)) "·") " "
-                    (format "%-7s" (source-tag (:source t))) " " (format "%-8s" (cut (handle-of t) 8)) " ")
+                    (format "%-7s" (source-tag (:source t) (:meta t))) " " (format "%-8s" (cut (handle-of t) 8)) " ")
         tw (max 8 (- width (count prefix) 1 rw))]
     (str prefix (format (str "%-" tw "s") (cut (one-line (:title t)) tw)) " " (format (str "%" rw "s") right))))
 
@@ -158,19 +166,23 @@
 
 (defn list-lines
   "The thread list of DATA at WIDTH and NOW-MS, archived ones as one row
-  unless SHOW-ARCHIVED: {:lines :ids}, IDS the thread id on each line (or
-  :archived, or nil). A blank line parts the groups."
-  [data width now-ms show-archived]
-  (let [rs (rows data)
-        archived (filter #(= :archived (group (:bucket %))) rs)
-        live (remove #(= :archived (group (:bucket %))) rs)
-        line (fn [t] [(row-line t width now-ms) (:id t) (row-doc t now-ms)])
-        shown (concat (apply concat (interpose [["" nil nil]] (for [g (partition-by (comp group :bucket) live)] (map line g))))
-                      (when (seq archived)
-                        (cons [(str "  " (if show-archived "▾" "▸") " " (count archived) " archived") :archived [:archived (count archived) show-archived]]
-                              (when show-archived (map line archived))))
-                      [["" nil nil] [legend nil [:legend legend]]])]
-    {:lines (mapv first shown) :ids (mapv second shown) :doc (mapv #(nth % 2) shown)}))
+  unless SHOW-ARCHIVED: {:lines :ids :doc}, IDS the thread id on each line
+  (or :archived, or nil). A blank line parts the groups. Optional POLICY
+  appends the inferred accept-mode to the legend."
+  ([data width now-ms show-archived] (list-lines data width now-ms show-archived nil))
+  ([data width now-ms show-archived policy]
+   (let [rs (rows data)
+         archived (filter #(= :archived (group (:bucket %))) rs)
+         live (remove #(= :archived (group (:bucket %))) rs)
+         line (fn [t] [(row-line t width now-ms) (:id t) (row-doc t now-ms)])
+         mode (some-> (:accept-mode policy) name)
+         leg (if mode (str legend "   mode:" mode) legend)
+         shown (concat (apply concat (interpose [["" nil nil]] (for [g (partition-by (comp group :bucket) live)] (map line g))))
+                       (when (seq archived)
+                         (cons [(str "  " (if show-archived "▾" "▸") " " (count archived) " archived") :archived [:archived (count archived) show-archived]]
+                               (when show-archived (map line archived))))
+                       [["" nil nil] [leg nil [:legend leg]]])]
+     {:lines (mapv first shown) :ids (mapv second shown) :doc (mapv #(nth % 2) shown)})))
 
 (defn shown-ids
   "The thread ids the list of DATA shows, in order."
@@ -256,13 +268,26 @@
                                               (when tok (str (tokens tok) " tok"))]))]
       (when-not (str/blank? s) (cut s 40)))))
 
+(defn ticket-tag
+  "Compact tag of thread T's :meta :ticket, or nil: executor (NEON/OPUS),
+  phase, parent link, and short spec SHA."
+  [t]
+  (when-let [{:keys [phase executor parent spec-sha]} (get-in t [:meta :ticket])]
+    (let [who (case (kw executor) :agy "NEON" :varv "OPUS" nil)
+          s (str/join " " (remove str/blank? [who
+                                              (some-> phase name)
+                                              (when parent (str "<-" parent))
+                                              (when (and spec-sha (pos? (count (str spec-sha))))
+                                                (str "spec:" (subs (str spec-sha) 0 (min 8 (count (str spec-sha))))))]))]
+      (when-not (str/blank? s) (cut s 44)))))
+
 (defn title-line
   "Thread T's level-1 heading at NOW-MS: bucket, source, handle, title,
-  then status, agy's tag, project and age."
+  then status, ticket/agy tag, project and age."
   [t now-ms]
   (let [bucket (str/upper-case (name (or (kw (:bucket t)) :quiet)))
-        tail (str/join " · " (remove str/blank? [(some-> (:status t) name) (agy-tag t) (cut (one-line (:project t)) 16) (age (:updated-at t) now-ms)]))]
-    (str "* " bucket " " (source-tag (:source t)) " " (handle-of t) " " (one-line (:title t)) (when-not (str/blank? tail) (str "  " tail)))))
+        tail (str/join " · " (remove str/blank? [(some-> (:status t) name) (ticket-tag t) (agy-tag t) (cut (one-line (:project t)) 16) (age (:updated-at t) now-ms)]))]
+    (str "* " bucket " " (source-tag (:source t) (:meta t)) " " (handle-of t) " " (one-line (:title t)) (when-not (str/blank? tail) (str "  " tail)))))
 
 (defn last-message
   "[from text] of thread T's latest word: its :final, else its last message,

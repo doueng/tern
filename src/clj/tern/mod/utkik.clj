@@ -176,10 +176,10 @@
       (goto-line! thread-buf (if before (land tl src before) (or (v/first-card-line vl) 0))))))
 
 (defn draw-list! []
-  (let [{:keys [selected show-archived loaded?] :as st} @inbox
+  (let [{:keys [selected show-archived loaded? policy] :as st} @inbox
         w (or (some-> (window-of list-buf) :w) 60)
         {:keys [lines ids] rows :doc} (if loaded?
-                                       (v/list-lines (shown-data st) (max 30 (- w 2)) (now-ms) show-archived)
+                                       (v/list-lines (shown-data st) (max 30 (- w 2)) (now-ms) show-archived policy)
                                        {:lines ["Loading…"] :ids [nil]})]
     (swap! inbox assoc :list-ids (vec ids))
     (show! list-buf (str/join "\n" lines) :doc (when rows (doc/list-blocks rows)))
@@ -199,8 +199,11 @@
 
 (defn badge! []
   (let [n (get-in @inbox [:data :badge] 0)
-        f (:filter @inbox)]
-    (tern.core/status! (str (if (pos? n) (str "utkik ● " n) "") (when f (str " [" (name f) "]"))))))
+        f (:filter @inbox)
+        mode (some-> (get-in @inbox [:policy :accept-mode]) name)]
+    (tern.core/status! (str (if (pos? n) (str "utkik ● " n) "")
+                            (when mode (str " [" mode "]"))
+                            (when f (str " [" (name f) "]"))))))
 
 (defn redraw! []
   (badge!)
@@ -222,14 +225,16 @@
     (reset! refreshing :again)
     (do (reset! refreshing :running)
         (let [sel0 (:selected @inbox)]
-          (async! #(let [data (call! :sections {:include-archived true})]
-                     {:data data :full (fetch-full sel0)})
-                  (fn [{:keys [data full]}]
+          (async! #(let [data (call! :sections {:include-archived true})
+                         pol (try (call! :policy {}) (catch Throwable _ nil))]
+                     {:data data :policy pol :full (fetch-full sel0)})
+                  (fn [{:keys [data policy full]}]
                     (let [again (= :again @refreshing)]
                       (reset! refreshing :idle)
                       (swap! inbox (fn [st]
                                      (let [before (v/shown-ids (shown-data st) (:show-archived st))
                                            st' (cond-> (assoc st :data data :loaded? true)
+                                                 policy (assoc :policy policy)
                                                  (and sel0 full) (assoc-in [:full sel0] full))
                                            d' (shown-data st')
                                            now (v/shown-ids d' (:show-archived st'))
@@ -681,15 +686,35 @@
 
 (defn views [] (when (frontend?) [{:id "inbox" :title "Utkik inbox"}]))
 
-;;; Keys: the varv Inbox's, plus c (new thread) and f (source filter).
+(def ^:private mode-order [:off :observe :auto])
+
+(defcommand utkik-cycle-mode "Cycle inferred accept-mode: off -> observe -> auto (g m)." []
+  (let [cur (or (get-in @inbox [:policy :accept-mode]) :observe)
+        i (.indexOf ^java.util.List mode-order cur)
+        nxt (get mode-order (mod (inc (max 0 i)) (count mode-order)))]
+    (act! :set-accept-mode! {:mode nxt} (str "utkik accept-mode: " (name nxt)))))
+
+(defcommand utkik-ingest "Ingest a new trigger through utkik's Z3 policy gate and Jev classifier (g i)." []
+  (when-let [text (not-empty (str/trim (str (t/prompt "Ingest trigger (#design / #small optional): "))))]
+    (act! :ingest! {:source :tern :actor :owner :kind :explicit :text text}
+          #(str "ingested: " (or (:ticket %) (some-> (:verdict %) name) "ok")))))
+
+(defcommand utkik-stop-ticket "Permanently withdraw the selected ticket's mandate (X)." []
+  (let [tid (thread-here)]
+    (if (str/starts-with? (str tid) "ticket:")
+      (act! :stop-ticket! {:ticket tid :reason "Stopped from Tern"} (str "stopped mandate " tid))
+      (t/message "X: only applies to a ticket thread"))))
+
+;;; Keys: the varv Inbox's, plus c (new thread), f (source filter), g m (mode), g i (ingest), X (stop mandate).
 
 (def action-keys
   [["RET" "utkik-ret"] ["." "utkik-pick-recommended"] ["i" "utkik-answer"] ["s" "utkik-send"]
-   ["A" "utkik-approve"] ["a" "utkik-accept"] ["d" "utkik-defer"] ["x" "utkik-cancel"] ["D" "utkik-dismiss"]
-   ["c" "utkik-new-thread"] ["f" "utkik-filter"] ["r" "utkik-read"] ["m" "utkik-read"] ["M" "utkik-read-all"]
-   ["U" "utkik-unread"] ["u" "utkik-reopen"] ["J" "utkik-jjui"] ["n" "utkik-next-decision"] ["p" "utkik-previous-decision"]
-   ["o" "utkik-other-pane"] ["g v" "utkik-inbox-toggle-view"] ["g r" "utkik-inbox-refresh"] ["g ?" "utkik-help"]
-   ["S-TAB" "utkik-fold-all"] ["q" "utkik-quit"]])
+   ["A" "utkik-approve"] ["a" "utkik-accept"] ["d" "utkik-defer"] ["x" "utkik-cancel"] ["X" "utkik-stop-ticket"]
+   ["D" "utkik-dismiss"] ["c" "utkik-new-thread"] ["f" "utkik-filter"] ["r" "utkik-read"] ["m" "utkik-read"]
+   ["M" "utkik-read-all"] ["U" "utkik-unread"] ["u" "utkik-reopen"] ["J" "utkik-jjui"]
+   ["n" "utkik-next-decision"] ["p" "utkik-previous-decision"] ["o" "utkik-other-pane"]
+   ["g v" "utkik-inbox-toggle-view"] ["g r" "utkik-inbox-refresh"] ["g m" "utkik-cycle-mode"]
+   ["g i" "utkik-ingest"] ["g ?" "utkik-help"] ["S-TAB" "utkik-fold-all"] ["q" "utkik-quit"]])
 
 (def inbox-keys (conj action-keys ["TAB" "utkik-fold"]))
 

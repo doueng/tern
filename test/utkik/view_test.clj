@@ -368,5 +368,22 @@
   (is (= "/x/utkik" (client/data-dir {"XDG_DATA_HOME" "/x"})))
   (is (str/ends-with? (client/data-dir {}) "/.local/share/utkik")))
 
+(deftest ticket-badges-and-policy-mode
+  (let [neon-t {:id "ticket:U4" :handle "U4" :source :ticket :bucket :needs-decision :status :on-you
+                :title "Control plane" :updated-at (str (java.time.Instant/ofEpochMilli now-ms))
+                :meta {:ticket {:id "U4" :phase :awaiting-design-approval :executor :agy :spec-sha "abcdef123456"}}
+                :cards []}
+        opus-t {:id "ticket:U4.1" :handle "U4.1" :source :ticket :bucket :working :status :working
+                :title "Outbox" :updated-at (str (java.time.Instant/ofEpochMilli now-ms))
+                :meta {:ticket {:id "U4.1" :parent "U4" :phase :implementing :executor :varv :spec-sha "abcdef123456"}}
+                :cards []}
+        data {:badge 1 :sections [{:bucket :needs-decision :threads [neon-t]} {:bucket :working :threads [opus-t]}]}
+        {:keys [lines]} (v/list-lines data 70 now-ms false {:accept-mode :observe})]
+    (is (some #(str/includes? % "[NEON]") lines))
+    (is (some #(str/includes? % "[OPUS]") lines))
+    (is (str/includes? (last lines) "mode:observe"))
+    (is (str/includes? (v/title-line neon-t now-ms) "NEON awaiting-design-approval spec:abcdef12"))
+    (is (str/includes? (v/title-line opus-t now-ms) "OPUS implementing <-U4 spec:abcdef12"))))
+
 (let [{:keys [fail error]} (run-tests 'utkik-view-test)]
   (when (pos? (+ fail error)) (System/exit 1)))
