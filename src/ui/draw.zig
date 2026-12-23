@@ -1917,8 +1917,11 @@ test "a pair attached shows no blank screen before its first frame, and its firs
     var got: std.ArrayList(u8) = .empty;
     defer got.deinit(t.allocator);
     try drain(bot.master, &got);
-    // Nothing yet: no alternate screen shown empty, no clear.
-    try t.expectEqualStrings("", got.items);
+    // Before the first frame: only keyboard/focus setup, no alternate screen or clear.
+    try t.expect(countOf(got.items, "\x1b[>1u") == 1);
+    try t.expect(countOf(got.items, "\x1b[?1049h") == 0);
+    try t.expect(countOf(got.items, "\x1b[2J") == 0);
+    got.clearRetainingCapacity();
     invalidate();
     frame(ed, &v);
     try drain(bot.master, &got);

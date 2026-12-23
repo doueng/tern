@@ -87,6 +87,11 @@ pub fn enter() !void {
     try posix.tcsetattr(posix.STDIN_FILENO, .FLUSH, rawOf(t));
     const act = posix.Sigaction{ .handler = .{ .handler = onWinch }, .mask = posix.sigemptyset(), .flags = 0 };
     posix.sigaction(posix.SIG.WINCH, &act, null);
+    // Push Kitty keyboard protocol (disambiguate escape codes) immediately so
+    // both VT and SGTG v2 modes receive unambiguous CSI 27 u vs CSI code;3u.
+    to(0);
+    write("\x1b[>1u");
+    flushTo(0);
     // The alternate screen and bracketed paste come with the first frame.
     setup_due[0] = true;
 }
@@ -95,7 +100,7 @@ pub fn leave() void {
     detach();
     to(0);
     setup_due[0] = false;
-    write("\x1b[0m\x1b[?2004l\x1b[?25h\x1b[2 q\x1b[?1049l");
+    write("\x1b[<u\x1b[0m\x1b[?2004l\x1b[?25h\x1b[2 q\x1b[?1049l");
     flushTo(0);
     if (orig) |t| posix.tcsetattr(posix.STDIN_FILENO, .FLUSH, t) catch {};
     orig = null;
@@ -113,6 +118,10 @@ pub fn attach(in: posix.fd_t, out_fd: posix.fd_t) !void {
     fd_out[1] = out_fd;
     in_lens[1] = 0;
     out_lens[1] = 0;
+    to(1);
+    write("\x1b[>1u");
+    flushTo(1);
+    to(0);
     setup_due[1] = true;
 }
 
@@ -128,7 +137,7 @@ pub fn detach() void {
     focus = null;
     to(1);
     setup_due[1] = false;
-    write("\x1b[0m\x1b[?2004l\x1b[?25h\x1b[2 q\x1b[?1049l");
+    write("\x1b[<u\x1b[0m\x1b[?2004l\x1b[?25h\x1b[2 q\x1b[?1049l");
     flushTo(1);
     to(0);
     if (orig_pair) |t| posix.tcsetattr(fd_in[1], .FLUSH, t) catch {};
@@ -423,10 +432,16 @@ fn csi(b: []const u8) Key {
             break :blk tildeKey(params[0]);
         },
         'u' => blk: {
-            // CSI code ; mods u (fixterms).
+            // CSI code ; mods u (Kitty keyboard protocol / fixterms).
             const code = params[0];
             if (code == 0 or code > 0x10FFFF or (code >= 0xD800 and code <= 0xDFFF)) break :blk null;
-            break :blk @as(Key, code);
+            break :blk switch (code) {
+                27 => keys.esc,
+                13 => keys.enter,
+                9 => keys.tab,
+                127 => keys.backspace,
+                else => @as(Key, code),
+            };
         },
         else => null,
     };
@@ -485,6 +500,19 @@ test "Ctrl+h (BS) is C-h and Backspace (DEL) is DEL; Ctrl+l as sent, also with b
     try std.testing.expectEqualSlices(Key, &.{ keys.ctrlKey('h'), keys.backspace, keys.ctrlKey('l'), keys.ctrlKey('h'), 'x' }, ks);
 }
 
+test "Kitty CSI u disambiguates ESC from Alt+key even in a single read" {
+    const a = std.testing.allocator;
+    const ks = try decodeAll("\x1b[27u:\x1b[27uj\x1b[58;3u\x1b[106;3u\x1b[13u\x1b[9u\x1b[9;2u\x1b[127u", a);
+    defer a.free(ks);
+    try std.testing.expectEqualSlices(Key, &.{
+        keys.esc,              ':',
+        keys.esc,              'j',
+        ':' | keys.alt,        'j' | keys.alt,
+        keys.enter,            keys.tab,
+        keys.tab | keys.shift, keys.backspace,
+    }, ks);
+}
+
 test "property: random streams of control, UTF-8, CSI, SS3, Alt and paste sequences decode identically regardless of following bytes" {
     const a = std.testing.allocator;
     const seed = test_seed.get(0x5eed1234);
@@ -529,6 +557,13 @@ test "property: random streams of control, UTF-8, CSI, SS3, Alt and paste sequen
         .{ .bytes = "\x1b[23~", .key = keys.f1 + 10 },
         .{ .bytes = "\x1b[24~", .key = keys.f1 + 11 },
         .{ .bytes = "\x1b[3;5~", .key = keys.delete | keys.ctrl },
+        .{ .bytes = "\x1b[27u", .key = keys.esc },
+        .{ .bytes = "\x1b[13u", .key = keys.enter },
+        .{ .bytes = "\x1b[9u", .key = keys.tab },
+        .{ .bytes = "\x1b[9;2u", .key = keys.tab | keys.shift },
+        .{ .bytes = "\x1b[127u", .key = keys.backspace },
+        .{ .bytes = "\x1b[58;3u", .key = ':' | keys.alt },
+        .{ .bytes = "\x1b[106;3u", .key = 'j' | keys.alt },
         .{ .bytes = "\x1b[106;5u", .key = 'j' | keys.ctrl },
         .{ .bytes = "\x1b[128512;2u", .key = 0x1f600 | keys.shift },
         .{ .bytes = "\x1b[200~hello\x1b[201~", .key = keys.paste },
