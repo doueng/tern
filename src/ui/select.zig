@@ -73,13 +73,17 @@ pub const Screen = struct {
     }
 
     fn span(s: *Screen, sp: proto.TextSpan) void {
-        const y: u16 = @intFromFloat(@max(sp.y_px / s.cell_h, 0));
+        const yf = sp.y_px / s.cell_h;
+        if (!std.math.isFinite(yf) or yf < 0 or yf >= @as(f32, @floatFromInt(s.rows))) return;
+        const y: u16 = @intFromFloat(yf);
         if (y >= s.rows) return;
+        const xf = @round(sp.x_px / s.cell_w);
+        if (!std.math.isFinite(xf) or xf >= @as(f32, @floatFromInt(s.cols))) return;
+        var col: usize = if (xf <= 0) 0 else @intFromFloat(xf);
         const line = s.glyphs[@as(usize, y) * s.cols ..][0..s.cols];
-        var col: usize = @intFromFloat(@max(@round(sp.x_px / s.cell_w), 0));
         var last: ?*Glyph = null;
         var i: usize = sp.utf8_off;
-        const end = i + sp.utf8_len;
+        const end = @min(i +| sp.utf8_len, s.arena.len);
         while (i < end) {
             const c = doc.decode(s.arena[0..end], i);
             const w = doc.cpCols(c.cp);
@@ -100,6 +104,7 @@ pub const Screen = struct {
     pub fn at(s: *const Screen, x_px: f32, y_px: f32) Pos {
         const f = struct {
             fn cell(px: f32, size: f32, n: u16) u16 {
+                if (!std.math.isFinite(px) or !std.math.isFinite(size) or size <= 0 or n == 0) return 0;
                 const c = @floor(px / size);
                 return if (!(c > 0)) 0 else if (c >= @as(f32, @floatFromInt(n))) n -| 1 else @intFromFloat(c);
             }

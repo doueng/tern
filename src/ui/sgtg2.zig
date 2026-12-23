@@ -60,6 +60,9 @@ pub const Backend = struct {
     painted_sel: bool = false,
     /// The pointer or the copy key did something (takePointer).
     pointer: ?Pointer = null,
+    /// Peer pane in a pair (global <-> pair): starting a selection here clears
+    /// the peer's selection so two simultaneous highlights cannot exist.
+    peer: ?*Backend = null,
 
     pub const Pointer = enum { selected, copy };
 
@@ -184,13 +187,20 @@ pub const Backend = struct {
             proto.sendMsgWithFds(self.ctrl_fd, .{ .opcode = @intFromEnum(proto.KajOp.detach_surface), .req_id = self.req_seq }, std.mem.asBytes(&payload), &.{}) catch {};
         }
         if (self.input_ring) |r| proto.munmapInputRing(r);
-        if (self.slab) |s| proto.munmapSlab(s);
+        if (self.slab) |s| {
+            if (screen_slab == s) {
+                screen_slab = null;
+                screen_gen = 0;
+            }
+            proto.munmapSlab(s);
+        }
         if (self.slab_fd >= 0) _ = linux.close(self.slab_fd);
         if (self.wake_fd >= 0) _ = linux.close(self.wake_fd);
         if (self.input_fd >= 0) _ = linux.close(self.input_fd);
         if (self.ctrl_fd >= 0) _ = linux.close(self.ctrl_fd);
         const hi = self.sid_hi;
-        self.* = .{ .probed = true, .sid_hi = hi };
+        const p = self.peer;
+        self.* = .{ .probed = true, .sid_hi = hi, .peer = p };
     }
 
     fn currentMetrics(self: *const Backend) proto.FrameMetrics {
@@ -332,14 +342,28 @@ pub const Backend = struct {
         if (step == .release or (step == .drag and !self.sel.held)) return;
         const t = self.shown() orelse return;
         const p = t.at(ev.x_px, ev.y_px);
-        if (step == .press) self.sel.press(t, p, ev.keycode) else self.sel.drag(t, p);
+        if (step == .press) {
+            self.sel.press(t, p, ev.keycode);
+            if (self.peer) |other| other.sel = .{};
+        } else {
+            self.sel.drag(t, p);
+        }
         if (self.pointer == null) self.pointer = .selected;
     }
 
-    /// The last frame published, by cell; null before the first.
+    /// The last frame published, by cell; null before the first. Cached per
+    /// (slab, pub_gen) so pointer_motion only rebuilds Screen when the frame
+    /// actually changed.
     fn shown(self: *Backend) ?*const select.Screen {
         const s = self.slab orelse return null;
-        screen.read(&s.slots[s.hdr.published_slot]);
+        const gen = s.hdr.pub_gen;
+        if (gen == 0) return null;
+        if (screen_slab != s or screen_gen != gen) {
+            screen.read(&s.slots[s.hdr.published_slot]);
+            screen_slab = s;
+            screen_gen = gen;
+            screen_reads += 1;
+        }
         return if (screen.rows == 0 or screen.cols == 0) null else &screen;
     }
 
@@ -435,8 +459,8 @@ pub const Backend = struct {
     }
 };
 
-pub var global: Backend = .{};
-pub var pair: Backend = .{ .probed = true, .sid_hi = 0x54455250_00000000 };
+pub var global: Backend = .{ .peer = &pair };
+pub var pair: Backend = .{ .probed = true, .sid_hi = 0x54455250_00000000, .peer = &global };
 
 const scroll_lines_max: i32 = 200;
 
@@ -444,6 +468,9 @@ const scroll_lines_max: i32 = 200;
 const keysym_copy: u32 = 0x1008FF57;
 
 var screen: select.Screen = .{};
+var screen_slab: ?*const proto.Sgtg2Slab = null;
+var screen_gen: u64 = 0;
+pub var screen_reads: u64 = 0;
 
 /// A key InputEvent as the Tern key a terminal would have sent for it:
 /// text from utf8 (else the keysym, which the host has already shifted),

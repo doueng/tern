@@ -229,3 +229,82 @@ test "property: what the pointer is dragged over is highlighted and copied, in c
     }
     inline for (@typeInfo(@TypeOf(reach)).@"struct".field_names) |f| try t.expect(@field(reach, f) > 20);
 }
+
+test "select.Screen caches per pub_gen, clamps out-of-range span coords, and clears peer selection in a pair" {
+    const sgtg2 = @import("sgtg2.zig");
+    var sv0: [2]i32 = undefined;
+    var sv1: [2]i32 = undefined;
+    try t.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &sv0));
+    defer _ = linux.close(sv0[1]);
+    try t.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &sv1));
+    defer _ = linux.close(sv1[1]);
+
+    var b0: Backend = .{ .cell_w = cw, .cell_h = ch };
+    var b1: Backend = .{ .cell_w = cw, .cell_h = ch, .sid_hi = 0x54455250_00000000 };
+    b0.peer = &b1;
+    b1.peer = &b0;
+    try t.expect(b0.attachSocket(sv0[0], true));
+    defer b0.deinit();
+    try t.expect(b1.attachSocket(sv1[0], true));
+    defer b1.deinit();
+
+    const grid = try t.allocator.create([draw.rows_max][draw.cols_max]draw.Cell);
+    defer t.allocator.destroy(grid);
+    const prev = try t.allocator.create([draw.rows_max][draw.cols_max]draw.Cell);
+    defer t.allocator.destroy(prev);
+    for (grid[0..rows]) |*row| row.* = @splat(.{});
+    for ("hello world", 0..) |c, i| grid[0][i].cp = c;
+
+    var pv0 = false;
+    var pv1 = false;
+    b0.publishGridSlice(grid, prev, &pv0, 0, rows, cols, 0, 0, 2, false, &.{});
+    b1.publishGridSlice(grid, prev, &pv1, 0, rows, cols, 0, 0, 2, false, &.{});
+
+    // 1. Out-of-range / NaN / Inf span coordinates never panic.
+    const slot = &b0.slab.?.slots[b0.slab.?.hdr.published_slot];
+    const orig_spans = slot.meta.span_count;
+    const orig_utf8 = slot.meta.utf8_len;
+    @memcpy(slot.utf8_arena[0..2], "ok");
+    slot.meta.utf8_len = 2;
+    const bad_coords = [_][2]f32{
+        .{ std.math.nan(f32), 0 },
+        .{ 0, std.math.nan(f32) },
+        .{ std.math.inf(f32), 0 },
+        .{ 0, std.math.inf(f32) },
+        .{ -std.math.inf(f32), -std.math.inf(f32) },
+        .{ 1e12, 1e12 },
+        .{ -100, 0 },
+        .{ 0, -100 },
+    };
+    for (bad_coords, 0..) |xy, idx| {
+        slot.spans[idx] = .{ .x_px = xy[0], .y_px = xy[1], .utf8_off = 0, .utf8_len = 2 };
+    }
+    slot.meta.span_count = bad_coords.len;
+    const scr = try t.allocator.create(select.Screen);
+    defer t.allocator.destroy(scr);
+    scr.read(slot);
+    _ = scr.at(std.math.nan(f32), std.math.inf(f32));
+    slot.meta.span_count = orig_spans;
+    slot.meta.utf8_len = orig_utf8;
+
+    // 2. Repeated pointer_motion events on the same pub_gen rebuild Screen only once.
+    var prng = std.Random.DefaultPrng.init(42);
+    const rnd = prng.random();
+    const reads0 = sgtg2.screen_reads;
+    try send(&b0, .pointer_button, true, 1, 0, 0, rnd);
+    for (1..50) |col| try send(&b0, .pointer_motion, true, 1, @intCast(col % 11), 0, rnd);
+    try send(&b0, .pointer_button, false, 1, 4, 0, rnd);
+    try t.expect(b0.nextKey() == null);
+    try t.expectEqual(reads0 + 1, sgtg2.screen_reads);
+
+    var buf: [64]u8 = undefined;
+    try t.expectEqualStrings("hello", b0.selectedText(&buf).?);
+    try t.expectEqual(reads0 + 1, sgtg2.screen_reads);
+
+    // 3. Starting a selection in peer b1 clears b0's selection immediately.
+    try send(&b1, .pointer_button, true, 2, 6, 0, rnd);
+    try send(&b1, .pointer_button, false, 2, 6, 0, rnd);
+    try t.expect(b1.nextKey() == null);
+    try t.expect(b0.sel.range() == null);
+    try t.expectEqualStrings("world", b1.selectedText(&buf).?);
+}
