@@ -78,7 +78,7 @@ unset WAYLAND_DISPLAY
 # test raises reaches no daemon, and window keys at Tern's edge do not fall
 # through to your keyleader. The guard fails the run if a daemon is reachable.
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$(mktemp -u -t tern-check-no-bus.XXXXXX)" TERN_KEYLEADER=
-unset SEGEL_SOCKET OSC7577_TOKEN REX_BLOCK REX_SERVER
+unset SEGEL_SOCKET OSC7577_TOKEN REX_BLOCK REX_SERVER KAJ_NATIVE_FD KAJ_PANE KAJ_FOCUS
 echo '== no desktop: no notification daemon on the session bus, no keyleader'
 if ! command -v dbus-send >/dev/null; then echo 'SKIPPED: no dbus-send on PATH'
 elif dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
@@ -129,7 +129,10 @@ resolve_z3() {
     export MALM_Z3
     return
   fi
-  local cache_file="$VARV_CACHE/tools/z3-path"
+  local guix_ref z3_key cache_file
+  guix_ref=$(readlink -f "$HOME/.config/guix/current" 2>/dev/null || readlink -f "$(command -v guix 2>/dev/null || echo guix)")
+  z3_key=$(printf '%s\n' "$guix_ref" | sha256sum | cut -d' ' -f1)
+  cache_file="$VARV_CACHE/tools/z3-$z3_key"
   if [ "$FRESH" != 1 ] && [ -f "$cache_file" ]; then
     found=$(cat "$cache_file")
     if [ -x "$found" ]; then
