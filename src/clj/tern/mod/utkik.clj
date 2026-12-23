@@ -695,7 +695,7 @@
     (act! :set-accept-mode! {:mode nxt} (str "utkik accept-mode: " (name nxt)))))
 
 (defcommand utkik-ingest "Ingest a new trigger through utkik's Z3 policy gate and Jev classifier (g i)." []
-  (when-let [text (not-empty (str/trim (str (t/prompt "Ingest trigger (#design / #small optional): "))))]
+  (when-let [text (not-empty (str/trim (str (t/read-line* "Ingest trigger (#design / #small optional): "))))]
     (act! :ingest! {:source :tern :actor :owner :kind :explicit :text text}
           #(str "ingested: " (or (:ticket %) (some-> (:verdict %) name) "ok")))))
 
