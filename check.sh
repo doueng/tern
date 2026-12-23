@@ -35,13 +35,40 @@
 #                                one without this fails the Inbox selection gate
 #   PARINFER_BB=FILE             parinfer.bb: checks Lisp files are stable
 # A gate whose tool is not named says SKIPPED instead of failing.
-# Zig 0.17.1: ZIG=path, else through guix shell with snabb's zig.scm when
-# Guix is there, else zig.
+# --fast (Tier 1): snabb-only, desktop guard, zig build test (Debug), Malm
+#   freshness + cached malm-verify, and parinfer-stable.
+# --fresh / FRESH=1: bypass tool and Malm proof caches.
+# Zig 0.17.1: ZIG=path, else cached from snabb's zig.scm via guix shell, else zig.
 # TERN_BIN=path tests that Tern instead of building one here, such as
 # guix build -f guix.scm's bin/tern, whose build ran the unit tests (gate 1).
 set -euo pipefail
 cd "$(dirname "$0")"
 if [ -f local.env ]; then . ./local.env; fi
+
+export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/zig}"
+VARV_CACHE="${VARV_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/varv}"
+
+FAST_MODE=0
+PERF_MODE=0
+FRESH="${FRESH:-0}"
+for arg in "$@"; do
+  case "$arg" in
+    --fast) FAST_MODE=1 ;;
+    --perf) PERF_MODE=1 ;;
+    --fresh) FRESH=1 ;;
+    *) echo "usage: ./check.sh [--fast] [--perf] [--fresh]"; exit 2 ;;
+  esac
+done
+
+# deps/{snabb,virke} link sibling checkouts (also from .jj-workspaces/*).
+for dep in snabb virke; do
+  if [ ! -e "deps/$dep" ]; then
+    for d in "../$dep" "../../../$dep" "$HOME/projects/$dep"; do
+      if [ -d "$d" ]; then mkdir -p deps && ln -sfn "$(cd "$d" && pwd)" "deps/$dep"; break; fi
+    done
+  fi
+done
+
 echo '== snabb only (snabb-only: no Python, no bb)'
 # snabb-only comes from ~/guix (desktop/bin); elsewhere this step is skipped.
 if command -v snabb-only >/dev/null; then snabb-only; else echo 'SKIPPED: no snabb-only on PATH'; fi
@@ -60,11 +87,170 @@ elif dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesk
 fi
 export TERN_ORG_FILES=${TERN_ORG_FILES:-} TERN_ORG_ALIGNED=${TERN_ORG_ALIGNED:-}
 snabb_dir=$(if [ -e deps/snabb ]; then echo deps/snabb; else echo "${SNABB_DIR:-../snabb}"; fi)
-if [ -n "${ZIG:-}" ]; then zig() { "$ZIG" "$@"; }
-elif command -v guix >/dev/null; then
-  zig_scm=$(realpath "$snabb_dir/zig.scm")
-  zig() { guix shell -e "(load \"$zig_scm\")" --preserve='^TERN_ORG|^TERN_TEST_SEED$|^TERN_PBT_SCALE$|^ZIG_SEED$' -- zig "$@"; }
-fi
+
+resolve_zig() {
+  if [ -n "${ZIG:-}" ]; then
+    ZIG_BIN="$ZIG"
+    return
+  fi
+  local zig_scm="${1:-}"
+  if [ -n "$zig_scm" ] && [ -e "$zig_scm" ] && command -v guix >/dev/null; then
+    local scm_real hash cache_file cached
+    scm_real=$(realpath "$zig_scm")
+    hash=$(sha256sum "$scm_real" | cut -d' ' -f1)
+    cache_file="$VARV_CACHE/tools/zig-$hash"
+    if [ "$FRESH" != 1 ] && [ -f "$cache_file" ]; then
+      cached=$(cat "$cache_file")
+      if [ -x "$cached" ]; then
+        ZIG_BIN="$cached"
+        return
+      fi
+    fi
+    cached=$(guix shell -e "(load \"$scm_real\")" -- sh -c 'command -v zig')
+    if [ -x "$cached" ]; then
+      mkdir -p "$(dirname "$cache_file")"
+      local tmp="$cache_file.tmp.$$"
+      printf '%s\n' "$cached" > "$tmp" && mv -f "$tmp" "$cache_file"
+      ZIG_BIN="$cached"
+      return
+    fi
+  fi
+  ZIG_BIN=$(command -v zig)
+}
+resolve_zig "$snabb_dir/zig.scm"
+zig() { "$ZIG_BIN" "$@"; }
+
+resolve_z3() {
+  if [ -n "${MALM_Z3:-}" ] && [ -x "$MALM_Z3" ]; then return; fi
+  local found
+  found=$(command -v z3 || true)
+  if [ -n "$found" ] && [ -x "$found" ]; then
+    MALM_Z3=$(realpath "$found")
+    export MALM_Z3
+    return
+  fi
+  local cache_file="$VARV_CACHE/tools/z3-path"
+  if [ "$FRESH" != 1 ] && [ -f "$cache_file" ]; then
+    found=$(cat "$cache_file")
+    if [ -x "$found" ]; then
+      MALM_Z3="$found"
+      export MALM_Z3
+      return
+    fi
+  fi
+  if command -v guix >/dev/null; then
+    found=$(guix shell z3 -- sh -c 'command -v z3' 2>/dev/null || true)
+    if [ -n "$found" ] && [ -x "$found" ]; then
+      MALM_Z3=$(realpath "$found")
+      export MALM_Z3
+      mkdir -p "$(dirname "$cache_file")"
+      local tmp="$cache_file.tmp.$$"
+      printf '%s\n' "$MALM_Z3" > "$tmp" && mv -f "$tmp" "$cache_file"
+    fi
+  fi
+}
+
+malm_closure_hash() {
+  local root="$1"
+  local -A seen=()
+  local queue=("$(realpath "$root")")
+  local files=()
+  while [ "${#queue[@]}" -gt 0 ]; do
+    local cur="${queue[0]}"
+    queue=("${queue[@]:1}")
+    [ -n "${seen[$cur]:-}" ] && continue
+    seen[$cur]=1
+    files+=("$cur")
+    local dir dep cand
+    dir=$(dirname "$cur")
+    while IFS= read -r dep; do
+      [ -z "$dep" ] && continue
+      cand="$dir/$dep"
+      if [ -f "$cand" ]; then
+        queue+=("$(realpath "$cand")")
+      elif [ -f "src/$dep" ]; then
+        queue+=("$(realpath "src/$dep")")
+      fi
+    done < <(sed -n 's/^[[:space:]]*(use[[:space:]]*"\([^"]*\.malm\)".*/\1/p' "$cur")
+  done
+  printf '%s\n' "${files[@]}" | LC_ALL=C sort | while IFS= read -r f; do
+    printf '%s ' "$(basename "$f")"
+    sha256sum < "$f"
+  done | sha256sum | cut -d' ' -f1
+}
+
+malm_compiler_fp() {
+  local bin_real malm_src
+  bin_real=$(realpath "$1")
+  malm_src="$(dirname "$bin_real")/../src/malm"
+  {
+    printf '%s\n' "$bin_real"
+    command -v snabb >/dev/null && realpath "$(command -v snabb)"
+    if [ -d "$malm_src" ]; then
+      find "$malm_src" -type f -name '*.clj' | LC_ALL=C sort | while IFS= read -r f; do
+        printf '%s ' "$(basename "$f")"
+        sha256sum < "$f"
+      done
+    fi
+  } | sha256sum | cut -d' ' -f1
+}
+
+run_malm_checks() {
+  echo '== Malm modules match their sources and verify (malm emit-module, cached malm verify)'
+  local malm_cmd=${MALM:-$(command -v malm || true)}
+  [ -z "$malm_cmd" ] && [ -x ../malm/bin/malm ] && malm_cmd=$PWD/../malm/bin/malm
+  [ -z "$malm_cmd" ] && [ -x ../../../malm/bin/malm ] && malm_cmd=$PWD/../../../malm/bin/malm
+  [ -z "$malm_cmd" ] && [ -x "$HOME/projects/malm/bin/malm" ] && malm_cmd=$HOME/projects/malm/bin/malm
+  if [ -z "$malm_cmd" ]; then
+    echo 'SKIPPED: no malm (set MALM, or put projects/malm beside tern)'
+    return 0
+  fi
+  resolve_z3
+  local malm_fp malm_cas
+  malm_fp=$(malm_compiler_fp "$malm_cmd")
+  malm_cas="$VARV_CACHE/cas/malm"
+  mkdir -p "$malm_cas"
+  while read -r src gen; do
+    local closure emit_key fresh
+    closure=$(malm_closure_hash "$src")
+    emit_key=$(printf 'v1-emit\n%s\n%s\n%s\n--rt malm_rt\n' "$closure" "$([ -f "$gen" ] && sha256sum < "$gen" || echo missing)" "$malm_fp" | sha256sum | cut -d' ' -f1)
+    if [ "$FRESH" != 1 ] && [ -f "$malm_cas/emit-$emit_key.ok" ]; then
+      echo "$gen matches $src (cached)"
+    else
+      fresh=$(mktemp)
+      "$malm_cmd" emit-module "$src" -o "$fresh" --rt malm_rt
+      if ! diff -u "$gen" "$fresh"; then
+        rm -f "$fresh"
+        echo "FAIL: $gen is stale; run zig build malm -Dmalm=$malm_cmd"
+        exit 1
+      fi
+      rm -f "$fresh"
+      echo "$gen matches $src"
+      touch "$malm_cas/emit-$emit_key.ok"
+    fi
+  done < <(sed -n 's/^ *\.{ "\(src\/[^"]*\.malm\)", "\(src\/[^"]*\.zig\)" },$/\1 \2/p' build.zig)
+
+  while IFS= read -r src; do
+    [ -z "$src" ] && continue
+    local closure ver_key
+    closure=$(malm_closure_hash "$src")
+    ver_key=$(printf 'v1-verify\n%s\n%s\n%s\n%s\n-I src --manifest\n' "$closure" "$malm_fp" "${MALM_Z3:-z3}" "${MALM_Z3_RLIMIT:-}" | sha256sum | cut -d' ' -f1)
+    if [ "$FRESH" != 1 ] && [ -f "$malm_cas/verify-$ver_key.ok" ]; then
+      echo "  ok   verify $src (cached)"
+    else
+      "$malm_cmd" verify "$src" -I src --manifest
+      touch "$malm_cas/verify-$ver_key.ok"
+    fi
+  done < <(sed -n '/^pub const verified_malm_modules/,/^};/s/^ *"\(src\/[^"]*\.malm\)",$/\1/p' build.zig)
+}
+
+run_parinfer_check() {
+  echo '== parinfer-stable'
+  local pi="${PARINFER_BB:-}"
+  [ -z "$pi" ] && [ -f "$HOME/guix/desktop/build/checks/parinfer.bb" ] && pi="$HOME/guix/desktop/build/checks/parinfer.bb"
+  if [ -n "$pi" ] && [ -f "$pi" ]; then snabb "$pi" --root .
+  else echo 'SKIPPED: set PARINFER_BB in local.env'; fi
+}
 
 # The timed gates, run only by ./check.sh --perf.
 perf_gates() {
@@ -101,8 +287,16 @@ perf_gates() {
   fi
   echo 'perf gates pass'
 }
-if [ "${1:-}" = --perf ]; then perf_gates; exit; fi
-if [ -n "${1:-}" ]; then echo "usage: ./check.sh [--perf]"; exit 2; fi
+if [ "$PERF_MODE" = 1 ]; then perf_gates; exit; fi
+
+if [ "$FAST_MODE" = 1 ]; then
+  echo '== tests (Debug)'
+  zig build test
+  run_malm_checks
+  run_parinfer_check
+  echo 'tern fast checks pass'
+  exit 0
+fi
 
 echo "org round trip over $(echo "$TERN_ORG_FILES" | tr ':' '\n' | grep -c . || true) of your own Org files (TERN_ORG_FILES)"
 
@@ -123,31 +317,7 @@ else
   test/guix_link.sh "$snabb_dir"
 fi
 
-# build.zig's malm_modules: each checked-in module against a fresh malm
-# emit-module of its source, then zig build malm-verify (Z3 finds no
-# counterexample in verified_malm_modules). malm is $MALM, else on PATH,
-# else ../malm or ~/projects/malm.
-echo '== Malm modules match their sources and verify (malm emit-module, zig build malm-verify)'
-malm_cmd=${MALM:-$(command -v malm || true)}
-[ -z "$malm_cmd" ] && [ -x ../malm/bin/malm ] && malm_cmd=$PWD/../malm/bin/malm
-[ -z "$malm_cmd" ] && [ -x "$HOME/projects/malm/bin/malm" ] && malm_cmd=$HOME/projects/malm/bin/malm
-if [ -n "$malm_cmd" ]; then
-  sed -n 's/^ *\.{ "\(src\/[^"]*\.malm\)", "\(src\/[^"]*\.zig\)" },$/\1 \2/p' build.zig |
-    while read -r src gen; do
-      fresh=$(mktemp)
-      "$malm_cmd" emit-module "$src" -o "$fresh" --rt malm_rt
-      if ! diff -u "$gen" "$fresh"; then
-        rm -f "$fresh"
-        echo "FAIL: $gen is stale; run zig build malm -Dmalm=$malm_cmd"
-        exit 1
-      fi
-      rm -f "$fresh"
-      echo "$gen matches $src"
-    done
-  zig build malm-verify -Dmalm="$malm_cmd"
-else
-  echo 'SKIPPED: no malm (set MALM, or put projects/malm beside tern)'
-fi
+run_malm_checks
 
 # Zig's bundled musl defines these names; a second strong one breaks the
 # link. snabb's lint, over Tern and the snabb runtime it embeds.
@@ -303,7 +473,5 @@ test/bombadil/run.sh "${BOMBADIL_SECS:-60}" org
 test/bombadil/run.sh "${BOMBADIL_SECS:-60}" lsp
 test/bombadil/run.sh "${BOMBADIL_SECS:-60}" anchor
 
-echo '== parinfer-stable'
-if [ -n "${PARINFER_BB:-}" ]; then snabb "$PARINFER_BB" --root .
-else echo 'SKIPPED: set PARINFER_BB in local.env'; fi
+run_parinfer_check
 echo 'all checks pass'
